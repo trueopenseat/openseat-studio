@@ -368,15 +368,8 @@ async fn change_in(
         update_object(&mut *tx, session.id, object, now).await?;
     }
     if change.revoke_agent || resumed {
-        sqlx::query(
-            "UPDATE agent_credentials SET revoked_at = ?
-                 WHERE session_id = ? AND revoked_at IS NULL",
-        )
-        .bind(now.millis())
-        .bind(session.id.to_string())
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
+        // One in its overlap has a time ahead, and ends now too.
+        super::agent_credentials::revoke_all(&mut *tx, session.id, now).await?;
     }
     if let Some(cause) = &change.end_content_access {
         sqlx::query(

@@ -397,6 +397,11 @@ async fn a_resume_starts_a_new_generation() {
     .await;
     assert_eq!((session.intent, session.intent_at), (Intent::None, None));
 
+    // A replaced secret is still good for a while.
+    store
+        .seed("UPDATE agent_credentials SET revoked_at = 9000000000000")
+        .await
+        .unwrap();
     session = go(
         &store,
         &session,
@@ -411,7 +416,8 @@ async fn a_resume_starts_a_new_generation() {
     assert_eq!(rows[0].status, ObjectRowStatus::Stale);
     assert_eq!(rows[1].status, ObjectRowStatus::Creating);
     assert_eq!(rows[1].object_name, session.handle.object_name(2));
-    let live = "SELECT COUNT(*) FROM agent_credentials WHERE revoked_at IS NULL";
+    let live = "SELECT COUNT(*) FROM agent_credentials
+                WHERE revoked_at IS NULL OR revoked_at = 9000000000000";
     assert_eq!(count(&store, live).await, 0);
 
     for generation in 2..=6 {
