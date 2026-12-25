@@ -23,12 +23,29 @@ fn unavailable() -> Error {
     )
 }
 
-/// The question to `journalctl`: what the processes of this incarnation
-/// wrote, and what systemd wrote about it.
-fn arguments(nonce: &str, query: &LogQuery, cursor: Option<&str>) -> Result<Vec<String>> {
-    if nonce.len() != 32 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(unavailable());
+/// The unit whose lines are read.
+pub struct Incarnation {
+    pub unit: String,
+    pub nonce: String,
+    pub since: Timestamp,
+}
+
+impl Incarnation {
+    /// The journal can lose the invocation of a process that has ended
+    /// before its line was looked at, but not its unit. Such a line belongs
+    /// to this incarnation unless it is from before it.
+    fn has(&self, entry: &Value, line: &LogLine) -> bool {
+        let of = ["_SYSTEMD_INVOCATION_ID", "INVOCATION_ID"];
+        match of.iter().find_map(|name| entry[*name].as_str()) {
+            Some(id) => id == self.nonce,
+            None => line.at >= self.since,
+        }
     }
+}
+
+/// The question to `journalctl`: what the processes of the unit wrote, and
+/// what systemd wrote about it.
+fn arguments(unit: &str, query: &LogQuery, cursor: Option<&str>) -> Result<Vec<String>> {
     let mut arguments: Vec<String> = ["--no-pager", "--quiet", "--all", "--output=json"]
         .map(String::from)
         .into();
@@ -47,9 +64,9 @@ fn arguments(nonce: &str, query: &LogQuery, cursor: Option<&str>) -> Result<Vec<
         arguments.push(format!("--lines={tail}"));
     }
     arguments.extend([
-        format!("_SYSTEMD_INVOCATION_ID={nonce}"),
+        format!("_SYSTEMD_UNIT={unit}"),
         "+".into(),
-        format!("INVOCATION_ID={nonce}"),
+        format!("UNIT={unit}"),
         "_PID=1".into(),
     ]);
     Ok(arguments)
@@ -57,8 +74,8 @@ fn arguments(nonce: &str, query: &LogQuery, cursor: Option<&str>) -> Result<Vec<
 
 /// Reads the lines, the oldest first, up to the size of an answer. The
 /// cursor in the answer goes on after its last line.
-pub async fn read(nonce: &str, query: &LogQuery, cursor: Option<&str>) -> Result<Lines> {
-    let arguments = arguments(nonce, query, cursor)?;
+pub async fn read(of: &Incarnation, query: &LogQuery, cursor: Option<&str>) -> Result<Lines> {
+    let arguments = arguments(&of.unit, query, cursor)?;
     let mut child = Command::new(JOURNALCTL)
         .args(arguments)
         .stdin(Stdio::null())
@@ -88,9 +105,13 @@ pub async fn read(nonce: &str, query: &LogQuery, cursor: Option<&str>) -> Result
         // cut; the next question starts with it.
         let Some((line, at)) = entry
             .strip_suffix(b"\n")
-            .and_then(|e| serde_json::from_slice(e).ok())
-            .and_then(|e| line(&e))
+            .and_then(|e| serde_json::from_slice::<Value>(e).ok())
+            .and_then(|e| line(&e).map(|(line, at)| (of.has(&e, &line).then_some(line), at)))
         else {
+            continue;
+        };
+        let Some(line) = line else {
+            answer.cursor = Some(at);
             continue;
         };
         size += serde_json::to_string(&line).map_or(0, |t| t.len());
@@ -164,22 +185,45 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_question_names_one_incarnation_and_takes_no_foreign_text() {
-        let nonce = "0123456789abcdef".repeat(2);
+    fn a_question_names_one_unit_and_takes_no_foreign_text() {
         let query = LogQuery {
             since: Some(Timestamp::from_millis(12_034)),
             tail: Some(10),
             follow: false,
         };
-        let asked = arguments(&nonce, &query, Some("s=ab;i=1f")).unwrap();
+        let asked = arguments("a.service", &query, Some("s=ab;i=1f")).unwrap();
         for word in ["--after-cursor=s=ab;i=1f", "--since=@12.034", "--lines=10"] {
             assert!(asked.iter().any(|a| a == word), "{word}");
         }
-        assert!(arguments("", &query, None).is_err());
-        assert!(arguments(&"--help  ".repeat(4), &query, None).is_err());
         for bad in ["", "a b", "a\n", &"a".repeat(513)] {
-            assert!(arguments(&nonce, &query, Some(bad)).is_err(), "{bad:?}");
+            assert!(
+                arguments("a.service", &query, Some(bad)).is_err(),
+                "{bad:?}"
+            );
         }
+    }
+
+    /// Seen on a busy host: the lines of a short program had their unit and
+    /// no invocation.
+    #[test]
+    fn a_line_without_an_invocation_is_judged_by_its_time() {
+        let of = Incarnation {
+            unit: "a.service".into(),
+            nonce: "aa".into(),
+            since: Timestamp::from_millis(5000),
+        };
+        let has = |id: Option<(&str, &str)>, micros: &str| {
+            let mut entry = json!({"__REALTIME_TIMESTAMP": micros, "__CURSOR": "s=1"});
+            if let Some((name, id)) = id {
+                entry[name] = id.into();
+            }
+            of.has(&entry, &line(&entry).unwrap().0)
+        };
+        assert!(has(Some(("_SYSTEMD_INVOCATION_ID", "aa")), "5000000"));
+        assert!(has(Some(("INVOCATION_ID", "aa")), "4000000"));
+        assert!(!has(Some(("_SYSTEMD_INVOCATION_ID", "bb")), "5000000"));
+        assert!(has(None, "5000000"));
+        assert!(!has(None, "4999000"));
     }
 
     #[test]

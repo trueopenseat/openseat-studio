@@ -16,6 +16,7 @@ const MANAGER_PATH: &str = "/org/freedesktop/systemd1";
 const MANAGER: &str = "org.freedesktop.systemd1.Manager";
 const UNIT: &str = "org.freedesktop.systemd1.Unit";
 const SERVICE: &str = "org.freedesktop.systemd1.Service";
+const SLICE: &str = "org.freedesktop.systemd1.Slice";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 
 /// One property of a transient unit.
@@ -174,6 +175,25 @@ impl Bus {
             Err(Refusal::NoUnit) => Ok(None),
             read => read.map(Some),
         }
+    }
+
+    /// The controllers that a slice keeps from everything below it. systemd
+    /// reads the files of a slice that nothing uses now.
+    pub async fn disabled_controllers(&self, slice: &str) -> Answer<Vec<String>> {
+        let path: OwnedObjectPath = self
+            .call("LoadUnit", &(slice,))
+            .await?
+            .body()
+            .deserialize()
+            .map_err(unreadable)?;
+        let property = (SLICE, "DisableControllers");
+        let reply = self
+            .send(path.as_str(), PROPERTIES, "Get", &property)
+            .await?;
+        let value: OwnedValue = reply.body().deserialize().map_err(unreadable)?;
+        value
+            .try_into()
+            .map_err(|e: zbus::zvariant::Error| unreadable(e.into()))
     }
 
     async fn read(&self, path: &OwnedObjectPath) -> Answer<Unit> {

@@ -218,6 +218,7 @@ mod tests {
         }
     }
 
+    /// AT-LNCH-07-6.
     #[tokio::test]
     async fn without_canary_accounts_nothing_is_attempted() {
         let backend = crate::conformance::test_backend("host", BackendKind::Systemd);

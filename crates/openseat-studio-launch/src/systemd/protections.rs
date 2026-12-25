@@ -254,7 +254,7 @@ mod tests {
 
     use Established::{Derived, Missing, Partial, Tested};
 
-    /// AT-LNCH-07: without the canary nothing is claimed that only the
+    /// AT-LNCH-07-6: without the canary nothing is claimed that only the
     /// canary shows.
     #[test]
     fn without_evidence_only_the_facts_speak() {
@@ -271,6 +271,7 @@ mod tests {
         }
     }
 
+    /// AT-LNCH-07-7.
     #[test]
     fn evidence_counts_for_its_backend_and_its_host_and_its_age() {
         let facts = host(json!({}));
@@ -308,6 +309,7 @@ mod tests {
         }
     }
 
+    /// AT-LNCH-03-2.
     #[test]
     fn an_old_systemd_and_old_control_groups_make_no_backend() {
         for change in [
@@ -320,7 +322,7 @@ mod tests {
         }
     }
 
-    /// NT-LNCH-01a and NT-LNCH-04a: a limit that the host does not hold
+    /// AT-LNCH-07-3, NT-LNCH-04a: a limit that the host does not hold
     /// refuses the profiles that set it, and no others.
     #[test]
     fn nt_lnch_04a_a_limit_is_judged_by_what_the_profile_sets() {
@@ -343,6 +345,7 @@ mod tests {
         assert!(judged.admit("host", &request).is_err());
     }
 
+    /// AT-LNCH-07-5.
     #[test]
     fn nt_lnch_05a_an_allow_list_is_refused_and_no_network_is_not() {
         let subject = crate::fake::tests::FakeSubject::new();

@@ -415,7 +415,15 @@ impl Host {
         if unit.phase() == Phase::Ended {
             journal::settle().await;
         }
-        journal::read(&nonce, query, cursor.as_deref()).await
+        let of = journal::Incarnation {
+            unit: names::session_unit(&object.name),
+            nonce,
+            // Without a time only what names the incarnation is given.
+            since: unit
+                .time("InactiveExitTimestamp")
+                .unwrap_or(Timestamp::from_millis(i64::MAX)),
+        };
+        journal::read(&of, query, cursor.as_deref()).await
     }
 
     /// Makes the runtime directory of an account, or takes the one that its

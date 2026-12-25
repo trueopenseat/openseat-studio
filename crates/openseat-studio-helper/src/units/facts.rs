@@ -12,6 +12,8 @@ use std::path::Path;
 /// A session has no PAM session: `pam_systemd` would move its processes out
 /// of the unit, and the limits and the stop with them.
 const NO_PAM_SESSION: &str = "no_pam_session";
+/// The slices above a session. An operator can take a controller from one.
+const SLICES: [&str; 3] = ["-.slice", "openseat.slice", names::SESSION_SLICE];
 const PACKAGES: &str = "/var/lib/dpkg/status";
 /// Longer than the status of any host.
 const MAX_LINES: usize = 4_000_000;
@@ -25,7 +27,18 @@ impl Host {
             .as_deref()
             .filter(|v| fact::is_supported_systemd(v))
             .map(|_| Vec::<String>::new());
-        let mut facts = super::host::blocking(|| Ok(of_files())).await?;
+        let mut disabled = Some(Vec::new());
+        for slice in SLICES {
+            match self.bus.disabled_controllers(slice).await {
+                Ok(names) => disabled.iter_mut().for_each(|d| d.extend(names.clone())),
+                Err(e) => {
+                    tracing::warn!(slice, error = ?e, "the controllers of a slice are not known");
+                    disabled = None;
+                }
+            }
+        }
+        let files = super::host::blocking(move || Ok(of_files(disabled.as_deref())));
+        let mut facts = files.await?;
         for (name, value) in [
             (fact::SYSTEMD_VERSION, json!(version)),
             (fact::TRANSIENT_PROPERTIES, json!(lacking)),
@@ -36,11 +49,13 @@ impl Host {
     }
 }
 
-fn of_files() -> HostFacts {
+/// Without the answer about the slices no controller counts as there.
+fn of_files(disabled: Option<&[String]>) -> HostFacts {
     let unified = std::fs::read_to_string("/sys/fs/cgroup/cgroup.controllers").ok();
-    let controllers = unified.as_ref().map(|text| {
+    let controllers = unified.as_ref().zip(disabled).map(|(text, disabled)| {
         let limits = ["cpu", "memory", "pids"];
-        let found = text.split_whitespace().filter(|c| limits.contains(c));
+        let found = text.split_whitespace();
+        let found = found.filter(|c| limits.contains(c) && !disabled.iter().any(|d| d == c));
         found.collect::<Vec<_>>()
     });
     let pam = std::fs::read_to_string(format!("/etc/pam.d/{}", names::SESSION_PAM_SERVICE));
