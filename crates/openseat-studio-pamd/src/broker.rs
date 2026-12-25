@@ -9,6 +9,7 @@ use openseat_studio_types::pamd::{
 use std::ffi::OsString;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::Command;
@@ -72,7 +73,7 @@ impl Broker {
                 }
                 Err(error) => {
                     tracing::error!("the socket gives no connection: {error}");
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
                 }
             }
         }
@@ -103,8 +104,14 @@ impl Broker {
                 client_address,
             }) => {
                 drop(body);
-                let job = Job::new(user, password, client_address, &self.config);
-                return self.authenticate(stream, &job, limit).await;
+                let job = Job::sign_in(user, password, client_address, &self.config);
+                return self.judge(stream, &job, MIN_ANSWER, limit).await;
+            }
+            // No password can be guessed with it, so its answer waits for
+            // nothing.
+            Ok(Request::CheckAccount { user }) => {
+                let job = Job::Account { user };
+                return self.judge(stream, &job, Duration::ZERO, limit).await;
             }
             Err(Refusal::Unknown(error)) => {
                 tracing::warn!(uid, "refused: an unknown operation");
@@ -117,9 +124,10 @@ impl Broker {
         send(&mut stream, &reply, limit).await;
     }
 
-    /// One attempt. It returns when the supervisor has ended, and with it
-    /// every process of the request.
-    async fn authenticate(&self, mut stream: UnixStream, job: &Job, limit: Instant) {
+    /// One question to PAM, whose answer is sent no sooner than after `least`.
+    /// It returns when the supervisor has ended, and with it every process of
+    /// the request.
+    async fn judge(&self, mut stream: UnixStream, job: &Job, least: Duration, limit: Instant) {
         let arrived = Instant::now();
         let deadline = arrived + self.config.deadline.std();
         let mut supervisor = match self.start_supervisor() {
@@ -127,7 +135,7 @@ impl Broker {
             Err(error) => {
                 tracing::error!("no process for a request: {error}");
                 let reply = Reply::Refused(ErrorCode::IdentityDirectoryUnavailable);
-                sleep_until(arrived + MIN_ANSWER).await;
+                sleep_until(arrived + least).await;
                 return send(&mut stream, &reply, limit).await;
             }
         };
@@ -165,7 +173,7 @@ impl Broker {
         }
         let reply = async {
             if let Some(answer) = &answer {
-                sleep_until(arrived + MIN_ANSWER).await;
+                sleep_until(arrived + least).await;
                 send(&mut stream, answer, limit).await;
             } else {
                 tracing::info!("closed: the request was taken back");

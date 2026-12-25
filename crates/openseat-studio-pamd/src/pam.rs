@@ -1,5 +1,6 @@
 //! The call of PAM, through `nonstick`: a transaction for the service with
-//! the name and `PAM_RHOST`, `pam_authenticate`, then `pam_acct_mgmt`. No
+//! the name and `PAM_RHOST`, `pam_authenticate`, then `pam_acct_mgmt`. The
+//! check of an account is the last call alone, without a host (DL-355). No
 //! credential is set and no session is opened.
 //!
 //! The first hidden prompt is answered with the password and every other
@@ -56,6 +57,18 @@ fn code_of(step: Step, result: ErrorCode) -> Code {
     }
 }
 
+/// What the account check answers for a result of `pam_acct_mgmt`. A password
+/// that has to be changed is not here: such an account is good.
+fn code_of_account(result: ErrorCode) -> Code {
+    use ErrorCode as E;
+    match result {
+        E::AccountExpired => Code::IdentityAccountExpired,
+        E::PermissionDenied | E::AuthenticationError => Code::IdentityAccountLocked,
+        E::UserUnknown => Code::IdentityNoAccount,
+        _ => Code::IdentityDirectoryUnavailable,
+    }
+}
+
 /// The name of a result as the manual of PAM writes it.
 fn result_name(result: ErrorCode) -> String {
     use ErrorCode as E;
@@ -77,9 +90,10 @@ fn result_name(result: ErrorCode) -> String {
     .to_owned()
 }
 
-/// Answers the first hidden prompt with the password, and nothing else.
+/// Answers the first hidden prompt with the password, where there is one, and
+/// nothing else.
 struct Answerer<'a> {
-    password: &'a str,
+    password: Option<&'a str>,
     answered: Cell<bool>,
 }
 
@@ -100,7 +114,8 @@ impl Conversation for Answerer<'_> {
         for message in messages {
             match message {
                 Exchange::MaskedPrompt(prompt) if !self.answered.replace(true) => {
-                    prompt.set_answer(Ok(OsString::from(self.password)));
+                    let answer = self.password.map(OsString::from);
+                    prompt.set_answer(answer.ok_or(ErrorCode::ConversationError));
                 }
                 Exchange::Error(m) => m.set_answer(Ok(())),
                 Exchange::Info(m) => m.set_answer(Ok(())),
@@ -110,14 +125,57 @@ impl Conversation for Answerer<'_> {
     }
 }
 
+/// Without the file Linux-PAM would use the one named `other`.
+fn service_file() -> Result<(), Refusal> {
+    crate::open_trusted(&Path::new(PAM_DIR).join(names::PRODUCT), 0)
+        .map(drop)
+        .map_err(|why| Refusal {
+            code: Code::IdentityDirectoryUnavailable,
+            why,
+        })
+}
+
+/// A call that judges nobody and failed.
+fn fault(step: &str, result: ErrorCode) -> Refusal {
+    Refusal {
+        code: Code::IdentityDirectoryUnavailable,
+        why: format!("{step}: {}", result_name(result)),
+    }
+}
+
+/// Asks PAM whether an account is good now, without a password. The name of
+/// the result is the answer. It blocks.
+pub fn check_account(user: &str) -> Result<&'static str, Refusal> {
+    service_file()?;
+    if user.is_empty() || user.contains('\0') {
+        return Err(Refusal {
+            code: Code::IdentityNoAccount,
+            why: "no name, or a zero byte in it, which PAM cannot be given".into(),
+        });
+    }
+    let nobody = Answerer {
+        password: None,
+        answered: Cell::new(false),
+    };
+    let mut transaction = TransactionBuilder::new_with_service(names::PRODUCT)
+        .username(user)
+        .build(nobody)
+        .map_err(|e| fault("pam_start", e))?;
+    match transaction.account_management(AuthnFlags::empty()) {
+        Ok(()) => Ok("PAM_SUCCESS"),
+        // It is asked for at the next sign-in, and no start waits for it.
+        Err(ErrorCode::NewAuthTokRequired) => Ok("PAM_NEW_AUTHTOK_REQD"),
+        Err(result) => Err(Refusal {
+            code: code_of_account(result),
+            why: format!("pam_acct_mgmt: {}", result_name(result)),
+        }),
+    }
+}
+
 /// Asks PAM about one password, and gives the name that the transaction
 /// holds at the end, which a module may have changed. It blocks.
 pub fn authenticate(user: &str, password: &str, client: &str) -> Result<OsString, Refusal> {
-    // Without the file Linux-PAM would use the one named `other`.
-    crate::open_trusted(&Path::new(PAM_DIR).join(names::PRODUCT), 0).map_err(|why| Refusal {
-        code: Code::IdentityDirectoryUnavailable,
-        why,
-    })?;
+    service_file()?;
     if password.is_empty() || [user, password, client].iter().any(|t| t.contains('\0')) {
         return Err(Refusal {
             code: Code::AuthInvalidCredentials,
@@ -125,12 +183,8 @@ pub fn authenticate(user: &str, password: &str, client: &str) -> Result<OsString
         });
     }
     let answerer = Answerer {
-        password,
+        password: Some(password),
         answered: Cell::new(false),
-    };
-    let fault = |step: &str, result| Refusal {
-        code: Code::IdentityDirectoryUnavailable,
-        why: format!("{step}: {}", result_name(result)),
     };
     let refused = |step, name: &str, result| Refusal {
         code: code_of(step, result),
@@ -169,7 +223,7 @@ mod tests {
 
     fn answerer() -> Answerer<'static> {
         Answerer {
-            password: "secret",
+            password: Some("secret"),
             answered: Cell::new(false),
         }
     }
@@ -196,6 +250,20 @@ mod tests {
         assert_eq!(again.answer(), Err(ErrorCode::ConversationError));
     }
 
+    /// AT-AUTH-03-14: there is no password to give.
+    #[test]
+    fn the_check_of_an_account_answers_no_prompt() {
+        let nobody = Answerer {
+            password: None,
+            answered: Cell::new(false),
+        };
+        let hidden = MaskedQAndA::new(OsStr::new("Password: "));
+        let visible = QAndA::new(OsStr::new("login: "));
+        nobody.communicate(&[hidden.exchange(), visible.exchange()]);
+        assert_eq!(hidden.answer(), Err(ErrorCode::ConversationError));
+        assert_eq!(visible.answer(), Err(ErrorCode::ConversationError));
+    }
+
     #[test]
     fn a_batch_with_two_hidden_prompts_fails_as_a_whole() {
         let answerer = answerer();
@@ -207,6 +275,23 @@ mod tests {
         let later = MaskedQAndA::new(OsStr::new("Password: "));
         answerer.communicate(&[later.exchange()]);
         assert_eq!(later.answer(), Err(ErrorCode::ConversationError));
+    }
+
+    /// The table of the account check, with some that it does not name.
+    #[test]
+    fn results_of_the_account_check_become_codes() {
+        use ErrorCode as E;
+        for (result, code) in [
+            (E::AccountExpired, Code::IdentityAccountExpired),
+            (E::PermissionDenied, Code::IdentityAccountLocked),
+            (E::AuthenticationError, Code::IdentityAccountLocked),
+            (E::UserUnknown, Code::IdentityNoAccount),
+            (E::AuthInfoUnavailable, Code::IdentityDirectoryUnavailable),
+            (E::SystemError, Code::IdentityDirectoryUnavailable),
+            (E::MaxTries, Code::IdentityDirectoryUnavailable),
+        ] {
+            assert_eq!(code_of_account(result), code, "{result:?}");
+        }
     }
 
     /// The table of results, with one that it does not name.

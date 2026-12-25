@@ -11,16 +11,33 @@ use std::ffi::{CString, OsStr};
 use std::io::Write;
 use std::os::fd::AsFd;
 
-/// What the process is asked, with the rules of `pamd.toml` that it applies.
-/// The parent has read the file, so all requests of its life follow one.
+/// What the process is asked.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Job {
-    /// The name as typed.
-    pub user: String,
-    /// The password.
-    pub password: Secret,
-    /// Where the person comes from.
-    pub client_address: String,
+#[serde(rename_all = "snake_case")]
+pub enum Job {
+    /// Whether a password is right, and whose it is.
+    SignIn {
+        /// The name as typed.
+        user: String,
+        /// The password.
+        password: Secret,
+        /// Where the person comes from.
+        client_address: String,
+        /// Who may sign in.
+        rules: Rules,
+    },
+    /// Whether an account is good now. The rules of `pamd.toml` are those of
+    /// the sign-in and are not asked.
+    Account {
+        /// The name.
+        user: String,
+    },
+}
+
+/// The rules of `pamd.toml` that the process applies. The parent has read the
+/// file, so all requests of its life follow one.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Rules {
     /// The lowest uid that may sign in.
     pub min_uid: u32,
     /// The highest uid that may sign in.
@@ -30,13 +47,26 @@ pub struct Job {
 }
 
 impl Job {
-    /// The job of a request.
+    /// The job of a sign-in.
     #[must_use]
-    pub fn new(user: String, password: Secret, client_address: String, config: &Config) -> Self {
-        Self {
+    pub fn sign_in(
+        user: String,
+        password: Secret,
+        client_address: String,
+        config: &Config,
+    ) -> Self {
+        Self::SignIn {
             user,
             password,
             client_address,
+            rules: Rules::of(config),
+        }
+    }
+}
+
+impl Rules {
+    fn of(config: &Config) -> Self {
+        Self {
             min_uid: config.min_uid,
             max_uid: config.max_uid,
             allowed_groups: config.allowed_groups.clone(),
@@ -91,12 +121,12 @@ fn lookup(name: &OsStr) -> Result<Authenticated, (ErrorCode, String)> {
 
 /// PAM, the lookup and the rules, in this order: only a person who gave the
 /// right password learns that an account is outside the rules.
-fn judge(job: &Job) -> Reply {
+fn sign_in(user: &str, password: &Secret, client: &str, rules: &Rules) -> Reply {
     let refused = |code: ErrorCode, why: &str, account: Option<&OsStr>| {
-        tracing::info!(client = ?job.client_address, ?account, code = code.as_str(), "refused: {why}");
+        tracing::info!(?client, ?account, code = code.as_str(), "refused: {why}");
         Reply::Refused(code)
     };
-    let name = match pam::authenticate(&job.user, job.password.expose(), &job.client_address) {
+    let name = match pam::authenticate(user, password.expose(), client) {
         Ok(name) => name,
         // The name stays out of the log: people type passwords there. The
         // modules write it to the log of the host as that host wants it.
@@ -106,12 +136,27 @@ fn judge(job: &Job) -> Reply {
         Ok(account) => account,
         Err((code, why)) => return refused(code, &why, Some(&name)),
     };
-    if !job.permits(&account) {
+    if !rules.permits(&account) {
         let why = format!("uid {} is outside the rules of pamd.toml", account.uid);
         return refused(ErrorCode::AuthNotPermitted, &why, Some(&name));
     }
-    tracing::info!(client = ?job.client_address, account = ?account.name, uid = account.uid, "PAM_SUCCESS");
+    tracing::info!(?client, account = ?account.name, uid = account.uid, "PAM_SUCCESS");
     Reply::Authenticated(account)
+}
+
+/// PAM alone. The name is one of the host and not typed, so the log has it.
+fn check_account(user: &str) -> Reply {
+    match pam::check_account(user) {
+        Ok(result) => {
+            tracing::info!(account = ?user, "the account is good: {result}");
+            Reply::Pong
+        }
+        Err(refusal) => {
+            let code = refusal.code;
+            tracing::info!(account = ?user, code = code.as_str(), "the account is not good: {}", refusal.why);
+            Reply::Refused(code)
+        }
+    }
 }
 
 /// The whole life of the process.
@@ -122,7 +167,16 @@ pub fn run() -> std::io::Result<()> {
     rustix::stdio::dup2_stdout(std::io::stderr())?;
     let body = crate::read_frame(&mut std::io::stdin().lock())?;
     let job: Job = openseat_studio_types::frame::decode(&body).map_err(std::io::Error::other)?;
-    let reply = judge(&job)
+    let reply = match &job {
+        Job::SignIn {
+            user,
+            password,
+            client_address,
+            rules,
+        } => sign_in(user, password, client_address, rules),
+        Job::Account { user } => check_account(user),
+    };
+    let reply = reply
         .encode()
         .map_err(|e| std::io::Error::other(e.message))?;
     reply_to.write_all(&reply)
@@ -132,12 +186,12 @@ pub fn run() -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    fn job(allowed: &[&str]) -> Job {
+    fn rules(allowed: &[&str]) -> Rules {
         let config = Config {
             allowed_groups: allowed.iter().map(|g| (*g).to_owned()).collect(),
             ..Config::default()
         };
-        Job::new("ada".into(), Secret::new("x"), "192.0.2.7".into(), &config)
+        Rules::of(&config)
     }
 
     fn account(uid: u32) -> Authenticated {
@@ -152,7 +206,7 @@ mod tests {
     /// The rules of AT-AUTH-03-7 and -9, without a directory.
     #[test]
     fn the_uid_range_and_the_groups_are_the_rules() {
-        let open = job(&[]);
+        let open = rules(&[]);
         for (uid, permitted) in [
             (0, false),
             (999, false),
@@ -163,9 +217,9 @@ mod tests {
         ] {
             assert_eq!(open.permits(&account(uid)), permitted, "{uid}");
         }
-        assert!(job(&["other", "people"]).permits(&account(1000)));
-        assert!(!job(&["People"]).permits(&account(1000)));
-        assert!(!job(&["people"]).permits(&account(0)));
+        assert!(rules(&["other", "people"]).permits(&account(1000)));
+        assert!(!rules(&["People"]).permits(&account(1000)));
+        assert!(!rules(&["people"]).permits(&account(0)));
     }
 
     #[test]

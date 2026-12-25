@@ -37,6 +37,11 @@ pub enum Request {
         /// Where the person comes from, for the log of PAM.
         client_address: String,
     },
+    /// Is this account still good? No password is part of it (DL-355).
+    CheckAccount {
+        /// The account name.
+        user: String,
+    },
 }
 
 /// Why a request is not served.
@@ -56,19 +61,24 @@ impl Request {
             .get("op")
             .and_then(Value::as_str)
             .ok_or(Refusal::Close)?;
-        if !matches!(op, "ping" | "authenticate") {
+        if !matches!(op, "ping" | "authenticate" | "check_account") {
             return Err(Refusal::Unknown(Error::of(ErrorCode::PamdBadRequest)));
         }
         let request: Self = serde_json::from_value(value).map_err(|_| Refusal::Close)?;
-        if let Self::Authenticate {
-            user,
-            password,
-            client_address,
-        } = &request
-            && (user.len() > MAX_USER
-                || password.expose().len() > MAX_PASSWORD
-                || client_address.len() > MAX_ADDRESS)
-        {
+        let too_long = match &request {
+            Self::Ping {} => false,
+            Self::Authenticate {
+                user,
+                password,
+                client_address,
+            } => {
+                user.len() > MAX_USER
+                    || password.expose().len() > MAX_PASSWORD
+                    || client_address.len() > MAX_ADDRESS
+            }
+            Self::CheckAccount { user } => user.len() > MAX_USER,
+        };
+        if too_long {
             return Err(Refusal::Close);
         }
         Ok(request)
@@ -92,7 +102,8 @@ pub struct Authenticated {
 /// A reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
-    /// The answer to a ping.
+    /// `ok` and nothing else: the answer to a ping, and to the check of an
+    /// account that is good.
     Pong,
     /// The password was right.
     Authenticated(Authenticated),
@@ -207,7 +218,13 @@ mod tests {
             r#"{{"op":"authenticate","user":"ada","password":"{}","client_address":""}}"#,
             "x".repeat(513)
         );
+        let check = Request::decode(br#"{"op":"check_account","user":"ada"}"#);
+        assert_eq!(check.unwrap(), Request::CheckAccount { user: "ada".into() });
+        let long_name = format!(r#"{{"op":"check_account","user":"{}"}}"#, "x".repeat(65));
         for bad in [
+            &br#"{"op":"check_account"}"#[..],
+            br#"{"op":"check_account","user":"ada","password":"x"}"#,
+            long_name.as_bytes(),
             &b"{"[..],
             b"[]",
             b"{}",

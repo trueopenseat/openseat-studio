@@ -3,6 +3,7 @@
 //! itself are in `tests/e2e/`, on a host with the installed package.
 
 use openseat_studio_pamd::broker::Broker;
+use openseat_studio_types::error::ErrorCode;
 use openseat_studio_types::pamd::{Authenticated, Config, Reply};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -61,6 +62,8 @@ fn frame(body: &str) -> Vec<u8> {
 const PING: &str = r#"{"op":"ping"}"#;
 const ASK: &str =
     r#"{"op":"authenticate","user":"ada","password":"right","client_address":"192.0.2.7"}"#;
+
+const CHECK: &str = r#"{"op":"check_account","user":"ada"}"#;
 
 impl Running {
     async fn send(&self, bytes: &[u8]) -> UnixStream {
@@ -145,10 +148,31 @@ async fn a_right_password_gives_five_members_and_not_too_soon() {
     assert_eq!(answer, expected);
 }
 
+/// AT-AUTH-03-14, the part of the broker: the process that asks PAM gets the
+/// name alone, and the answer is `result` alone and waits for nothing.
+#[tokio::test]
+async fn an_account_is_checked_without_a_password() {
+    let only_the_name = r#"[ "$(tail -c +5)" = '{"account":{"user":"ada"}}' ] || exit 1"#;
+    let expired = Reply::Refused(ErrorCode::IdentityAccountExpired);
+    for (reply, answer) in [
+        (Reply::Pong, PONG),
+        (expired, r#"{"result":"identity.account_expired"}"#),
+    ] {
+        let broker = start(me(), quick(), &says(only_the_name, &reply));
+        assert_eq!(broker.ask(CHECK).await, answer);
+    }
+    let broker = start(me(), quick(), "kill -SYS $$");
+    assert_eq!(broker.ask(CHECK).await, UNAVAILABLE);
+    let nap = nap(6);
+    let broker = start(me(), quick(), &format!("sleep {nap}"));
+    assert_eq!(broker.ask(CHECK).await, TIMEOUT);
+    gone(&nap).await;
+}
+
 /// AT-AUTH-03-5: the list of operations is closed, and a bad frame gets no
 /// answer. The broker still serves afterwards.
 #[tokio::test]
-async fn only_two_operations_exist() {
+async fn only_three_operations_exist() {
     let broker = start(me(), quick(), "exit 1");
     assert_eq!(broker.ask(PING).await, PONG);
     let refused = r#"{"result":"pamd.bad_request"}"#;
@@ -171,7 +195,7 @@ async fn another_peer_is_refused_and_root_may_ping() {
     let broker = start(me() + 1, quick(), &script);
     let expected = if me() == 0 { PONG } else { "" };
     assert_eq!(broker.ask(PING).await, expected);
-    for other in [ASK, r#"{"op":"read_shadow"}"#] {
+    for other in [ASK, CHECK, r#"{"op":"read_shadow"}"#] {
         assert_eq!(broker.ask(other).await, "", "{other}");
     }
     assert!(!marker.exists(), "PAM was asked");
