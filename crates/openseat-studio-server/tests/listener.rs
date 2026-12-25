@@ -116,7 +116,7 @@ async fn a_browser_gets_a_page_of_a_refusal() {
     assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
     assert!(answer.contains("content-type: text/html"));
     assert!(answer.contains("content-security-policy: default-src 'none'; style-src 'sha256-"));
-    assert!(answer.contains("href=\"https://studio.example.org:8490/errors/request.invalid\""));
+    assert!(answer.contains("href=\"https://studio.example.org/errors/request.invalid\""));
     let answer = studio.raw(&get("example.org", "/", "")).await;
     assert!(answer.contains("content-type: application/problem+json"));
     // The Studio host has the pages beside the API.
@@ -131,4 +131,44 @@ async fn a_browser_gets_a_page_of_a_refusal() {
     assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
     assert!(answer.contains("style-src 'self'"));
     studio.stop().await;
+}
+
+/// RECN-02 rules 3, 5 and 7: without the lease nothing is served. The
+/// instance waits, serves again once it has the lease, and gives it back when
+/// it is stopped.
+#[tokio::test]
+async fn an_instance_without_the_lease_serves_nothing() {
+    use tokio::net::{TcpStream, UnixStream};
+    let until = async |what: &str, holds: &dyn Fn(bool) -> bool, path: &std::path::Path| {
+        for _ in 0..1500 {
+            if holds(UnixStream::connect(path).await.is_ok()) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("it did not happen: {what}");
+    };
+    let studio = Studio::start(|c| {
+        c.lifecycle.lease_ttl = openseat_studio_types::units::Duration::secs(6);
+    })
+    .await;
+    let socket = studio.dir.join("agent.sock");
+    until("the agent socket is there", &|open| open, &socket).await;
+    // Another instance took it, as after a long pause of this one.
+    let taken = "UPDATE leases SET epoch = epoch + 1, holder = 'other'";
+    studio.store.seed(taken).await.unwrap();
+    until("the agent socket is closed", &|open| !open, &socket).await;
+    assert!(TcpStream::connect(studio.address).await.is_err());
+    let gone = "UPDATE leases SET expires_at = 0";
+    studio.store.seed(gone).await.unwrap();
+    until("it serves again", &|open| open, &socket).await;
+
+    let store = studio.store.clone();
+    let now = studio.app.clock.now();
+    studio.stop_only().await;
+    let next = openseat_studio_types::id::InstanceId::new();
+    let ttl = std::time::Duration::from_secs(6);
+    use openseat_studio_store::repo::Installation;
+    assert!(store.take_lease(next, ttl, now).await.unwrap().is_some());
+    store.close().await;
 }

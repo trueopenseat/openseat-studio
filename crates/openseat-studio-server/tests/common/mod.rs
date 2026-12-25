@@ -15,7 +15,7 @@ use openseat_studio_types::config::{Config, Tls};
 use openseat_studio_types::error::Result;
 use openseat_studio_types::handle::Handle;
 use openseat_studio_types::id::{RequestId, SessionId, UserId};
-use openseat_studio_types::identity::LookupAnswer;
+use openseat_studio_types::identity::{LookupAnswer, PosixIdentity};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::Secret;
 use openseat_studio_types::time::{Clock, FakeClock, SystemClock};
@@ -32,18 +32,31 @@ pub struct Studio {
     pub app: App,
     pub store: SqliteStore,
     pub time: Arc<FakeClock>,
+    pub host: FakeHost,
     pub dir: PathBuf,
     pub address: SocketAddr,
     stop: Option<oneshot::Sender<()>>,
     server: Option<JoinHandle<Result<()>>>,
 }
 
-/// Accounts of a host that has every name.
+/// Accounts of a host that has every name, each with the same uid.
 struct Everybody;
 
+/// The uid of the accounts.
+pub const UID: u32 = 1234;
+
 impl Lookup for Everybody {
-    fn lookup(&self, _: String) -> BoxFuture<'_, Result<LookupAnswer>> {
-        Box::pin(async { Ok(LookupAnswer::Failed) })
+    fn lookup(&self, name: String) -> BoxFuture<'_, Result<LookupAnswer>> {
+        Box::pin(async move {
+            Ok(LookupAnswer::Found(PosixIdentity {
+                uid: UID,
+                gid: UID,
+                groups: Vec::new(),
+                home: format!("/home/{name}").into(),
+                shell: "/bin/sh".into(),
+                name,
+            }))
+        })
     }
 }
 
@@ -55,6 +68,10 @@ impl Studio {
         let mut config = Config::parse(
             "[server]\nhost = \"studio.example.org\"\nlisten = \"127.0.0.1:0\"\npublic_port = 443\n\
              [[backends]]\nname = \"host\"\nkind = \"systemd\"\ndefault = true\n\
+             [[profiles]]\nname = \"small\"\n\
+             [[presets]]\nname = \"team\"\nbase = \"host\"\n\
+             session_types = [\"terminal\"]\nresource_profiles = [\"small\"]\n\
+             [session_types]\nenabled = [\"terminal\"]\n\
              [content]\ndomain = \"sessions.example.net\"\n",
         )
         .unwrap();
@@ -71,21 +88,22 @@ impl Studio {
             .unwrap();
         let shared: Arc<dyn Store> = Arc::new(store.clone());
         let installation = shared.installation_id().await.unwrap();
+        let host = FakeHost::new(time.clone());
         let mut backends = Backends::default();
-        backends.insert(
-            "host",
-            Arc::new(FakeHost::new(time.clone()).launcher("host", installation)),
-        );
+        backends.insert("host", Arc::new(host.launcher("host", installation)));
         let accounts = Accounts::new(
             config.clone(),
             shared.clone(),
             clock.clone(),
             Arc::new(Everybody),
         );
+        let app = App::new(config, shared, clock, accounts, backends);
+        app.catalogue.assume_installed();
         Self {
-            app: App::new(config, shared, clock, accounts, backends),
+            app,
             store,
             time,
+            host,
             dir,
             address: SocketAddr::from(([127, 0, 0, 1], 0)),
             stop: None,
@@ -111,10 +129,16 @@ impl Studio {
     }
 
     /// Stops the server as a signal does, and waits for its end.
-    pub async fn stop(mut self) {
+    pub async fn stop(self) {
+        let store = self.store.clone();
+        self.stop_only().await;
+        store.close().await;
+    }
+
+    /// The same, but the store stays open.
+    pub async fn stop_only(mut self) {
         let _ = self.stop.take().unwrap().send(());
         self.server.take().unwrap().await.unwrap().unwrap();
-        self.store.close().await;
     }
 
     /// Sends bytes and reads until the server closes.

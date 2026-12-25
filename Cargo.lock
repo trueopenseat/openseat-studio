@@ -1700,6 +1700,7 @@ dependencies = [
  "openseat-studio-auth",
  "openseat-studio-launch",
  "openseat-studio-proxy",
+ "openseat-studio-server",
  "openseat-studio-store",
  "openseat-studio-types",
  "rcgen",

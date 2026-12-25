@@ -17,6 +17,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{oneshot, watch};
+use tokio::task::JoinSet;
 
 /// How long open requests get once the server was asked to stop.
 const STOP_LIMIT: Duration = Duration::from_secs(30);
@@ -144,23 +145,23 @@ fn private_dir(key: &str, dir: &Path) -> Result<()> {
 
 /// Runs the parts of `app` until `stop` completes. `listening` learns the
 /// address once the server takes connections.
+///
+/// One instance is active at a time (RECN-02). While this one does not hold
+/// the lease it opens no port and no agent socket, and it waits.
 pub async fn drive(
     app: App,
     stop: impl Future<Output = ()>,
-    listening: Option<oneshot::Sender<SocketAddr>>,
+    mut listening: Option<oneshot::Sender<SocketAddr>>,
 ) -> Result<()> {
     let tls = listener::tls_config(&app.config)?;
-    tokio::pin!(stop);
-    let mut parts = tokio::task::JoinSet::new();
-    let sessions = app.lifecycle.clone();
-    parts.spawn(async move { ("the sessions", lifecycle::Lifecycle::run(sessions).await) });
-    let (agents, events) = (app.agents.clone(), app.lifecycle.clone());
-    parts.spawn(async move { ("the agents", agents.serve(events).await) });
-
     // The configured lengths may have changed since the last start.
     app.auth.apply_limits().await?;
+    tokio::pin!(stop);
+
+    // They end with this value, however this function is left.
+    let mut aside = JoinSet::new();
     let auth = app.auth.clone();
-    let summaries = tokio::spawn(async move {
+    aside.spawn(async move {
         loop {
             tokio::time::sleep(SUMMARIES_EVERY).await;
             if let Err(e) = auth.write_summaries().await {
@@ -168,62 +169,119 @@ pub async fn drive(
             }
         }
     });
-
-    let catalogue = app.catalogue.clone();
     // Asks the installed products for their versions, so that the first start
     // does not wait for it.
-    let warm = tokio::spawn(async move { catalogue.warm().await });
+    let catalogue = app.catalogue.clone();
+    aside.spawn(async move { catalogue.warm().await });
 
+    let mut sessions = JoinSet::new();
+    sessions.spawn(lifecycle::Lifecycle::run(app.lifecycle.clone()));
+    let mut active = app.lifecycle.active();
+    let result = loop {
+        tokio::select! {
+            () = &mut stop => break Ok(()),
+            ended = sessions.join_next() => break Err(ended_early(ended)),
+            () = until(&mut active, true) => {}
+        }
+        let served = serve(&app, tls.clone(), &mut stop, &mut active, &mut listening);
+        let served = tokio::select! {
+            served = served => served,
+            ended = sessions.join_next() => Err(ended_early(ended)),
+        };
+        match served {
+            Ok(End::Asked) => break Ok(()),
+            Ok(End::Lost) => tracing::warn!("the listener is closed until the lease is back"),
+            Err(error) => break Err(error),
+        }
+    };
+    // Steps that began get a while to end, and the lease is released, so that
+    // the next start does not wait for it to expire.
+    app.lifecycle.shut_down().await;
+    // What was counted since the last time would be lost with the process.
+    let summed = app.auth.write_summaries().await;
+    tracing::info!("the server has stopped");
+    result.and(summed)
+}
+
+/// How serving ended.
+enum End {
+    /// The server is to stop, and everything has taken its leave.
+    Asked,
+    /// Another instance may be active now, so everything is cut.
+    Lost,
+}
+
+/// Serves while this instance is the active one.
+async fn serve(
+    app: &App,
+    tls: Option<Arc<rustls::ServerConfig>>,
+    stop: &mut (impl Future<Output = ()> + Unpin),
+    active: &mut watch::Receiver<bool>,
+    listening: &mut Option<oneshot::Sender<SocketAddr>>,
+) -> Result<End> {
     let address = app.config.server.listen;
     let socket = TcpListener::bind(address)
         .await
         .map_err(|e| refused(address, &e))?;
     let address = socket.local_addr().unwrap_or(address);
-    tracing::info!(%address, host = app.config.server.host, "the server listens");
     // `check` reads the address of a running server from it. The lock ends with
     // the process, so a file that stayed behind says nothing.
     let _held = hold(&app.config.server.data_dir, address);
-    if let Some(listening) = listening {
-        let _ = listening.send(address);
-    }
     let (closing, closed) = watch::channel(false);
     let site = Arc::new(Site::new(app.clone()));
-    let accepting = tokio::spawn(listener::serve(site, socket, tls, closed, STOP_LIMIT));
-
-    loop {
-        tokio::select! {
-            () = &mut stop => break,
-            Some(ended) = parts.join_next() => match ended {
-                Ok((part, Err(error))) => {
-                    tracing::error!(code = error.code.as_str(), "{part} ended: {}", error.message);
-                }
-                Ok((part, Ok(()))) => tracing::error!("{part} ended"),
-                Err(error) => tracing::error!("a part of the server ended: {error}"),
-            },
-        }
+    // Both run as part of this function. When it ends, their connections and
+    // the streams over them end too.
+    let agents = app.agents.serve(app.lifecycle.clone());
+    let accepting = listener::serve(site, socket, tls, closed, STOP_LIMIT);
+    tokio::pin!(agents, accepting);
+    tracing::info!(%address, host = app.config.server.host, "the server listens");
+    if let Some(listening) = listening.take() {
+        let _ = listening.send(address);
     }
+    tokio::select! {
+        // The agent socket is there before the first request is read.
+        biased;
+        ended = &mut agents => return Err(ended.err().unwrap_or_else(|| ended_early(None))),
+        () = until(active, false) => return Ok(End::Lost),
+        () = stop => {}
+        () = &mut accepting => return Err(ended_early(None)),
+    }
+    tracing::info!("the server was asked to stop");
     // No new connection, and the sockets of the sessions are closed; requests
-    // that are open may end.
+    // that are open may end. The agents still serve them.
     let _ = closing.send(true);
-    app.proxy.drain().await;
-    let _ = accepting.await;
-    warm.abort();
-    summaries.abort();
-    // What was counted since the last time would be lost with the process.
-    app.auth.write_summaries().await?;
+    tokio::select! {
+        _ = async { tokio::join!(app.proxy.drain(), &mut accepting) } => {}
+        _ = &mut agents => return Ok(End::Asked),
+        () = until(active, false) => return Ok(End::Asked),
+    }
     // The agents are told, and what they still report is written.
     app.agents.shut_down();
-    let _ = tokio::time::timeout(AGENTS_LIMIT, async {
-        while let Some(ended) = parts.join_next().await {
-            if matches!(ended, Ok(("the agents", _))) {
-                break;
-            }
-        }
-    })
-    .await;
-    parts.shutdown().await;
-    tracing::info!("the server has stopped");
-    Ok(())
+    if let Ok(Err(error)) = tokio::time::timeout(AGENTS_LIMIT, agents).await {
+        tracing::warn!(%error, "the agent socket ended with an error");
+    }
+    Ok(End::Asked)
+}
+
+/// Waits until the instance is, or is no more, the active one.
+async fn until(active: &mut watch::Receiver<bool>, wanted: bool) {
+    // The sender lives as long as the lifecycle, which the caller holds.
+    let _ = active.wait_for(|is| *is == wanted).await;
+}
+
+/// A part that runs as long as the server came to an end.
+fn ended_early(ended: Option<std::result::Result<Result<()>, tokio::task::JoinError>>) -> Error {
+    match ended {
+        Some(Ok(Err(error))) => error,
+        Some(Err(error)) => Error::new(
+            ErrorCode::InternalUnexpected,
+            format!("A part of the server ended: {error}."),
+        ),
+        _ => Error::new(
+            ErrorCode::InternalUnexpected,
+            "A part of the server ended before it was asked to.",
+        ),
+    }
 }
 
 fn refused(address: SocketAddr, cause: &std::io::Error) -> Error {
