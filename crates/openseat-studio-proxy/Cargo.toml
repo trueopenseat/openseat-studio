@@ -20,6 +20,7 @@ http-body-util.workspace = true
 httparse.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+rustls.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
@@ -30,6 +31,8 @@ tracing.workspace = true
 openseat-studio-store = { workspace = true, features = ["test-support"] }
 openseat-studio-types = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
+rcgen.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true
