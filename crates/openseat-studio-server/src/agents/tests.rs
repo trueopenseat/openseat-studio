@@ -583,6 +583,10 @@ async fn at_sess_11_4_an_agent_secret_is_no_api_token() {
     let backends = openseat_studio_launch::Backends::default();
     let app = crate::App::new(config, store, host.clock.clone(), accounts, backends);
     let request = http::Request::get("/api/v1/sessions")
+        .extension(crate::Client {
+            address: [198, 51, 100, 7].into(),
+            https: true,
+        })
         .header(
             "authorization",
             format!("Bearer {}", credential.secret.expose()),
