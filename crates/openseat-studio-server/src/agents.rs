@@ -8,6 +8,8 @@ mod admission;
 mod connection;
 mod listener;
 mod refusals;
+#[cfg(test)]
+mod tests;
 
 use connection::End;
 use openseat_studio_agent::channel::{self, ChannelStream, Mux};

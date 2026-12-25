@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
@@ -103,7 +104,7 @@ pub(super) async fn serve(shared: &Arc<Shared>, events: &Arc<dyn Events>) -> Res
         }
         tokio::select! {
             () = tokio::time::sleep(again) => {}
-            _ = ending.wait_for(|end| *end) => return Ok(()),
+            () = asked_to_end(&mut ending) => return Ok(()),
         }
     };
     // Dropped with this future, and every connection with it.
@@ -134,7 +135,7 @@ pub(super) async fn serve(shared: &Arc<Shared>, events: &Arc<dyn Events>) -> Res
                 let over = lock(&shared.refusals).ended(now);
                 admission::record(shared, over, now).await;
             }
-            _ = ending.wait_for(|end| *end) => break,
+            () = asked_to_end(&mut ending) => break,
         }
     }
     drop(socket);
@@ -143,6 +144,12 @@ pub(super) async fn serve(shared: &Arc<Shared>, events: &Arc<dyn Events>) -> Res
     let rest = lock(&shared.refusals).all();
     admission::record(shared, rest, shared.clock.now()).await;
     Ok(())
+}
+
+/// Answers once [`super::Agents::shut_down`] was called.
+async fn asked_to_end(ending: &mut watch::Receiver<bool>) {
+    // The sender lives as long as the agents, which the caller borrows.
+    let _ = ending.wait_for(|end| *end).await;
 }
 
 /// The connections in the handshake, by account.

@@ -119,13 +119,24 @@ pub(super) async fn run(
     let (mux, mut inbound) = Mux::start(bytes, Role::Studio, streams);
     let window = agent.heartbeat_interval.std() * agent.heartbeat_misses;
     let Admitted {
-        claim,
+        mut claim,
         row,
         session,
         peer,
     } = admitted;
     let (id, generation) = (session.id, session.generation);
-    let Ok(Some(control)) = tokio::time::timeout(window, inbound.recv()).await else {
+    let control = tokio::select! {
+        control = inbound.recv() => control,
+        // Without a control stream there is nowhere to write a frame.
+        order = claim.orders.recv() => {
+            if let Some(Order::Close(end)) = order {
+                code.set(end.ws);
+            }
+            None
+        }
+        () = tokio::time::sleep(window) => None,
+    };
+    let Some(control) = control else {
         return;
     };
     let (reader, writer) = tokio::io::split(control);

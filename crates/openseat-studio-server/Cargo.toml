@@ -31,6 +31,8 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# A test reads the audit log as `check` does, beside the store.
+sqlx.workspace = true
 tower.workspace = true
 openseat-studio-launch = { workspace = true, features = ["test-support"] }
 openseat-studio-types = { workspace = true, features = ["test-support"] }
