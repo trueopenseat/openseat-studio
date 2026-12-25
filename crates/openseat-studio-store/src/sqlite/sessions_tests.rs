@@ -678,16 +678,22 @@ async fn a_user_who_is_disabled_or_deleted_keeps_no_session() {
     let store = leased(&dir).await;
     let (ana, identity) = administrator("ana");
     store
-        .create_user(ana.clone(), identity, event(AuditKind::UserCreated), NOW)
+        .create_user(
+            ana.clone(),
+            identity,
+            None,
+            event(AuditKind::UserCreated),
+            NOW,
+        )
         .await
         .unwrap();
     let boss = Actor::user(UserId::new());
     let by = |kind| vec![NewAuditEvent::new(kind, boss, Outcome::Success).about(ana.id)];
     let disable = || {
         let events = by(AuditKind::UserDisabled);
-        store.change_user(ana.id, None, UserChange::Disable, events, NOW)
+        store.change_user(ana.id, None, UserChange::Disable, None, events, NOW)
     };
-    let delete = || store.delete_user(ana.id, boss, TTL, by(AuditKind::UserDeleted), NOW);
+    let delete = || store.delete_user(ana.id, boss, TTL, None, by(AuditKind::UserDeleted), NOW);
     let state = |s: &Session| {
         let (store, id) = (&store, s.id);
         async move { store.session(id).await.unwrap().unwrap().state }
@@ -701,7 +707,7 @@ async fn a_user_who_is_disabled_or_deleted_keeps_no_session() {
 
     let (root, identity) = administrator("root");
     store
-        .create_user(root, identity, event(AuditKind::UserCreated), NOW)
+        .create_user(root, identity, None, event(AuditKind::UserCreated), NOW)
         .await
         .unwrap();
     disable().await.unwrap();

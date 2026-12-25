@@ -372,8 +372,12 @@ async fn an_approval_is_judged_again_when_the_token_is_made() {
     let studio = Studio::new().await;
     let dana = studio.enrol(NewUser::local_administrator("dana")).await;
     studio.enrol(NewUser::local_administrator("root")).await;
-    let who = studio.browser("dana").await;
+    let word = async |start: &DeviceStart| {
+        studio.at(studio.clock.now().seconds() - START + 5);
+        studio.poll_word(&start.device_code).await
+    };
     for disable in [false, true] {
+        let who = studio.browser("dana").await;
         let start = studio.device(&[Scope::Admin]).await;
         let decided = studio
             .auth
@@ -393,14 +397,19 @@ async fn an_approval_is_judged_again_when_the_token_is_made() {
                 .await
                 .unwrap();
         }
-        let polled = studio.clock.now().seconds() - START + 5;
-        studio.at(polled);
-        assert_eq!(studio.poll_word(&start.device_code).await, "access_denied");
+        assert_eq!(word(&start).await, "access_denied");
+        // The approval does not come back with the role or the account.
         studio
             .auth
             .set_administrator(dana.id, true, By::command())
             .await
             .unwrap();
+        studio
+            .auth
+            .enable_user(dana.id, By::command())
+            .await
+            .unwrap();
+        assert_eq!(word(&start).await, "access_denied");
     }
     assert_eq!(studio.count("SELECT COUNT(*) FROM api_tokens").await, 0);
 }
@@ -474,4 +483,75 @@ async fn at_auth_09_8_wrong_user_codes_are_capped() {
     };
     assert_eq!((with("request.invalid"), with("auth.rate_limited")), (7, 4));
     assert_eq!(events.len(), 11);
+}
+
+/// Whatever ends the sign-ins of a user ends what the user approved, also
+/// where no program asks before the user may have tokens again.
+#[tokio::test]
+async fn an_approval_ends_with_the_sign_ins() {
+    let studio = Studio::new().await;
+    let auth = &studio.auth;
+    studio.enrol(NewUser::local_administrator("root")).await;
+    let ana = studio.person("ana").await.id;
+    let bob = studio.person("bob").await;
+    let approve = async |name: &str| {
+        let who = studio.browser(name).await;
+        let start = studio.device(&[Scope::Session]).await;
+        auth.decide_device(&who, &start.user_code, true, here())
+            .await
+            .unwrap();
+        start.device_code
+    };
+    let kept = approve("bob").await;
+    let mut codes = Vec::new();
+    for way in 0..5 {
+        codes.push(approve("ana").await);
+        match way {
+            0 => auth.sign_out_everywhere(ana, here()).await.unwrap(),
+            1 => drop(auth.end_sign_ins(ana, By::command()).await.unwrap()),
+            2 => drop(
+                auth.set_administrator(ana, true, By::command())
+                    .await
+                    .unwrap(),
+            ),
+            3 => drop(
+                auth.set_administrator(ana, false, By::command())
+                    .await
+                    .unwrap(),
+            ),
+            _ => drop(auth.reset_password(ana, By::command()).await.unwrap()),
+        }
+        let denied = studio.reasons("device_grant.approved", "denied").await;
+        assert_eq!(denied, vec!["auth.device_denied"; codes.len()], "{way}");
+    }
+    studio.at(5);
+    for code in &codes {
+        assert_eq!(studio.poll_word(code).await, "access_denied");
+    }
+    let (row, _) = studio.poll(&kept).await.unwrap();
+    assert_eq!(row.user_id, bob.id);
+}
+
+/// A decision needs the sign-in to live when it is written, and a refused
+/// one leaves the request as it is.
+#[tokio::test]
+async fn an_ended_sign_in_decides_no_device_request() {
+    let studio = Studio::new().await;
+    studio.person("ana").await;
+    let signed = studio.sign_in("ana").await;
+    let who = studio.admitted(&signed.cookie).await;
+    let start = studio.device(&[Scope::Session]).await;
+    studio
+        .auth
+        .sign_out(&signed.cookie, false, here())
+        .await
+        .unwrap();
+    for approve in [true, false] {
+        let decided = studio
+            .auth
+            .decide_device(&who, &start.user_code, approve, here());
+        assert_eq!(code(decided.await), ErrorCode::AuthSessionExpired);
+    }
+    let pending = "SELECT COUNT(*) FROM device_grants WHERE state = 'pending'";
+    assert_eq!(studio.count(pending).await, 1);
 }

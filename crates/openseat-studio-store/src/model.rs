@@ -106,6 +106,28 @@ pub struct NewPassword {
     pub one_time_expires_at: Option<Timestamp>,
 }
 
+/// Who asks for a change that outlives the request, and what they showed.
+/// It was judged when the request came; the transaction of the change judges
+/// it again, so that nobody acts after their sign-in has ended.
+#[derive(Clone, Debug)]
+pub struct Proof {
+    /// The person.
+    pub user: UserId,
+    /// What they showed.
+    pub shown: Shown,
+    /// Whether the change needs the administrator role.
+    pub administrator: bool,
+}
+
+/// What a request showed.
+#[derive(Clone, Debug)]
+pub enum Shown {
+    /// The cookie of a sign-in session.
+    SignIn(SignInSessionId),
+    /// An API token.
+    Token(ApiTokenId),
+}
+
 /// The password of a local identity that is about to be set.
 #[derive(Clone)]
 pub struct PasswordChange {
@@ -119,7 +141,8 @@ pub struct PasswordChange {
     /// The step of a forced change, which is used up in the same
     /// transaction. One that is used or over is `auth.flow_invalid`.
     pub step: Option<SecretHash>,
-    /// The session of the person who changes it, which stays.
+    /// The session of the person who changes it, which stays. Where it has
+    /// ended, nothing changes and the answer is `auth.session_expired`.
     pub keep: Option<SignInSessionId>,
 }
 

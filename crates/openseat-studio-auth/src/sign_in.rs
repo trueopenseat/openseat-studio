@@ -100,7 +100,11 @@ impl Auth {
         browser: Browser<'_>,
         origin: Origin,
     ) -> Result<SignIn> {
-        password::check_length(&password)?;
+        if let Err(error) = password::check_length(&password) {
+            let event = attempt(Actor::ANONYMOUS, Outcome::Denied, origin).because(error.code);
+            self.record_refusal(event, origin).await?;
+            return Err(error);
+        }
         let now = self.clock.now();
         let counters = self.password_counters(name, origin);
         let reserved = self.reserve(&counters, now).await;
@@ -193,24 +197,31 @@ impl Auth {
         origin: Origin,
     ) -> Result<SignIn> {
         if identity.one_time_expires_at.is_some() {
+            let wrong = || Error::of(ErrorCode::AuthInvalidCredentials);
+            let checked = identity.password_hash.ok_or_else(wrong)?;
             let step = Secret::random()?;
             let now = self.clock.now();
-            self.store
-                .create_step(FlowStep {
-                    id_hash: step.hash(),
-                    kind: FlowStepKind::PasswordChange,
-                    user_id: Some(user.id),
-                    source_address: origin.address.to_string(),
-                    created_at: now,
-                    expires_at: now.plus(STEP_LIFE),
-                    used_at: None,
-                    values: serde_json::json!({
-                        "login_identity": identity.id.to_string(),
-                        "next": browser.next,
-                    }),
-                })
+            let row = FlowStep {
+                id_hash: step.hash(),
+                kind: FlowStepKind::PasswordChange,
+                user_id: Some(user.id),
+                source_address: origin.address.to_string(),
+                created_at: now,
+                expires_at: now.plus(STEP_LIFE),
+                used_at: None,
+                values: serde_json::json!({
+                    "login_identity": identity.id.to_string(),
+                    "next": browser.next,
+                }),
+            };
+            let opened = self
+                .store
+                .open_password_change(row, identity.id, checked)
                 .await?;
-            return Ok(SignIn::ChangePassword { step });
+            // An administrator replaced it while it was checked.
+            return opened
+                .then_some(SignIn::ChangePassword { step })
+                .ok_or_else(wrong);
         }
         let person = Person {
             user: user.id,
@@ -272,7 +283,6 @@ impl Auth {
         previous: Option<&Secret>,
         origin: Origin,
     ) -> Result<SignedIn> {
-        password::check_length(&new)?;
         let invalid = || Error::of(ErrorCode::AuthFlowInvalid);
         if !is_base64url(step.expose(), 43) {
             return Err(invalid());
@@ -283,6 +293,14 @@ impl Auth {
         // Without a step nobody is known, and a stranger could fill the log.
         let found = found.ok_or_else(invalid)?;
         let user = found.user_id.ok_or_else(invalid)?;
+        if let Err(error) = password::check_length(&new) {
+            let event = By::user(user, origin)
+                .event(AuditKind::UserPasswordChanged, Outcome::Denied)
+                .about(user)
+                .because(error.code);
+            self.record_refusal(event, origin).await?;
+            return Err(error);
+        }
         let result = async {
             if found.used_at.is_some() || found.expires_at.seconds() <= now.seconds() {
                 return Err(invalid());
@@ -292,6 +310,14 @@ impl Auth {
                 .as_str()
                 .and_then(|id| LoginIdentityId::parse(id).ok())
                 .ok_or_else(invalid)?;
+            // The step goes with the password that opened it. So where the
+            // step still works in the transaction, this is that password.
+            let stored = self.store.login_identities(user).await?;
+            let stored = stored.into_iter().find(|i| i.id == identity);
+            let expected = stored
+                .filter(|i| i.one_time_expires_at.is_some())
+                .and_then(|i| i.password_hash)
+                .ok_or_else(invalid)?;
             let hash = self.hash_password(&new).await?;
             let changed = PasswordChange {
                 identity,
@@ -299,7 +325,7 @@ impl Auth {
                     hash: hash.clone(),
                     one_time_expires_at: None,
                 },
-                expected: None,
+                expected: Some(expected),
                 step: Some(step.hash()),
                 keep: None,
             };

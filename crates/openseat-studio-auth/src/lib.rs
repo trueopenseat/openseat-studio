@@ -18,10 +18,11 @@ pub use tokens::device_error_word;
 pub use users::{By, Made, NewUser};
 
 use openseat_studio_store::Store;
-use openseat_studio_store::model::SignInSession;
+use openseat_studio_store::model::{Proof, Shown, SignInSession};
 use openseat_studio_types::audit::NewAuditEvent;
 use openseat_studio_types::authz::Caller;
 use openseat_studio_types::config::Config;
+use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::{RequestId, SignInSessionId};
 use openseat_studio_types::secret::{ApiTokenId, Secret};
 use openseat_studio_types::time::Clock;
@@ -88,6 +89,23 @@ pub struct Admitted {
     pub sign_in: Option<SignInSessionId>,
     /// The token, for a program.
     pub token: Option<ApiTokenId>,
+}
+
+impl Admitted {
+    /// What the store judges again in the transaction of a change.
+    /// `administrator` says whether the change needs that role.
+    pub(crate) fn proof(&self, administrator: bool) -> Result<Proof> {
+        let shown = match (&self.sign_in, &self.token) {
+            (Some(id), _) => Shown::SignIn(*id),
+            (None, Some(id)) => Shown::Token(id.clone()),
+            (None, None) => return Err(Error::of(ErrorCode::InternalUnexpected)),
+        };
+        Ok(Proof {
+            user: self.caller.user,
+            shown,
+            administrator,
+        })
+    }
 }
 
 /// What the device flow gives to the program that starts it.

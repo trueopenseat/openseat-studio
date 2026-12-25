@@ -2,10 +2,8 @@
 //! the commands of the server host (SIGN-02, SIGN-15, SIGN-16).
 
 use crate::throttle::is_user_name;
-use crate::{Auth, Origin};
-use openseat_studio_store::model::{
-    DeletedUser, LoginIdentity, Page, PasswordChange, User, UserChange,
-};
+use crate::{Admitted, Auth, Origin};
+use openseat_studio_store::model::{DeletedUser, LoginIdentity, Page, Proof, User, UserChange};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::{LoginIdentityId, UserId};
@@ -19,21 +17,33 @@ use std::time::Duration;
 const HOME_GRACE: Duration = Duration::from_secs(30 * 24 * 3600);
 
 /// Who changes a user.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct By {
     /// The actor of the event.
     actor: Actor,
     /// The request, and none for a command of the server host.
     origin: Option<Origin>,
+    /// What the person showed, for a change that needs it.
+    proof: Option<Proof>,
 }
 
 impl By {
-    /// A person, by a request.
+    /// An administrator, by the request that admitted them. The change
+    /// happens only where that sign-in or token and the role still hold.
+    pub fn administrator(who: &Admitted, origin: Origin) -> Result<Self> {
+        Ok(Self {
+            proof: Some(who.proof(true)?),
+            ..Self::user(who.caller.user, origin)
+        })
+    }
+
+    /// A person, as the actor of an event. It changes no user.
     #[must_use]
     pub const fn user(user: UserId, origin: Origin) -> Self {
         Self {
             actor: Actor::user(user),
             origin: Some(origin),
+            proof: None,
         }
     }
 
@@ -44,7 +54,18 @@ impl By {
         Self {
             actor: Actor::ANONYMOUS,
             origin: None,
+            proof: None,
         }
+    }
+
+    /// What the store judges again: nothing for a command of the server host.
+    /// A request without it is a mistake of the caller, and changes nothing.
+    fn proof(&self) -> Result<Option<Proof>> {
+        if self.origin.is_some() && self.proof.is_none() {
+            tracing::error!("a change of a user without what the person showed");
+            return Err(Error::of(ErrorCode::InternalUnexpected));
+        }
+        Ok(self.proof.clone())
     }
 
     /// An event of this actor.
@@ -210,7 +231,13 @@ impl Auth {
             .event(AuditKind::UserCreated, Outcome::Success)
             .about(user.id);
         self.store
-            .create_user(user.clone(), identity, vec![event], user.created_at)
+            .create_user(
+                user.clone(),
+                identity,
+                by.proof()?,
+                vec![event],
+                user.created_at,
+            )
             .await?;
         Ok(Made {
             user,
@@ -259,7 +286,11 @@ impl Auth {
             .event(AuditKind::UserCreated, Outcome::Success)
             .about(id);
         let now = user.created_at;
-        let Err(error) = self.store.create_user(user, row, vec![event], now).await else {
+        let Err(error) = self
+            .store
+            .create_user(user, row, None, vec![event], now)
+            .await
+        else {
             return Ok(id);
         };
         match self
@@ -283,11 +314,13 @@ impl Auth {
     ) -> Result<User> {
         let event = by.event(kind, Outcome::Success).about(user).because(reason);
         let now = self.clock.now();
-        match self
-            .store
-            .change_user(user, version, change, vec![event], now)
-            .await
-        {
+        let result = async {
+            let proof = by.proof()?;
+            self.store
+                .change_user(user, version, change, proof, vec![event], now)
+                .await
+        };
+        match result.await {
             Ok(user) => Ok(user),
             Err(error) => Err(self.refused(&by, kind, Some(user), error).await),
         }
@@ -380,7 +413,10 @@ impl Auth {
                 .about(user)
                 .because("linked");
             let now = self.clock.now();
-            self.store.link_identity(identity, vec![event], now).await?;
+            let proof = by.proof()?;
+            self.store
+                .link_identity(identity, proof, vec![event], now)
+                .await?;
             // The one that the user had already is the answer too.
             self.store
                 .user_of_identity(method, account_key)
@@ -408,11 +444,13 @@ impl Auth {
             .about(user)
             .because("unlinked");
         let now = self.clock.now();
-        match self
-            .store
-            .unlink_identity(user, identity, vec![event], now)
-            .await
-        {
+        let result = async {
+            let proof = by.proof()?;
+            self.store
+                .unlink_identity(user, identity, proof, vec![event], now)
+                .await
+        };
+        match result.await {
             Ok(()) => Ok(()),
             Err(error) => Err(self
                 .refused(&by, AuditKind::UserLinked, Some(user), error)
@@ -421,7 +459,8 @@ impl Auth {
     }
 
     /// Sets a new one-time password and gives it with its end. The sign-ins
-    /// and tokens of the user end when the user has chosen a new password.
+    /// and tokens of the user end at once: who resets a password often does
+    /// it because somebody else has it.
     pub async fn reset_password(&self, user: UserId, by: By) -> Result<(Secret, Timestamp)> {
         let result = async {
             self.present(user).await?;
@@ -437,19 +476,18 @@ impl Auth {
                 })?;
             let (shown, password) = self.one_time_password().await?;
             let end = password.one_time_expires_at;
-            let change = PasswordChange {
-                identity: local.id,
-                password,
-                expected: None,
-                step: None,
-                keep: None,
-            };
             let event = by
                 .event(AuditKind::UserPasswordChanged, Outcome::Success)
                 .about(user)
                 .because("administrator_reset");
             self.store
-                .set_password(change, vec![event], self.clock.now())
+                .reset_password(
+                    local.id,
+                    password,
+                    by.proof()?,
+                    vec![event],
+                    self.clock.now(),
+                )
                 .await?;
             end.map(|end| (shown, end))
                 .ok_or_else(|| Error::of(ErrorCode::InternalUnexpected))
@@ -468,11 +506,13 @@ impl Auth {
             .event(AuditKind::UserDeleted, Outcome::Success)
             .about(user);
         let now = self.clock.now();
-        match self
-            .store
-            .delete_user(user, by.actor, HOME_GRACE, vec![event], now)
-            .await
-        {
+        let result = async {
+            let proof = by.proof()?;
+            self.store
+                .delete_user(user, by.actor, HOME_GRACE, proof, vec![event], now)
+                .await
+        };
+        match result.await {
             Ok(tombstone) => Ok(tombstone),
             Err(error) => Err(self
                 .refused(&by, AuditKind::UserDeleted, Some(user), error)

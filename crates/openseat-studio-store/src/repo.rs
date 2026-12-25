@@ -64,10 +64,15 @@ repository! {
     }
 
     /// Users and their login identities.
+    ///
+    /// `by` is who asks, and none for a command of the server host. Where the
+    /// sign-in or the token has ended by the time of the change, nothing
+    /// changes and the answer is `auth.session_expired` or
+    /// `auth.invalid_token`; without the role that it needs `access.denied`.
     trait Users {
         /// Adds a user with a first login identity. A name that is taken is
         /// `request.invalid`, an identity that is taken `user.identity_taken`.
-        fn create_user(user: User, identity: LoginIdentity, events: Events, now: Timestamp) -> ();
+        fn create_user(user: User, identity: LoginIdentity, by: Option<Proof>, events: Events, now: Timestamp) -> ();
         /// One user.
         fn user(id: UserId) -> Option<User>;
         /// The user and the identity of an account key.
@@ -78,21 +83,23 @@ repository! {
         fn login_identities(user: UserId) -> Vec<LoginIdentity>;
         /// Changes a user. Another version than the one given is
         /// `request.precondition_failed`.
-        fn change_user(id: UserId, row_version: Option<i64>, change: UserChange, events: Events, now: Timestamp) -> User;
+        fn change_user(id: UserId, row_version: Option<i64>, change: UserChange, by: Option<Proof>, events: Events, now: Timestamp) -> User;
         /// Adds a login identity.
-        fn link_identity(identity: LoginIdentity, events: Events, now: Timestamp) -> ();
+        fn link_identity(identity: LoginIdentity, by: Option<Proof>, events: Events, now: Timestamp) -> ();
         /// Removes one. The last one stays.
-        fn unlink_identity(user: UserId, identity: LoginIdentityId, events: Events, now: Timestamp) -> ();
-        /// Sets a password. One that its owner chose also ends the live
-        /// sign-in sessions of the user and revokes the tokens; a one-time
-        /// password ends nothing until its owner has used it.
+        fn unlink_identity(user: UserId, identity: LoginIdentityId, by: Option<Proof>, events: Events, now: Timestamp) -> ();
+        /// Sets a password, ends the live sign-in sessions of the user and
+        /// revokes the tokens.
         fn set_password(change: PasswordChange, events: Events, now: Timestamp) -> ();
+        /// Sets a one-time password for somebody else, with the same end of
+        /// what the user has.
+        fn reset_password(identity: LoginIdentityId, password: NewPassword, by: Option<Proof>, events: Events, now: Timestamp) -> ();
         /// Replaces the hash of an unchanged password. Nothing happens where
         /// the stored hash is not `old` any more.
         fn rehash_password(identity: LoginIdentityId, old: String, new: String) -> ();
         /// Removes a user and writes the tombstone, with everything that
         /// DATA-05 puts into the same transaction.
-        fn delete_user(user: UserId, actor: Actor, grace: std::time::Duration, events: Events, now: Timestamp) -> DeletedUser;
+        fn delete_user(user: UserId, actor: Actor, grace: std::time::Duration, by: Option<Proof>, events: Events, now: Timestamp) -> DeletedUser;
         /// The tombstone of a deleted user.
         fn deleted_user(id: UserId) -> Option<DeletedUser>;
     }
@@ -112,7 +119,8 @@ repository! {
         /// Ends one session of a user, and its content cookies. `None` where
         /// the user has no such session, `false` where it had ended.
         fn end_sign_in(user: UserId, id: SignInSessionId, reason: String, events: Events, now: Timestamp) -> Option<bool>;
-        /// Ends every live session of a user. The one event that is given is
+        /// Ends every live session of a user, and denies the device grants
+        /// that the user approved. The one event that is given is
         /// written for each of them.
         fn end_sign_ins(user: UserId, reason: String, events: Events, now: Timestamp) -> u32;
         /// The live sessions of a user, the newest first.
@@ -132,6 +140,10 @@ repository! {
         fn clear_failures(kind: ThrottleKind, subject: String) -> ();
         /// Keeps a step.
         fn create_step(step: FlowStep) -> ();
+        /// Keeps the step of a forced change, as the only one of its user.
+        /// `false` where the password that was checked is not the stored one
+        /// any more.
+        fn open_password_change(step: FlowStep, identity: LoginIdentityId, checked: String) -> bool;
         /// Reads a step without using it.
         fn step(id_hash: SecretHash) -> Option<FlowStep>;
         /// Uses a step. Of two requests with one value only one gets it.
@@ -143,7 +155,7 @@ repository! {
     /// API tokens and the device flow.
     trait Tokens {
         /// Adds a token, unless the owner has `most` live ones.
-        fn create_token(token: ApiTokenRow, most: u32, events: Events, now: Timestamp) -> TokenAdded;
+        fn create_token(token: ApiTokenRow, most: u32, by: Proof, events: Events, now: Timestamp) -> TokenAdded;
         /// The token of an id with its owner, and whether the owner is an
         /// administrator now, by hand or by a live sign-in session.
         fn token(id: ApiTokenId, now: Timestamp) -> Option<(ApiTokenRow, User, bool)>;
@@ -165,7 +177,7 @@ repository! {
         fn grant_of_code(user_code: String, now: Timestamp) -> Option<DeviceGrant>;
         /// Approves or denies a pending grant. `false` where it is not
         /// pending any more.
-        fn decide_grant(id: DeviceGrantId, approver: UserId, approve: bool, events: Events, now: Timestamp) -> bool;
+        fn decide_grant(id: DeviceGrantId, by: Proof, approve: bool, events: Events, now: Timestamp) -> bool;
         /// Turns an approved grant into a token, once. Where the approver may
         /// not have the token any more, the grant ends as denied.
         fn consume_grant(id: DeviceGrantId, token: ApiTokenRow, most: u32, events: Events, now: Timestamp) -> TokenAdded;

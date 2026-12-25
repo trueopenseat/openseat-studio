@@ -227,6 +227,84 @@ async fn a_password_has_a_greatest_length() {
         ErrorCode::RequestInvalid
     );
     assert_eq!(studio.auth.hashes(), hashes);
+    let refused = studio.events("sign_in_session.created").await;
+    let reason = Some("request.invalid".to_owned());
+    assert_eq!(refused, [("denied".to_owned(), reason, None, None)]);
+    // A flood of them does not fill the log.
+    for _ in 0..30 {
+        studio.try_in("ana", &long, "192.0.2.1").await.unwrap_err();
+    }
+    assert_eq!(studio.events("sign_in_session.created").await.len(), 10);
+    studio.at(60);
+    studio.auth.write_summaries().await.unwrap();
+    let all = studio.reasons("sign_in_session.created", "denied").await;
+    assert_eq!(all, ["request.invalid"; 11]);
+
+    // The forced change records it too, and keeps its step.
+    let made = studio
+        .auth
+        .create_user(NewUser::local("ana"), By::command())
+        .await
+        .unwrap();
+    let step = studio.step("ana", &made.one_time.unwrap().0).await;
+    let finish = |new: &str| {
+        let (auth, step, new) = (studio.auth.clone(), step.clone(), Secret::new(new));
+        async move { auth.finish_password_change(&step, new, None, here()).await }
+    };
+    assert_eq!(code(finish(&long).await), ErrorCode::RequestInvalid);
+    let refused = studio.reasons("user.password_changed", "denied").await;
+    assert_eq!(refused, ["request.invalid"]);
+    finish(PASSWORD).await.unwrap();
+}
+
+/// A reset between the one-time password and its change: the step is gone,
+/// and the older password opens none.
+#[tokio::test]
+async fn a_reset_takes_the_change_step() {
+    let studio = Studio::new().await;
+    let made = studio
+        .auth
+        .create_user(NewUser::local("ana"), By::command())
+        .await
+        .unwrap();
+    let old = made.one_time.unwrap().0;
+    let step = studio.step("ana", &old).await;
+    let reset = studio.auth.reset_password(made.user.id, By::command());
+    let (new, _) = reset.await.unwrap();
+    let finish = |step| {
+        let auth = studio.auth.clone();
+        async move {
+            auth.finish_password_change(&step, Secret::new(PASSWORD), None, here())
+                .await
+        }
+    };
+    assert_eq!(code(finish(step).await), ErrorCode::AuthFlowInvalid);
+    assert_eq!(
+        code(studio.try_in("ana", old.expose(), "192.0.2.1").await),
+        ErrorCode::AuthInvalidCredentials
+    );
+    finish(studio.step("ana", &new).await).await.unwrap();
+}
+
+/// A change by a sign-in that ended while it waited sets nothing, though the
+/// old password is right.
+#[tokio::test]
+async fn an_ended_sign_in_changes_no_password() {
+    let studio = Studio::new().await;
+    studio.person("ana").await;
+    let signed = studio.sign_in("ana").await;
+    let who = studio.admitted(&signed.cookie).await;
+    studio
+        .auth
+        .sign_out(&signed.cookie, false, here())
+        .await
+        .unwrap();
+    let new = Secret::new("another password");
+    let change = studio
+        .auth
+        .change_password(&who, Secret::new(PASSWORD), new, here());
+    assert_eq!(code(change.await), ErrorCode::AuthSessionExpired);
+    studio.sign_in("ana").await;
 }
 
 /// A hash with other constants is replaced at the next sign-in.
@@ -327,8 +405,9 @@ async fn at_auth_07_7_disabling_a_user_ends_the_sign_ins_at_once() {
         .create_token(&who, "ci".to_owned(), scopes(&[Scope::Read]), None, here())
         .await
         .unwrap();
-    let by = By::user(root.id, here());
-    studio.auth.disable_user(ana.id, by).await.unwrap();
+    let boss = studio.browser("root").await;
+    let by = || By::administrator(&boss, here()).unwrap();
+    studio.auth.disable_user(ana.id, by()).await.unwrap();
     assert!(studio.is_out(&signed.cookie).await);
     assert_eq!(
         code(studio.auth.admit_token(&token, here()).await),
@@ -341,7 +420,7 @@ async fn at_auth_07_7_disabling_a_user_ends_the_sign_ins_at_once() {
     let reasons = studio.reasons("token.revoked", "success").await;
     assert_eq!(reasons, ["administrator"]);
     // Again changes nothing and writes nothing.
-    studio.auth.disable_user(ana.id, by).await.unwrap();
+    studio.auth.disable_user(ana.id, by()).await.unwrap();
     assert_eq!(studio.events("user.disabled").await.len(), 1);
 
     assert_eq!(
@@ -353,7 +432,7 @@ async fn at_auth_07_7_disabling_a_user_ends_the_sign_ins_at_once() {
         code(studio.try_in("ana", "a wrong password", "192.0.2.1").await),
         ErrorCode::AuthInvalidCredentials
     );
-    studio.auth.enable_user(ana.id, by).await.unwrap();
+    studio.auth.enable_user(ana.id, by()).await.unwrap();
     assert!(studio.is_out(&signed.cookie).await);
     studio.sign_in("ana").await;
 }
@@ -382,19 +461,21 @@ async fn a_new_password_ends_the_other_sign_ins_and_the_tokens() {
         .revoke_token(&who, tokens[2].0.id.clone(), here())
         .await
         .unwrap();
+    let before = studio
+        .reasons("sign_in_session.ended", "success")
+        .await
+        .len();
     let (one_time, _) = studio
         .auth
         .reset_password(ana.id, By::command())
         .await
         .unwrap();
-    // The reset itself ends nothing.
-    assert!(!studio.is_out(&a).await);
-    studio.auth.admit_token(&tokens[0].1, here()).await.unwrap();
-
-    let before = studio
-        .reasons("sign_in_session.ended", "success")
-        .await
-        .len();
+    // The reset ends them at once, and not only the change after it.
+    assert!(studio.is_out(&a).await && studio.is_out(&b).await);
+    assert_eq!(
+        code(studio.auth.admit_token(&tokens[0].1, here()).await),
+        ErrorCode::AuthInvalidToken
+    );
     let step = studio.step("ana", &one_time).await;
     let c = studio
         .auth
@@ -402,7 +483,6 @@ async fn a_new_password_ends_the_other_sign_ins_and_the_tokens() {
         .await
         .unwrap()
         .cookie;
-    assert!(studio.is_out(&a).await && studio.is_out(&b).await);
     studio.admitted(&c).await;
     let ended = studio.reasons("sign_in_session.ended", "success").await;
     assert_eq!(ended[before..], ["revocation", "revocation"]);
@@ -419,7 +499,7 @@ async fn a_new_password_ends_the_other_sign_ins_and_the_tokens() {
         .collect();
     changed.sort_unstable();
     assert_eq!(changed.len(), 2);
-    assert!(changed.iter().all(|(_, _, actor, _)| *actor == id(&ana)));
+    assert!(changed.iter().all(|(_, _, actor, _)| actor.is_none()));
     let first = Some(tokens[2].0.id.to_string());
     assert!(changed.iter().all(|(.., subject)| *subject != first));
 }

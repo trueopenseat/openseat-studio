@@ -30,8 +30,8 @@ async fn the_last_administrator_keeps_the_role() {
     let two = studio.enrol(NewUser::local_administrator("two")).await.id;
     let auth = &studio.auth;
     let (a, b) = tokio::join!(
-        auth.set_administrator(one, false, By::user(two, here())),
-        auth.disable_user(two, By::user(one, here())),
+        auth.set_administrator(one, false, By::command()),
+        auth.disable_user(two, By::command()),
     );
     assert_ne!(a.is_ok(), b.is_ok());
     let (left, lost) = if a.is_ok() { (two, b) } else { (one, a) };
@@ -221,8 +221,9 @@ async fn a_deleted_user_leaves_a_tombstone() {
     .execute(&studio.rows)
     .await
     .unwrap();
-    let by = By::user(root.id, here());
-    let tombstone = studio.auth.delete_user(ana.id, by).await.unwrap();
+    let who = studio.browser("root").await;
+    let by = || By::administrator(&who, here()).unwrap();
+    let tombstone = studio.auth.delete_user(ana.id, by()).await.unwrap();
     assert_eq!(tombstone.home_cleanup_state, "pending");
     assert_eq!(tombstone.home_cleanup[0]["backend"], "host");
     let grace = tombstone.home_cleanup_deadline.seconds() - tombstone.deleted_at.seconds();
@@ -239,7 +240,7 @@ async fn a_deleted_user_leaves_a_tombstone() {
         ErrorCode::UserDeleted
     );
     assert_eq!(
-        code(studio.auth.delete_user(ana.id, by).await),
+        code(studio.auth.delete_user(ana.id, by()).await),
         ErrorCode::UserDeleted
     );
     assert_eq!(
@@ -250,4 +251,65 @@ async fn a_deleted_user_leaves_a_tombstone() {
     assert_eq!(first, ("success".to_owned(), None, id(&root), id(&ana)));
     // The name is free, and the new person is another one.
     assert_ne!(studio.person("ana").await.id, ana.id);
+}
+
+/// An administrator who was admitted and then lost the sign-in, the token or
+/// the role changes nobody any more, by any operation.
+#[tokio::test]
+async fn an_ended_administrator_changes_no_user() {
+    let studio = Studio::new().await;
+    let auth = &studio.auth;
+    studio.enrol(NewUser::local_administrator("root")).await;
+    let eve = studio.enrol(NewUser::local_administrator("eve")).await.id;
+    let ana = studio.person("ana").await.id;
+    let by_token = async |who: &Admitted| {
+        let (row, token) = auth
+            .create_token(who, "ci".to_owned(), scopes(&[Scope::Admin]), None, here())
+            .await
+            .unwrap();
+        (row.id, auth.admit_token(&token, here()).await.unwrap())
+    };
+    let signed_out = studio.browser("eve").await;
+    let (revoked_id, revoked) = by_token(&signed_out).await;
+    let (_, demoted) = by_token(&signed_out).await;
+    auth.revoke_token(&signed_out, revoked_id, here())
+        .await
+        .unwrap();
+    auth.set_administrator(eve, false, By::command())
+        .await
+        .unwrap();
+    let identity = auth.store.login_identities(ana).await.unwrap()[0].id;
+    let users = "SELECT COUNT(*) + SUM(row_version) FROM users";
+    let before = studio.count(users).await;
+    for (who, refusal) in [
+        (&signed_out, ErrorCode::AuthSessionExpired),
+        (&revoked, ErrorCode::AuthInvalidToken),
+        (&demoted, ErrorCode::AccessDenied),
+    ] {
+        let by = || By::administrator(who, here()).unwrap();
+        let key = "other".to_owned();
+        let refusals = [
+            code(auth.create_user(NewUser::local("mallory"), by()).await),
+            code(auth.set_administrator(eve, true, by()).await),
+            code(auth.enable_user(ana, by()).await),
+            code(auth.disable_user(ana, by()).await),
+            code(
+                auth.set_display_name(ana, Some("A".to_owned()), None, by())
+                    .await,
+            ),
+            code(
+                auth.link_identity(ana, SignInMethod::Local, key, by())
+                    .await,
+            ),
+            code(auth.unlink_identity(ana, identity, by()).await),
+            code(auth.reset_password(ana, by()).await),
+            code(auth.delete_user(ana, by()).await),
+        ];
+        assert_eq!(refusals, [refusal; 9]);
+    }
+    assert_eq!(studio.count(users).await, before);
+    studio.sign_in("ana").await;
+    // An actor without what they showed is a mistake of the caller.
+    let bare = auth.disable_user(ana, By::user(eve, here())).await;
+    assert_eq!(code(bare), ErrorCode::InternalUnexpected);
 }

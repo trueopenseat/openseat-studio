@@ -1,11 +1,11 @@
 //! Users and their login identities.
 
 use super::sessions::end_sessions_of;
-use super::sign_ins::{end_live_sign_ins, use_step_in};
+use super::sign_ins::{end_live_sign_ins, still_admitted, use_step_in};
 use super::tokens::revoke_live_tokens;
 use super::{SqliteStore, db, finish};
 use crate::model::{
-    DeletedUser, LoginIdentity, NewPassword, Page, PasswordChange, User, UserChange,
+    DeletedUser, LoginIdentity, NewPassword, Page, PasswordChange, Proof, Shown, User, UserChange,
 };
 use crate::repo::{Events, Users, unavailable};
 use openseat_studio_types::Timestamp;
@@ -191,16 +191,108 @@ async fn end_access(
     revoke_live_tokens(tx, user, "administrator", cause.as_ref(), events, now).await
 }
 
+/// Sets a password and ends what the user has. It gives the events to write.
+async fn store_password(
+    tx: &mut SqliteConnection,
+    change: PasswordChange,
+    mut events: Events,
+    now: Timestamp,
+) -> Result<Events> {
+    if let Some(step) = change.step
+        && use_step_in(&mut *tx, step, now).await?.is_none()
+    {
+        return Err(Error::of(ErrorCode::AuthFlowInvalid));
+    }
+    let row = sqlx::query(
+        "SELECT i.user_id, i.password_hash, u.disabled_at FROM login_identities i
+         JOIN users u ON u.id = i.user_id WHERE i.id = ? AND i.method = 'local'",
+    )
+    .bind(change.identity.to_string())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?
+    .ok_or_else(|| {
+        Error::new(
+            ErrorCode::RequestInvalid,
+            "The user has no password of the Studio.",
+        )
+    })?;
+    let stored: Option<String> = get(&row, "password_hash")?;
+    if change.expected.is_some() && change.expected != stored {
+        return Err(Error::of(ErrorCode::AuthInvalidCredentials));
+    }
+    let user = UserId::parse(get(&row, "user_id")?).map_err(unavailable)?;
+    if let Some(session) = change.keep {
+        let by = Proof {
+            user,
+            shown: Shown::SignIn(session),
+            administrator: false,
+        };
+        still_admitted(&mut *tx, &by, now).await?;
+    }
+    let NewPassword {
+        hash,
+        one_time_expires_at,
+    } = change.password;
+    let chosen = one_time_expires_at.is_none();
+    if chosen && time(&row, "disabled_at")?.is_some() {
+        return Err(Error::of(ErrorCode::AuthNotPermitted));
+    }
+    sqlx::query(
+        "UPDATE login_identities SET password_hash = ?, one_time_expires_at = ? WHERE id = ?",
+    )
+    .bind(hash)
+    .bind(one_time_expires_at.map(Timestamp::millis))
+    .bind(change.identity.to_string())
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    // A step belongs to the password that opened it.
+    sqlx::query(
+        "DELETE FROM flow_steps
+         WHERE kind = 'password_change' AND user_id = ? AND used_at IS NULL",
+    )
+    .bind(user.to_string())
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    let cause = events.first().cloned();
+    end_live_sign_ins(
+        &mut *tx,
+        user,
+        change.keep,
+        "revocation",
+        cause.as_ref(),
+        &mut events,
+        now,
+    )
+    .await?;
+    revoke_live_tokens(
+        &mut *tx,
+        user,
+        "password_change",
+        cause.as_ref(),
+        &mut events,
+        now,
+    )
+    .await?;
+    Ok(events)
+}
+
 impl Users for SqliteStore {
     fn create_user(
         &self,
         user: User,
         identity: LoginIdentity,
+        by: Option<Proof>,
         events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let mut tx = self.begin().await?;
+            if let Some(by) = &by {
+                still_admitted(&mut tx, by, now).await?;
+            }
             sqlx::query(
                 "INSERT INTO users (id, name, display_name, disabled_at, external_groups, groups_at,
                      allocated_uid, created_at, row_version)
@@ -305,11 +397,15 @@ impl Users for SqliteStore {
         id: UserId,
         row_version: Option<i64>,
         change: UserChange,
+        by: Option<Proof>,
         mut events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<User>> {
         Box::pin(async move {
             let mut tx = self.begin().await?;
+            if let Some(by) = &by {
+                still_admitted(&mut tx, by, now).await?;
+            }
             let before = present(&mut tx, id).await?;
             if row_version.is_some_and(|v| v != before.row_version) {
                 return Err(Error::of(ErrorCode::RequestPreconditionFailed));
@@ -401,11 +497,15 @@ impl Users for SqliteStore {
     fn link_identity(
         &self,
         identity: LoginIdentity,
+        by: Option<Proof>,
         events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let mut tx = self.begin().await?;
+            if let Some(by) = &by {
+                still_admitted(&mut tx, by, now).await?;
+            }
             present(&mut tx, identity.user_id).await?;
             let holder: Option<String> = sqlx::query_scalar(
                 "SELECT user_id FROM login_identities WHERE method = ? AND account_key = ?",
@@ -430,11 +530,15 @@ impl Users for SqliteStore {
         &self,
         user: UserId,
         identity: LoginIdentityId,
+        by: Option<Proof>,
         events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let mut tx = self.begin().await?;
+            if let Some(by) = &by {
+                still_admitted(&mut tx, by, now).await?;
+            }
             present(&mut tx, user).await?;
             let gone = sqlx::query("DELETE FROM login_identities WHERE id = ? AND user_id = ?")
                 .bind(identity.to_string())
@@ -462,83 +566,37 @@ impl Users for SqliteStore {
     fn set_password(
         &self,
         change: PasswordChange,
-        mut events: Events,
+        events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let mut tx = self.begin().await?;
-            if let Some(step) = change.step
-                && use_step_in(&mut tx, step, now).await?.is_none()
-            {
-                return Err(Error::of(ErrorCode::AuthFlowInvalid));
+            let events = store_password(&mut tx, change, events, now).await?;
+            finish(tx, events, now).await
+        })
+    }
+
+    fn reset_password(
+        &self,
+        identity: LoginIdentityId,
+        password: NewPassword,
+        by: Option<Proof>,
+        events: Events,
+        now: Timestamp,
+    ) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            if let Some(by) = &by {
+                still_admitted(&mut tx, by, now).await?;
             }
-            let row = sqlx::query(
-                "SELECT i.user_id, i.password_hash, u.disabled_at FROM login_identities i
-                 JOIN users u ON u.id = i.user_id WHERE i.id = ? AND i.method = 'local'",
-            )
-            .bind(change.identity.to_string())
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db)?
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorCode::RequestInvalid,
-                    "The user has no password of the Studio.",
-                )
-            })?;
-            let stored: Option<String> = get(&row, "password_hash")?;
-            if change.expected.is_some() && change.expected != stored {
-                return Err(Error::of(ErrorCode::AuthInvalidCredentials));
-            }
-            let user = UserId::parse(get(&row, "user_id")?).map_err(unavailable)?;
-            let NewPassword {
-                hash,
-                one_time_expires_at,
-            } = change.password;
-            let chosen = one_time_expires_at.is_none();
-            if chosen && time(&row, "disabled_at")?.is_some() {
-                return Err(Error::of(ErrorCode::AuthNotPermitted));
-            }
-            sqlx::query(
-                "UPDATE login_identities SET password_hash = ?, one_time_expires_at = ? WHERE id = ?",
-            )
-            .bind(hash)
-            .bind(one_time_expires_at.map(Timestamp::millis))
-            .bind(change.identity.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-            // A step belongs to the password that opened it.
-            sqlx::query(
-                "DELETE FROM flow_steps
-                 WHERE kind = 'password_change' AND user_id = ? AND used_at IS NULL",
-            )
-            .bind(user.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-            if chosen {
-                let cause = events.first().cloned();
-                end_live_sign_ins(
-                    &mut tx,
-                    user,
-                    change.keep,
-                    "revocation",
-                    cause.as_ref(),
-                    &mut events,
-                    now,
-                )
-                .await?;
-                revoke_live_tokens(
-                    &mut tx,
-                    user,
-                    "password_change",
-                    cause.as_ref(),
-                    &mut events,
-                    now,
-                )
-                .await?;
-            }
+            let change = PasswordChange {
+                identity,
+                password,
+                expected: None,
+                step: None,
+                keep: None,
+            };
+            let events = store_password(&mut tx, change, events, now).await?;
             finish(tx, events, now).await
         })
     }
@@ -568,11 +626,15 @@ impl Users for SqliteStore {
         id: UserId,
         actor: Actor,
         grace: Duration,
+        by: Option<Proof>,
         mut events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<DeletedUser>> {
         Box::pin(async move {
             let mut tx = self.begin().await?;
+            if let Some(by) = &by {
+                still_admitted(&mut tx, by, now).await?;
+            }
             let user = present(&mut tx, id).await?;
             let tombstone = tombstone(&mut tx, &user, actor, grace, now).await?;
             if let Some(event) = events.first_mut() {

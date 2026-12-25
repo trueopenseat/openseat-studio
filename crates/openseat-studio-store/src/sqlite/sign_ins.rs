@@ -1,17 +1,18 @@
 //! Sign-in sessions, failure counters and single steps.
 
+use super::tokens::deny_approved_grants;
 use super::users::{get, json, must_time, time, to_json, user_by_id, word};
 use super::{SqliteStore, db, finish};
 use crate::model::{
-    Counter, FlowStep, FlowStepKind, NewSignIn, Page, SignInSession, ThrottleKind, ThrottleRule,
-    User,
+    Counter, FlowStep, FlowStepKind, NewSignIn, Page, Proof, Shown, SignInSession, ThrottleKind,
+    ThrottleRule, User,
 };
 use crate::repo::{Events, SignIns, unavailable};
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::audit::{AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::authz::Role;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
-use openseat_studio_types::id::{SignInSessionId, UserId};
+use openseat_studio_types::id::{LoginIdentityId, SignInSessionId, UserId};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::SecretHash;
 use serde_json::Value;
@@ -70,6 +71,50 @@ pub(super) fn consequence(kind: AuditKind, cause: Option<&NewAuditEvent>) -> New
     event
 }
 
+/// Refuses a change whose requester was signed out, or lost the token or the
+/// role, after the request was admitted. The transaction of the change calls
+/// it before it writes.
+pub(super) async fn still_admitted(
+    tx: &mut SqliteConnection,
+    by: &Proof,
+    now: Timestamp,
+) -> Result<()> {
+    let (query, refusal) = match &by.shown {
+        Shown::SignIn(id) => (
+            sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM sign_in_sessions
+                 WHERE id = ? AND user_id = ? AND ended_at IS NULL AND expires_at / 1000 > ?",
+            )
+            .bind(id.to_string()),
+            ErrorCode::AuthSessionExpired,
+        ),
+        Shown::Token(id) => (
+            sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM api_tokens
+                 WHERE id = ? AND user_id = ? AND revoked_at IS NULL AND expires_at / 1000 > ?",
+            )
+            .bind(id.to_string()),
+            ErrorCode::AuthInvalidToken,
+        ),
+    };
+    let live = query
+        .bind(by.user.to_string())
+        .bind(now.seconds())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+    let user = user_by_id(&mut *tx, by.user).await?;
+    let user = user.filter(|user| live.is_some() && user.disabled_at.is_none());
+    let user = user.ok_or_else(|| Error::of(refusal))?;
+    if by.administrator
+        && !user.administrator
+        && !signed_in_as_administrator(tx, user.id, now).await?
+    {
+        return Err(Error::of(ErrorCode::AccessDenied));
+    }
+    Ok(())
+}
+
 /// Ends one session that is live, and the rights to session hosts that came
 /// from it. `false` where it had ended already.
 async fn end_one(
@@ -102,7 +147,9 @@ async fn end_one(
     Ok(true)
 }
 
-/// Ends the live sessions of a user but `keep`, with one event for each.
+/// Ends the live sessions of a user but `keep`, with one event for each. The
+/// device grants that the user approved are denied with them, because whoever
+/// ends sign-ins wants nobody to come back through one.
 pub(super) async fn end_live_sign_ins(
     tx: &mut SqliteConnection,
     user: UserId,
@@ -135,6 +182,7 @@ pub(super) async fn end_live_sign_ins(
             );
         }
     }
+    deny_approved_grants(tx, user, cause, events, now).await?;
     Ok(ended)
 }
 
@@ -295,6 +343,29 @@ fn step(row: &SqliteRow) -> Result<FlowStep> {
         used_at: time(row, "used_at")?,
         values: json(row, "values")?,
     })
+}
+
+async fn add_step(tx: &mut SqliteConnection, step: &FlowStep) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO flow_steps (id_hash, kind, user_id, source_address, created_at,
+             expires_at, used_at, \"values\")
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(step.id_hash.to_hex())
+    .bind(match step.kind {
+        FlowStepKind::PasswordChange => "password_change",
+        FlowStepKind::Handoff => "handoff",
+    })
+    .bind(step.user_id.map(|id| id.to_string()))
+    .bind(&step.source_address)
+    .bind(step.created_at.millis())
+    .bind(step.expires_at.millis())
+    .bind(step.used_at.map(Timestamp::millis))
+    .bind(to_json(&step.values)?)
+    .execute(tx)
+    .await
+    .map(drop)
+    .map_err(db)
 }
 
 /// Uses a step inside a transaction. `None` where it is used, over or
@@ -625,40 +696,43 @@ impl SignIns for SqliteStore {
 
     fn create_step(&self, step: FlowStep) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            let kind = match step.kind {
-                FlowStepKind::PasswordChange => "password_change",
-                FlowStepKind::Handoff => "handoff",
-            };
-            let user = step.user_id.map(|id| id.to_string());
+            let mut writer = self.writer.acquire().await.map_err(db)?;
+            add_step(&mut writer, &step).await
+        })
+    }
+
+    fn open_password_change(
+        &self,
+        step: FlowStep,
+        identity: LoginIdentityId,
+        checked: String,
+    ) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async move {
             let mut tx = self.begin().await?;
-            if step.kind == FlowStepKind::PasswordChange {
-                // Only the newest change step of a user works (SIGN-02).
-                sqlx::query(
-                    "DELETE FROM flow_steps WHERE kind = ? AND user_id = ? AND used_at IS NULL",
-                )
-                .bind(kind)
-                .bind(&user)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-            }
-            sqlx::query(
-                "INSERT INTO flow_steps (id_hash, kind, user_id, source_address, created_at,
-                     expires_at, used_at, \"values\")
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            let same: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM login_identities
+                 WHERE id = ? AND password_hash = ? AND one_time_expires_at IS NOT NULL",
             )
-            .bind(step.id_hash.to_hex())
-            .bind(kind)
-            .bind(user)
-            .bind(step.source_address)
-            .bind(step.created_at.millis())
-            .bind(step.expires_at.millis())
-            .bind(step.used_at.map(Timestamp::millis))
-            .bind(to_json(&step.values)?)
+            .bind(identity.to_string())
+            .bind(checked)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+            if same.is_none() {
+                return Ok(false);
+            }
+            // Only the newest change step of a user works (SIGN-02).
+            sqlx::query(
+                "DELETE FROM flow_steps
+                 WHERE kind = 'password_change' AND user_id = ? AND used_at IS NULL",
+            )
+            .bind(step.user_id.map(|id| id.to_string()))
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-            tx.commit().await.map_err(db)
+            add_step(&mut tx, &step).await?;
+            tx.commit().await.map_err(db)?;
+            Ok(true)
         })
     }
 

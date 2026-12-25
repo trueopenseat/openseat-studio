@@ -41,7 +41,7 @@ pub(crate) fn counted(address: IpAddr) -> String {
     }
 }
 
-/// The refusals of one address and kind in the minute that runs.
+/// The refusals of one address, kind and reason in the minute that runs.
 struct Minute {
     began: Timestamp,
     written: u32,
@@ -50,13 +50,14 @@ struct Minute {
 
 /// The refusals of the running minute.
 #[derive(Default)]
-pub(crate) struct Refusals(Mutex<HashMap<(AuditKind, String), Minute>>);
+pub(crate) struct Refusals(Mutex<HashMap<(AuditKind, String, String), Minute>>);
 
 impl Refusals {
     /// Whether this refusal still gets an event of its own.
-    fn admit(&self, kind: AuditKind, address: &str, now: Timestamp) -> bool {
+    fn admit(&self, kind: AuditKind, reason: &str, address: &str, now: Timestamp) -> bool {
         let mut minutes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let minute = minutes.entry((kind, address.to_owned())).or_insert(Minute {
+        let key = (kind, reason.to_owned(), address.to_owned());
+        let minute = minutes.entry(key).or_insert(Minute {
             began: now,
             written: 0,
             suppressed: 0,
@@ -74,14 +75,14 @@ impl Refusals {
     fn over(&self, now: Timestamp) -> Vec<NewAuditEvent> {
         let mut events = Vec::new();
         let mut minutes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        minutes.retain(|(kind, address), minute| {
+        minutes.retain(|(kind, reason, address), minute| {
             // A clock that was set back ends the minute too.
             if (0..60).contains(&(now.seconds() - minute.began.seconds())) {
                 return true;
             }
             if minute.suppressed > 0 {
                 let mut event = NewAuditEvent::new(*kind, Actor::ANONYMOUS, Outcome::Denied)
-                    .because(ErrorCode::AuthRateLimited)
+                    .because(reason)
                     .with("suppressed", minute.suppressed);
                 event.source_addr = Some(address.clone());
                 events.push(event);
@@ -152,17 +153,19 @@ impl Auth {
         }
     }
 
-    /// Writes the event of a refusal. The refusals of a delay are capped, so
-    /// that a flood of attempts cannot fill the log.
+    /// Writes the event of a refusal. Those that cost the sender nothing are
+    /// capped, so that a flood of attempts cannot fill the log: a refusal by a
+    /// delay, and one of a value that was not looked at.
     pub(crate) async fn record_refusal(&self, event: NewAuditEvent, origin: Origin) -> Result<()> {
         let now = self.clock.now();
         let mut events = self.refusals.over(now);
-        let capped = event.reason.as_deref() == Some(ErrorCode::AuthRateLimited.as_str());
-        if !capped
-            || self
-                .refusals
-                .admit(event.kind, &counted(origin.address), now)
-        {
+        let capped = event.reason.as_deref().filter(|reason| {
+            [ErrorCode::AuthRateLimited, ErrorCode::RequestInvalid]
+                .iter()
+                .any(|code| code.as_str() == *reason)
+        });
+        let address = counted(origin.address);
+        if capped.is_none_or(|reason| self.refusals.admit(event.kind, reason, &address, now)) {
             events.push(event);
         }
         if events.is_empty() {

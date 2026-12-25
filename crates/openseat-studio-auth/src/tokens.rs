@@ -188,13 +188,14 @@ impl Auth {
                 )));
             }
             self.may_give(by, &scopes, now)?;
+            let proof = by.proof(false)?;
             for _ in 0..DRAWS {
                 let (row, shown) = new_token(user, &label, &scopes, life, now)?;
                 let event = created(&row, &By::user(user, origin));
                 let most = auth.max_tokens_per_user;
                 match self
                     .store
-                    .create_token(row.clone(), most, vec![event], now)
+                    .create_token(row.clone(), most, proof.clone(), vec![event], now)
                     .await?
                 {
                     TokenAdded::Added => return Ok((row, shown)),
@@ -388,7 +389,7 @@ impl Auth {
             }
             let decided = self
                 .store
-                .decide_grant(grant.id, user, approve, vec![event], now)
+                .decide_grant(grant.id, by.proof(false)?, approve, vec![event], now)
                 .await?;
             // Another decision came first, or the grant expired just now.
             decided

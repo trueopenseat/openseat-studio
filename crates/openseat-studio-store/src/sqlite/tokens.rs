@@ -1,12 +1,12 @@
 //! API tokens and device grants.
 
-use super::sign_ins::{consequence, signed_in_as_administrator};
+use super::sign_ins::{consequence, signed_in_as_administrator, still_admitted};
 use super::users::{get, is_taken, json, must_time, time, to_json, user_by_id, word};
 use super::{SqliteStore, db, finish};
-use crate::model::{ApiTokenRow, DeviceGrant, DeviceGrantState, Page, TokenAdded, User};
+use crate::model::{ApiTokenRow, DeviceGrant, DeviceGrantState, Page, Proof, TokenAdded, User};
 use crate::repo::{Events, Tokens, unavailable};
 use openseat_studio_types::Timestamp;
-use openseat_studio_types::audit::{AuditKind, NewAuditEvent};
+use openseat_studio_types::audit::{AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::authz::Scope;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::{DeviceGrantId, UserId};
@@ -92,6 +92,35 @@ pub(super) async fn revoke_live_tokens(
     Ok(())
 }
 
+/// Denies the device grants that a user approved and whose program did not
+/// ask for its token yet, with one event for each. A pending grant belongs to
+/// nobody: only an approval names a user.
+pub(super) async fn deny_approved_grants(
+    tx: &mut SqliteConnection,
+    user: UserId,
+    cause: Option<&NewAuditEvent>,
+    events: &mut Events,
+    now: Timestamp,
+) -> Result<()> {
+    let denied: Vec<String> = sqlx::query_scalar(
+        "UPDATE device_grants SET state = 'denied'
+         WHERE approver_id = ? AND state = 'approved' AND expires_at / 1000 > ? RETURNING id",
+    )
+    .bind(user.to_string())
+    .bind(now.seconds())
+    .fetch_all(tx)
+    .await
+    .map_err(db)?;
+    events.extend(denied.into_iter().map(|id| {
+        let mut event = consequence(AuditKind::DeviceGrantApproved, cause)
+            .about(id)
+            .because(ErrorCode::AuthDeviceDenied);
+        event.outcome = Outcome::Denied;
+        event
+    }));
+    Ok(())
+}
+
 /// Adds a token under the rules that need the transaction: the owner is
 /// enabled and may hold the scopes, and has less than `most` live tokens.
 async fn add_token(
@@ -138,11 +167,13 @@ impl Tokens for SqliteStore {
         &self,
         token: ApiTokenRow,
         most: u32,
+        by: Proof,
         events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<TokenAdded>> {
         Box::pin(async move {
             let mut tx = self.begin().await?;
+            still_admitted(&mut tx, &by, now).await?;
             let added = add_token(&mut tx, &token, most, now).await?;
             if added == TokenAdded::Added {
                 finish(tx, events, now).await?;
@@ -407,19 +438,20 @@ impl Tokens for SqliteStore {
     fn decide_grant(
         &self,
         id: DeviceGrantId,
-        approver: UserId,
+        by: Proof,
         approve: bool,
         events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
             let mut tx = self.begin().await?;
+            still_admitted(&mut tx, &by, now).await?;
             let done = sqlx::query(
                 "UPDATE device_grants SET state = ?, approver_id = ?, user_code = NULL
                  WHERE id = ? AND state = 'pending' AND expires_at / 1000 > ?",
             )
             .bind(if approve { "approved" } else { "denied" })
-            .bind(approver.to_string())
+            .bind(by.user.to_string())
             .bind(id.to_string())
             .bind(now.seconds())
             .execute(&mut *tx)
