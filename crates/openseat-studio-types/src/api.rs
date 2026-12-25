@@ -245,6 +245,9 @@ pub struct SessionTypeView {
     pub title: String,
     pub product: String,
     pub licence: String,
+    /// Why no session of the type can start now, where that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
 /// A resource profile.

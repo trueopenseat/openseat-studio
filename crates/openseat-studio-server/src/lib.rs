@@ -36,6 +36,8 @@ pub struct App {
     pub accounts: Accounts,
     /// The backends.
     pub backends: Backends,
+    /// What can be started.
+    pub catalogue: Arc<catalogue::Catalogue>,
     /// The connected agents.
     pub agents: Arc<agents::Agents>,
     /// The sessions.
@@ -59,12 +61,14 @@ impl App {
             store.clone(),
             clock.clone(),
         ));
+        let catalogue = Arc::new(catalogue::Catalogue::new(config.clone()));
         let lifecycle = Arc::new(lifecycle::Lifecycle::new(lifecycle::Parts {
             config: config.clone(),
             store: store.clone(),
             clock: clock.clone(),
             accounts: accounts.clone(),
             backends: backends.clone(),
+            catalogue: catalogue.clone(),
             agents: agents.clone(),
         }));
         let proxy = Arc::new(Proxy::new(openseat_studio_proxy::Parts {
@@ -82,6 +86,7 @@ impl App {
             auth,
             accounts,
             backends,
+            catalogue,
             agents,
             lifecycle,
             proxy,

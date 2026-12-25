@@ -153,7 +153,7 @@ impl Preset {
     /// The type of a start: the one it names, else the default, else the
     /// only one offered.
     pub fn session_type<'a>(&'a self, asked: Option<&'a str>) -> Result<&'a str> {
-        choose(
+        self.choose(
             "session_type",
             asked,
             self.default_session_type.as_deref(),
@@ -163,34 +163,40 @@ impl Preset {
 
     /// The profile of a start, by the same rule.
     pub fn resource_profile<'a>(&'a self, asked: Option<&'a str>) -> Result<&'a str> {
-        choose(
+        self.choose(
             "resource_profile",
             asked,
             self.default_resource_profile.as_deref(),
             &self.resource_profiles,
         )
     }
-}
 
-fn choose<'a>(
-    member: &str,
-    asked: Option<&'a str>,
-    default: Option<&'a str>,
-    offered: &'a [String],
-) -> Result<&'a str> {
-    asked
-        .or(default)
-        .or(match offered {
-            [one] => Some(one),
-            _ => None,
-        })
-        .ok_or_else(|| {
-            Error::new(
-                ErrorCode::RequestInvalid,
-                format!("The preset has no default, so the start has to name a {member}."),
-            )
-            .with("member", member)
-        })
+    /// The first offered entry is no default that the operator stated.
+    fn choose<'a>(
+        &self,
+        member: &str,
+        asked: Option<&'a str>,
+        default: Option<&'a str>,
+        offered: &'a [String],
+    ) -> Result<&'a str> {
+        asked
+            .or(default)
+            .or(match offered {
+                [one] => Some(one),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::RequestInvalid,
+                    format!(
+                        "The preset {} has no default, so the start has to name a {member}.",
+                        self.name
+                    ),
+                )
+                .with("member", member)
+                .with("preset", self.name.as_str())
+            })
+    }
 }
 
 #[cfg(test)]

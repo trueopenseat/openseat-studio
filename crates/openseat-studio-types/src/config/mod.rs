@@ -13,7 +13,7 @@ use crate::error::{Error, ErrorCode};
 use crate::identity::SignInMethod;
 use crate::launcher::BackendKind;
 use crate::names;
-use crate::session_type::{BUILT_IN, LATER_TYPES};
+use crate::session_type::{LATER_TYPES, is_defined};
 use crate::units::{Duration, Size};
 use reader::Document;
 use std::collections::HashSet;
@@ -262,7 +262,7 @@ pub struct Retention {
 }
 
 /// Names of the public galleries that an editor of the Studio never asks.
-const PUBLIC_GALLERIES: [&str; 4] = [
+pub(crate) const PUBLIC_GALLERIES: [&str; 4] = [
     "open-vsx.org",
     "visualstudio.com",
     "vsassets.io",
@@ -824,7 +824,7 @@ fn session_types(d: &mut Document<'_>, path: &str) -> Vec<String> {
     for name in &names {
         if LATER_TYPES.contains(&name.as_str()) {
             d.later(path, 2);
-        } else if !BUILT_IN.iter().any(|(n, _)| n == name) {
+        } else if !is_defined(name) {
             d.wrong(path, &format!("names \"{name}\", which is no session type"));
         }
     }

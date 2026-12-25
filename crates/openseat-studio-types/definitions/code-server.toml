@@ -15,6 +15,10 @@ command = [
     "--disable-proxy",
     "--user-data-dir", "{local_state}/code-server",
     "--extensions-dir", "{local_state}/code-server/extensions",
+    # Without these two the editor puts a socket into the home, and its agent
+    # host listens on a port of the host (X-05).
+    "--session-socket", "{runtime_dir}/code-server.sock",
+    "--vscode-option", "agent-host-path={runtime_dir}/agent-host.sock",
     "{workspace}",
 ]
 cwd = "workspace"

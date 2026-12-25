@@ -167,7 +167,7 @@ specification, [spec-findings.md](spec-findings.md) says so.
 - **Owns:** `crates/openseat-studio-server/src/catalogue.rs`, `src/api/catalogue.rs`; `crates/openseat-studio-types/src/{session_type,catalogue}.rs` with the definition files beside them
 - **From the Hub:** none
 - **Uses:** `Definition`, `Preset`, `ResourceProfile`, `Capabilities`
-- **Offers:** `catalogue::{offer, resolve}` for F, H and K; `Definition::resolve` for the plan
+- **Offers:** `App::catalogue`, which `lifecycle::Parts` has too. A start of F calls `backend`, then resolves the account, then calls `resolve`; a resume calls `recheck`; the launch request takes `launch` and an agent that connects takes `plan`. `named` and `is_undecided` are for the audit event. H spawns `warm` when it serves. H and K read `offer`; J reads `definitions` and `installed`. A test calls `assume_installed`, because no product is on its host
 - **Waits for:** Nothing. Deliver `resolve` first.
 - **Note:** The definitions, their checks and the resolution to a plan are written in the types crate with tests. What is new: what is installed on the host, the mirror of the extensions, and the offer to one person.
 

@@ -21,6 +21,7 @@ http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -29,9 +30,14 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 openseat-studio-launch = { workspace = true, features = ["test-support"] }
 openseat-studio-types = { workspace = true, features = ["test-support"] }
+
+[features]
+# Lets a test say which products are installed.
+test-support = []
 
 [lints]
 workspace = true

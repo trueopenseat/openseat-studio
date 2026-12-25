@@ -23,6 +23,36 @@ pub const BUILT_IN: [(&str, &str); 2] = [
 /// The names of built-in types that a later stage brings.
 pub const LATER_TYPES: [&str; 3] = ["jupyterlab", "jupyter-notebook", "pluto"];
 
+/// Types whose shape is fixed and whose product has not shipped: such a type
+/// can be named, and is never available (STYP-04).
+pub const CONTRACT_ONLY: [&str; 1] = ["openseat-ide"];
+
+/// Where the package installs the definition files.
+pub const DEFINITIONS_DIR: &str = "/usr/lib/openseat-studio/session-types";
+
+/// The variable of a session that names its [`Resolution::local_state`].
+pub const LOCAL_STATE_ENV: &str = "OPENSEAT_STUDIO_LOCAL_STATE";
+
+/// The licence row of a product of the project itself.
+pub const FIRST_PARTY: &str = "first-party";
+
+/// The rows of the licence ledger that a session type may name: the row, the
+/// product and its licence. A product without a row is not hosted (LEDG-01).
+pub const HOSTED: [(&str, &str, &str); 6] = [
+    ("LIC-01", "code-server", "MIT"),
+    ("LIC-02", "Jupyter Server", "BSD-3-Clause"),
+    ("LIC-03", "JupyterLab", "BSD-3-Clause"),
+    ("LIC-04", "Jupyter Notebook 7", "BSD-3-Clause"),
+    ("LIC-05", "ttyd", "MIT"),
+    ("LIC-32", "tmux", "ISC"),
+];
+
+/// Whether there is a session type of this name.
+#[must_use]
+pub fn is_defined(name: &str) -> bool {
+    BUILT_IN.iter().any(|(n, _)| *n == name) || CONTRACT_ONLY.contains(&name)
+}
+
 /// One session type, as its TOML file states it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -302,7 +332,33 @@ impl Definition {
             .collect()
     }
 
+    /// The licence of the product.
+    #[must_use]
+    pub fn licence(&self) -> &'static str {
+        licence_of(&self.licence_row, &self.product).unwrap_or(FIRST_PARTY)
+    }
+
+    /// Refuses VS Code Server in every form it is known in. It comes before
+    /// every other check, because it is a refusal of its own (STYP-03).
+    fn check_product(&self) -> Result<()> {
+        let components = self.components.iter();
+        let products = components.clone().map(|c| c.product.as_str());
+        let commands = [&self.command, &self.install.presence, &self.install.version]
+            .into_iter()
+            .chain(components.filter_map(|c| c.version_command.as_ref()));
+        if [self.name.as_str(), self.product.as_str()]
+            .into_iter()
+            .chain(products)
+            .any(is_forbidden_product)
+            || commands.into_iter().any(|c| runs_forbidden_product(c))
+        {
+            return Err(Error::of(ErrorCode::SessionTypeForbiddenProduct));
+        }
+        Ok(())
+    }
+
     fn check(&self) -> Result<()> {
+        self.check_product()?;
         let bad = |what: &str| Err(invalid(&self.name, what));
         if self.definition_version != DEFINITION_VERSION {
             return bad("its definition_version is unknown");
@@ -330,6 +386,19 @@ impl Definition {
             if command.first().is_none_or(String::is_empty) {
                 return bad("a command is empty");
             }
+        }
+        let licences = self
+            .components
+            .iter()
+            .map(|c| (&c.licence_row, &c.product))
+            .chain([(&self.licence_row, &self.product)]);
+        for (row, product) in licences {
+            if licence_of(row, product).is_none() {
+                return bad("a product has no row of the licence ledger that allows hosting it");
+            }
+        }
+        if !is_date(&self.version.checked_date) {
+            return bad("its checked_date is no date");
         }
         let ranges = self
             .components
@@ -376,6 +445,10 @@ impl Definition {
             }
             _ => {}
         }
+        // Pluto.jl alone may listen on a port, and it comes in stage 2.
+        if l.partial && self.name != "pluto" {
+            return bad("no decision allows this type to listen on a port");
+        }
         let secret = l.auth == ListenerAuth::BridgeSecret;
         if secret != l.inject.is_some()
             || (l.inject == Some(Inject::Cookie)) != l.cookie_name.is_some()
@@ -392,12 +465,24 @@ impl Definition {
                 "gallery_env belongs to a type that takes extensions",
             ));
         }
-        for (key, value) in &self.env {
+        for key in self.env.keys() {
             if key.to_ascii_uppercase().contains("GALLERY") {
                 return Err(Error::of(ErrorCode::SessionTypeForbiddenGallery));
             }
-            if crate::secret::holds_agent_secret(value) {
-                return Err(invalid(&self.name, "its environment holds a secret"));
+            if key == LOCAL_STATE_ENV {
+                return Err(invalid(&self.name, "it sets a variable of the Studio"));
+            }
+        }
+        for text in self.command.iter().chain(self.env.values()) {
+            if crate::secret::holds_agent_secret(text) {
+                return Err(invalid(&self.name, "it holds a secret"));
+            }
+            let text = text.to_ascii_lowercase();
+            if crate::config::PUBLIC_GALLERIES
+                .iter()
+                .any(|gallery| text.contains(gallery))
+            {
+                return Err(Error::of(ErrorCode::SessionTypeForbiddenGallery));
             }
         }
         let known: BTreeSet<&str> = PLACEHOLDERS.into_iter().collect();
@@ -459,6 +544,7 @@ impl Definition {
         for (key, value) in &self.env {
             env.insert(key.clone(), expand(value)?);
         }
+        env.insert(LOCAL_STATE_ENV.into(), utf8(r.local_state)?.to_owned());
         if let Some(name) = &self.gallery_env {
             env.insert(name.clone(), r.gallery.ok_or_else(no_gallery)?.to_owned());
         }
@@ -520,6 +606,57 @@ pub fn gallery_value(mirror: Option<&str>) -> String {
         None => (String::new(), String::new()),
     };
     serde_json::json!({ "serviceUrl": service, "itemUrl": item }).to_string()
+}
+
+/// The licence of a product by its row, where the row is its own.
+fn licence_of(row: &str, product: &str) -> Option<&'static str> {
+    if row == FIRST_PARTY {
+        return (product == "OpenSeat IDE").then_some(FIRST_PARTY);
+    }
+    HOSTED
+        .iter()
+        .find(|(r, p, _)| *r == row && *p == product)
+        .map(|(_, _, licence)| *licence)
+}
+
+fn is_forbidden_product(name: &str) -> bool {
+    let name: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(name.as_str(), "vscode" | "visualstudiocode")
+        || [
+            "vscodeserver",
+            "studiocodeserver",
+            "codetunnel",
+            "codeserveweb",
+        ]
+        .iter()
+        .any(|form| name.contains(form))
+}
+
+/// Whether a command runs the editor of Microsoft: its program, also inside
+/// a shell line, or a path of its server.
+fn runs_forbidden_product(command: &[String]) -> bool {
+    command
+        .iter()
+        .flat_map(|text| text.split(|c: char| c.is_whitespace() || ";&|()'\"".contains(c)))
+        .any(|word| {
+            let word = word.to_ascii_lowercase();
+            let program = word.rsplit('/').next().unwrap_or_default();
+            word.contains("vscode-server")
+                || word.contains("vscode-cli")
+                || matches!(
+                    program,
+                    "code" | "code-insiders" | "code-tunnel" | "code-tunnel-insiders" | "serve-web"
+                )
+        })
+}
+
+/// Whether the text is a date such as `2026-12-15`.
+fn is_date(text: &str) -> bool {
+    crate::time::Timestamp::parse(&format!("{text}T00:00:00.000Z")).is_ok()
 }
 
 fn no_gallery() -> Error {
@@ -685,7 +822,10 @@ mod tests {
         );
         assert_eq!(&plan.command[plan.command.len() - 2..], ["/bin/bash", "-l"]);
         assert_eq!(all[1].components[0].product, "tmux");
-        assert!(plan.env.is_empty());
+        assert_eq!(
+            plan.env,
+            BTreeMap::from([(LOCAL_STATE_ENV.into(), "/home/ada/.local/share".into())])
+        );
     }
 
     /// AT-TYPE-07: a definition with a fault is refused when it is read.
@@ -718,6 +858,78 @@ mod tests {
             Definition::parse("terminal", &gallery).unwrap_err().code,
             ErrorCode::SessionTypeForbiddenGallery
         );
+    }
+
+    /// AT-TYPE-07-3: a product is hosted by its own row of the ledger only.
+    #[test]
+    fn a_product_without_its_licence_row_is_refused() {
+        let good = BUILT_IN[1].1;
+        for (from, to) in [
+            ("LIC-05", "LIC-99"),
+            ("LIC-05", "LIC-17"),
+            ("LIC-05", "LIC-01"),
+            ("LIC-05", "first-party"),
+            ("LIC-32", "LIC-18"),
+            ("product = \"tmux\"", "product = \"screen\""),
+            ("2026-12-15", "2026-13-15"),
+        ] {
+            assert!(good.contains(from), "{from}");
+            let error = Definition::parse("terminal", &good.replacen(from, to, 1)).unwrap_err();
+            assert_eq!(error.code, ErrorCode::SessionTypeDefinitionInvalid, "{to}");
+        }
+        let licences = Definition::built_in().unwrap();
+        assert!(licences.iter().all(|d| d.licence() == "MIT"));
+    }
+
+    /// AT-TYPE-08-3 and NT-TYPE-01b: VS Code Server in every form, with a
+    /// code of its own.
+    #[test]
+    fn vs_code_server_is_refused_in_every_form() {
+        let good = BUILT_IN[0].1;
+        let command = "    \"code-server\",\n    \"--socket\"";
+        assert!(good.contains(command));
+        for run in [
+            "\"code\", \"tunnel\"",
+            "\"/usr/bin/code\", \"serve-web\"",
+            "\"sh\", \"-c\", \"exec code tunnel\"",
+            "\"code-tunnel\"",
+            "\"/home/x/.vscode-server/bin/abc/bin/code-server\"",
+        ] {
+            let text = good.replacen(command, &format!("    {run},\n    \"--socket\""), 1);
+            let error = Definition::parse("code-server", &text).unwrap_err();
+            assert_eq!(error.code, ErrorCode::SessionTypeForbiddenProduct, "{run}");
+        }
+        for product in ["VS Code Server", "Visual Studio Code Server", "code tunnel"] {
+            let text = good.replacen(
+                "product = \"code-server\"",
+                &format!("product = \"{product}\""),
+                1,
+            );
+            let error = Definition::parse("code-server", &text).unwrap_err();
+            assert_eq!(
+                error.code,
+                ErrorCode::SessionTypeForbiddenProduct,
+                "{product}"
+            );
+        }
+    }
+
+    /// AT-TYPE-08-2: a definition names no public gallery, wherever.
+    #[test]
+    fn a_public_gallery_is_refused_in_a_definition() {
+        let good = BUILT_IN[0].1;
+        for more in [
+            "[env]\nX = \"https://marketplace.visualstudio.com/_apis/public/gallery\"",
+            "[env]\nX = \"https://Open-VSX.org/vscode/gallery\"",
+            "[env]\nVSCODE_GALLERY_SERVICE_URL = \"https://mirror.example.com\"",
+        ] {
+            let error = Definition::parse("code-server", &format!("{good}\n{more}\n"));
+            assert_eq!(
+                error.unwrap_err().code,
+                ErrorCode::SessionTypeForbiddenGallery,
+                "{more}"
+            );
+        }
     }
 
     #[test]

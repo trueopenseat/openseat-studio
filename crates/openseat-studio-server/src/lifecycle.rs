@@ -2,6 +2,7 @@
 //! reconciliation (parts 20, 21 and 24).
 
 use crate::agents::{Agents, Events};
+use crate::catalogue::Catalogue;
 use openseat_studio_auth::Admitted;
 use openseat_studio_auth::identity::Accounts;
 use openseat_studio_launch::Backends;
@@ -30,6 +31,8 @@ pub struct Parts {
     pub accounts: Accounts,
     /// The backends.
     pub backends: Backends,
+    /// What can be started.
+    pub catalogue: Arc<Catalogue>,
     /// The connected agents.
     pub agents: Arc<Agents>,
 }
