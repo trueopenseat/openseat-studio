@@ -26,9 +26,10 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::TcpListener;
@@ -43,6 +44,8 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 /// that the client sees the answer and not a reset.
 const LINGER_BYTES: usize = 64 * 1024 * 1024;
 const LINGER_TIME: Duration = Duration::from_secs(10);
+/// The most open connections of strangers, whatever the process may open.
+const MOST_CONNECTIONS: usize = 8192;
 /// The most connections that linger at once. Beyond it one is just closed.
 static LINGERING: Semaphore = Semaphore::const_new(256);
 
@@ -50,6 +53,114 @@ static LINGERING: Semaphore = Semaphore::const_new(256);
 pub struct Site {
     app: App,
     router: Router,
+    places: Places,
+}
+
+/// The places of the open connections. A connection needs no sign-in, so
+/// without a cap anybody could use up the file descriptors of the server.
+///
+/// A place is given back when the connection ends or becomes a WebSocket.
+/// That needs a sign-in and has limits of its own, so the many WebSockets of
+/// one address take no place.
+#[derive(Clone)]
+pub struct Places {
+    taken: Arc<Mutex<Taken>>,
+    /// The most connections of one address.
+    each: usize,
+    /// The most connections of all.
+    all: usize,
+}
+
+#[derive(Default)]
+struct Taken {
+    /// How many are from this host and from trusted proxies. Such a proxy
+    /// brings the clients of all, and strangers can never use up the places
+    /// that a health check on this host needs.
+    near: usize,
+    far: usize,
+    /// How many each address of the others has.
+    of: HashMap<IpAddr, usize>,
+}
+
+/// The place of one connection, until it is dropped.
+struct Place {
+    places: Places,
+    address: Option<IpAddr>,
+}
+
+impl Places {
+    /// `each` for one address, and `all` together, once for the addresses
+    /// near this server and once for all others.
+    #[must_use]
+    pub fn new(each: usize, all: usize) -> Self {
+        Self {
+            taken: Arc::default(),
+            each,
+            all,
+        }
+    }
+
+    /// By the file descriptors that the process may open. Half of them stay
+    /// for everything else, WebSockets included.
+    fn of_process() -> Self {
+        let files = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+        let files = files.map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        let all = (files / 4).min(MOST_CONNECTIONS);
+        Self::new((all / 8).max(1), all)
+    }
+
+    fn take(&self, peer: IpAddr, trusted: &[IpAddr]) -> Option<Place> {
+        let peer = peer.to_canonical();
+        let near = peer.is_loopback() || trusted.iter().any(|t| t.to_canonical() == peer);
+        let mut taken = self.taken.lock().unwrap_or_else(|e| e.into_inner());
+        let address = if near {
+            if taken.near >= self.all {
+                return None;
+            }
+            taken.near += 1;
+            None
+        } else {
+            let address = network(peer);
+            let of = taken.of.get(&address).copied().unwrap_or(0);
+            if taken.far >= self.all || of >= self.each {
+                return None;
+            }
+            taken.far += 1;
+            taken.of.insert(address, of + 1);
+            Some(address)
+        };
+        Some(Place {
+            places: self.clone(),
+            address,
+        })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut taken = self.places.taken.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(address) = self.address else {
+            taken.near -= 1;
+            return;
+        };
+        taken.far -= 1;
+        if let Some(of) = taken.of.get_mut(&address) {
+            *of -= 1;
+            if *of == 0 {
+                taken.of.remove(&address);
+            }
+        }
+    }
+}
+
+/// One client of IPv6 has a whole /64.
+fn network(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V4(_) => address,
+        IpAddr::V6(v6) => IpAddr::from(std::net::Ipv6Addr::from_bits(
+            v6.to_bits() & !u128::from(u64::MAX),
+        )),
+    }
 }
 
 /// The facts of one connection.
@@ -209,7 +320,18 @@ impl Site {
     #[must_use]
     pub fn new(app: App) -> Self {
         let router = web::site(app.clone(), api::routes().with_state(app.clone()));
-        Self { app, router }
+        Self {
+            app,
+            router,
+            places: Places::of_process(),
+        }
+    }
+
+    /// With these places for connections.
+    #[must_use]
+    pub fn with_places(mut self, places: Places) -> Self {
+        self.places = places;
+        self
     }
 
     /// Answers one request, whatever its host.
@@ -528,6 +650,7 @@ pub async fn serve(
 ) {
     let acceptor = tls.map(TlsAcceptor::from);
     let mut connections = tokio::task::JoinSet::new();
+    let mut told: Option<Instant> = None;
     loop {
         let accepted = tokio::select! {
             accepted = listener.accept() => accepted,
@@ -544,9 +667,20 @@ pub async fn serve(
                 continue;
             }
         };
+        let trusted = &site.app.config.server.trusted_proxies;
+        let Some(place) = site.places.take(peer.ip(), trusted) else {
+            // Closed without an answer: whoever fills the places does not
+            // read one. The log says it once a minute.
+            if told.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+                told = Some(Instant::now());
+                tracing::warn!("a connection was closed, because its address or all have too many");
+            }
+            continue;
+        };
         let _ = stream.set_nodelay(true);
         let (site, acceptor, stop) = (site.clone(), acceptor.clone(), stop.clone());
         connections.spawn(async move {
+            let _place = place;
             match acceptor {
                 Some(acceptor) => {
                     let handshake =
@@ -584,6 +718,30 @@ mod tests {
             false,
             &trusted,
         )
+    }
+
+    #[test]
+    fn strangers_take_no_place_of_others() {
+        let places = Places::new(2, 3);
+        let proxy = "10.0.0.2".parse().unwrap();
+        let take = |address: &str| places.take(address.parse().unwrap(), &[proxy]);
+        let one = take("192.0.2.1").unwrap();
+        // The same address, however it is written.
+        let _two = take("::ffff:192.0.2.1").unwrap();
+        assert!(take("192.0.2.1").is_none());
+        // One /64 is one client.
+        let six = take("2001:db8::1").unwrap();
+        assert!(take("192.0.2.9").is_none(), "all places are taken");
+        drop(one);
+        let _other = take("2001:db8::ffff:0:0:2").unwrap();
+        assert!(take("2001:db8::3").is_none());
+        // A health check and a proxy get through all the same, and have a
+        // cap of their own.
+        let near = ["127.0.0.1", "10.0.0.2", "::1"].map(|a| take(a).unwrap());
+        assert!(take("127.0.0.1").is_none());
+        drop((near, six));
+        assert!(take("192.0.2.9").is_some());
+        assert_eq!(places.taken.lock().unwrap().of.len(), 2);
     }
 
     #[test]

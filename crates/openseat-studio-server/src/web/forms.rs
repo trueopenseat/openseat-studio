@@ -7,11 +7,11 @@
 use super::html::decode_pairs;
 use super::visit::{Page, Visit, clear_cookie, read, see_other};
 use super::{Site, open, page, tokens};
+use crate::api::request::read_body;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::response::Response;
 use http::{HeaderMap, HeaderValue, Method, header};
-use http_body_util::{BodyExt, Limited};
 use openseat_studio_types::api::{OneTimePassword, OpenAnswer, SessionView, UserView};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::names::SESSION_COOKIE;
@@ -41,11 +41,7 @@ pub fn is_form(headers: &HeaderMap) -> bool {
 /// Reads the members of a form.
 pub async fn members(body: Body) -> Result<Vec<(String, String)>> {
     let refused = || Error::new(ErrorCode::RequestInvalid, "The form is not valid.");
-    let bytes = Limited::new(body, MAX_FORM)
-        .collect()
-        .await
-        .map_err(|_| refused())?
-        .to_bytes();
+    let bytes = read_body(body, MAX_FORM).await?;
     let text = std::str::from_utf8(&bytes).map_err(|_| refused())?;
     decode_pairs(text).ok_or_else(refused)
 }

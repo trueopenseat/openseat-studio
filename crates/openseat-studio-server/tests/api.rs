@@ -5,9 +5,12 @@
 mod common;
 
 use common::{Person, Reply, Studio, browser, program};
+use openseat_studio_auth::Browser;
 use openseat_studio_types::audit::{AuditEvent, Outcome};
 use openseat_studio_types::authz::Scope;
+use openseat_studio_types::error::ErrorCode;
 use openseat_studio_types::id::{AuditEventId, SessionId};
+use openseat_studio_types::secret::Secret;
 use serde_json::json;
 use std::time::Duration;
 
@@ -678,4 +681,41 @@ async fn at_intf_04_4_a_refused_secret_is_not_repeated() {
     for event in events {
         assert!(!serde_json::to_string(&event).unwrap().contains(marker));
     }
+}
+
+/// What is sent in place of a token is a failure of its address, as a wrong
+/// token is, and delays the passwords that come from there.
+#[tokio::test]
+async fn a_header_that_is_no_token_is_counted() {
+    let studio = Studio::prepare(|config| config.auth.throttle_address_failures = 3).await;
+    let ana = studio.person("ana", false).await;
+    let token = studio.token(&ana, &[Scope::Read]).await;
+    let sign_in = || {
+        let password = Secret::new("a good password");
+        let auth = &studio.app.auth;
+        auth.sign_in_local("ana", password, Browser::default(), common::origin())
+    };
+    assert!(sign_in().await.is_ok());
+    let good = format!("Bearer {token}");
+    let twice = [good.clone(), good.clone()];
+    for sent in [
+        &["Basic YTpi".to_owned()][..],
+        &["Bearer".to_owned()],
+        &["Bearer ".to_owned()],
+        &twice,
+        std::slice::from_ref(&token),
+    ] {
+        let mut ask = program(&token, "GET", "/api/v1/me");
+        ask.headers = sent.iter().map(|v| ("authorization", v.clone())).collect();
+        let reply = studio.ask(ask).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (401, "auth.invalid_token".into())
+        );
+    }
+    let refused = sign_in().await.err().unwrap();
+    assert_eq!(refused.code, ErrorCode::AuthRateLimited);
+    // A right token is never delayed.
+    let reply = studio.ask(program(&token, "GET", "/api/v1/me")).await;
+    assert_eq!(reply.status, 200);
 }

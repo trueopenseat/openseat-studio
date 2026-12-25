@@ -165,7 +165,6 @@ async fn session_type(app: &App, name: &str) -> Result<SessionTypeStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::Body;
     use http::Request;
     use openseat_studio_auth::Admitted;
     use openseat_studio_auth::identity::{Accounts, ChildLookup};
@@ -180,7 +179,7 @@ mod tests {
 
     fn call(query: &str) -> Call {
         let request = Request::get(format!("/api/v1/presets{query}"));
-        let (head, body) = request.body(Body::empty()).unwrap().into_parts();
+        let (head, ()) = request.body(()).unwrap().into_parts();
         let operation = ops::find("preset.list").unwrap();
         Call::new(
             operation,
@@ -188,7 +187,7 @@ mod tests {
             None,
             Default::default(),
             head,
-            body,
+            Ok(Default::default()),
         )
     }
 

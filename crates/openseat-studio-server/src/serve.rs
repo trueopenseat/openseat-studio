@@ -80,6 +80,20 @@ fn stop_requested() -> Result<impl Future<Output = ()>> {
     })
 }
 
+/// Lets the process open as many files as it is allowed to. The usual first
+/// limit of 1024 is for programs that still use `select`.
+fn more_files() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let limit = getrlimit(Resource::Nofile);
+    let more = Rlimit {
+        current: limit.maximum,
+        maximum: limit.maximum,
+    };
+    if let Err(e) = setrlimit(Resource::Nofile, more) {
+        tracing::warn!("the limit of open files stays at {:?}: {e}", limit.current);
+    }
+}
+
 /// Checks what the configuration names on this host, opens the store and
 /// joins the parts. Nothing runs yet.
 async fn assemble(config: Config) -> Result<(App, SqliteStore), Vec<Error>> {
@@ -90,6 +104,7 @@ async fn assemble(config: Config) -> Result<(App, SqliteStore), Vec<Error>> {
     ] {
         wrong.extend(private_dir(key, dir).err());
     }
+    more_files();
     let uid = rustix::process::geteuid().as_raw();
     for (key, file) in config.secret_files() {
         wrong.extend(check_secret_file(key, file, uid).err());

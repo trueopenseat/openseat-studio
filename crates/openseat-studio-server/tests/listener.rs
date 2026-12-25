@@ -4,6 +4,11 @@
 mod common;
 
 use common::Studio;
+use openseat_studio_server::listener::{Places, Site, serve};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
 const HEALTHY: &str = "/api/v1/errors/request.invalid";
 
@@ -171,4 +176,41 @@ async fn an_instance_without_the_lease_serves_nothing() {
     use openseat_studio_store::repo::Installation;
     assert!(store.take_lease(next, ttl, now).await.unwrap().is_some());
     store.close().await;
+}
+
+/// A connection needs no sign-in, so there is a most of them. The place of
+/// one that ends is free again.
+#[tokio::test]
+async fn a_connection_too_many_is_closed() {
+    let studio = Studio::prepare(|_| {}).await;
+    let site = Site::new(studio.app.clone()).with_places(Places::new(1, 2));
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let limit = Duration::from_secs(5);
+    let server = tokio::spawn(serve(Arc::new(site), socket, None, stopped, limit));
+    let ask = async || {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let request = get("studio.example.org", HEALTHY, "");
+        // The other side may be closed already.
+        let _ = stream.write_all(request.as_bytes()).await;
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer).await;
+        answer
+    };
+    let first = TcpStream::connect(address).await.unwrap();
+    let _second = TcpStream::connect(address).await.unwrap();
+    assert_eq!(ask().await, "");
+    drop(first);
+    let mut answer = String::new();
+    for _ in 0..50 {
+        answer = ask().await;
+        if !answer.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    stop.send(true).unwrap();
+    server.await.unwrap();
 }

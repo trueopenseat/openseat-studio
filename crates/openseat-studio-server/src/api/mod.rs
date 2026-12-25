@@ -13,10 +13,10 @@ mod users;
 
 use crate::{App, Client};
 use axum::Router;
-use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, any, on};
+use bytes::Bytes;
 use http::{HeaderValue, StatusCode, header};
 use openseat_studio_auth::{Admitted, Origin};
 use openseat_studio_proxy::Changed;
@@ -28,7 +28,6 @@ use openseat_studio_types::names::{REQUEST_ID_HEADER, SESSION_COOKIE};
 use openseat_studio_types::ops::{self, Method, Operation};
 use openseat_studio_types::secret::Secret;
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 /// A request to one operation.
 pub struct Call {
@@ -42,9 +41,9 @@ pub struct Call {
     pub path: HashMap<String, String>,
     /// The head of the request.
     pub head: http::request::Parts,
-    /// Its body until [`Call::json`] or [`Call::no_body`] reads it. The lock
-    /// only lets a `&Call` cross an await.
-    body: Mutex<Body>,
+    /// Its body, or why it could not be read. An operation tells that only
+    /// after the refusals that need no body.
+    body: Result<Bytes>,
     /// The origin of the Studio host.
     studio_origin: String,
 }
@@ -59,7 +58,7 @@ impl Call {
         who: Option<Admitted>,
         path: HashMap<String, String>,
         head: http::request::Parts,
-        body: Body,
+        body: Result<Bytes>,
     ) -> Self {
         Self {
             operation,
@@ -67,7 +66,7 @@ impl Call {
             who,
             path,
             head,
-            body: Mutex::new(body),
+            body,
             studio_origin: String::new(),
         }
     }
@@ -175,9 +174,20 @@ async fn serve(
         _ => operation.success,
     };
     let answer = async {
-        let who = match operation.access {
-            Access::Public => None,
-            _ => Some(admit(&app, &head.headers, origin(&head.extensions)?).await?),
+        let mut who = None;
+        if operation.access != Access::Public {
+            who = Some(admit(&app, &head.headers, origin(&head.extensions)?).await?);
+        }
+        let body = if method == Method::Get {
+            Ok(Bytes::new())
+        } else {
+            let body = request::read_body(body, request::MAX_BODY).await;
+            // The sender decides how long that took, and the sign-in can have
+            // ended or lost a role since.
+            if who.is_some() {
+                who = Some(admit(&app, &head.headers, origin(&head.extensions)?).await?);
+            }
+            body
         };
         let mut call = Call::new(operation, request_id, who, path, head, body);
         call.studio_origin = app.config.studio_origin();
@@ -227,9 +237,12 @@ fn with_id(mut response: Response, request_id: RequestId) -> Response {
 pub async fn admit(app: &App, headers: &http::HeaderMap, origin: Origin) -> Result<Admitted> {
     if let Some(value) = headers.get(header::AUTHORIZATION) {
         let second = headers.get_all(header::AUTHORIZATION).iter().nth(1);
-        let token = value.to_str().ok().and_then(|v| v.strip_prefix("Bearer "));
+        let token = value.to_str().ok().and_then(|v| v.split_once(' '));
+        let token = token.filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"));
         let token = token.filter(|_| second.is_none());
-        let token = token.ok_or_else(|| Error::of(ErrorCode::AuthInvalidToken))?;
+        // What is no token at all is a failure of its address like a wrong
+        // one, and an empty one is always wrong.
+        let token = token.map_or("", |(_, token)| token.trim_start_matches(' '));
         return app.auth.admit_token(&Secret::new(token), origin).await;
     }
     let mut found = headers
@@ -326,6 +339,7 @@ pub fn problem(error: &Error, request_id: RequestId) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
     use openseat_studio_auth::identity::{Accounts, ChildLookup};
     use openseat_studio_launch::Backends;
     use openseat_studio_store::{SqliteStore, Store};

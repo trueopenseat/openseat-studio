@@ -3,6 +3,7 @@
 
 use super::{Answer, Call};
 use crate::{App, Client};
+use axum::body::Body;
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -27,7 +28,10 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 /// The longest body that an operation reads.
-const MAX_BODY: usize = 256 * 1024;
+pub const MAX_BODY: usize = 256 * 1024;
+/// How long a body may take to arrive. Without a limit anybody could hold a
+/// connection for ever.
+const BODY_TIME: Duration = Duration::from_secs(30);
 /// How long a kept answer stands.
 const KEEP: Duration = Duration::from_secs(24 * 3600);
 /// How long a cursor is good.
@@ -36,6 +40,17 @@ const CURSOR_LIFE: Duration = Duration::from_secs(24 * 3600);
 /// A refusal of the request itself.
 pub(crate) fn invalid(message: impl Into<String>) -> Error {
     Error::new(ErrorCode::RequestInvalid, message)
+}
+
+/// Reads a body of at most `max` bytes, for as long as a body may take.
+pub async fn read_body(body: Body, max: usize) -> Result<Bytes> {
+    match tokio::time::timeout(BODY_TIME, Limited::new(body, max).collect()).await {
+        Ok(Ok(body)) => Ok(body.to_bytes()),
+        Ok(Err(_)) => Err(invalid(format!(
+            "The body could not be read, or is longer than {max} bytes."
+        ))),
+        Err(_) => Err(invalid("The body did not arrive in time.")),
+    }
 }
 
 /// The query of a request, checked against the names that the operation has.
@@ -271,16 +286,6 @@ impl Call {
         parsed("the path", self.path.get(name).map_or("", String::as_str))
     }
 
-    async fn bytes(&self) -> Result<Bytes> {
-        let body = std::mem::take(&mut *self.body.lock().unwrap_or_else(|e| e.into_inner()));
-        match Limited::new(body, MAX_BODY).collect().await {
-            Ok(body) => Ok(body.to_bytes()),
-            Err(_) => Err(invalid(format!(
-                "The body could not be read, or is longer than {MAX_BODY} bytes."
-            ))),
-        }
-    }
-
     /// Reads a body in JSON. Call it after the checks that refuse without
     /// the body.
     pub async fn json<T: DeserializeOwned>(&self) -> Result<T> {
@@ -290,7 +295,7 @@ impl Call {
         if !essence.eq_ignore_ascii_case("application/json") {
             return Err(invalid("The body has to be application/json."));
         }
-        let bytes = self.bytes().await?;
+        let bytes = self.body.clone()?;
         // The text of the parser can repeat a value of the body, so only the
         // place is told.
         serde_json::from_slice(&bytes).map_err(|e| {
@@ -304,7 +309,7 @@ impl Call {
 
     /// Refuses a body, for an operation that takes none.
     pub async fn no_body(&self) -> Result<()> {
-        if self.bytes().await?.is_empty() {
+        if self.body.clone()?.is_empty() {
             Ok(())
         } else {
             Err(invalid("This operation takes no body."))
