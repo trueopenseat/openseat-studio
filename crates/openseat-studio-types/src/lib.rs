@@ -1,0 +1,36 @@
+//! Types that more than one part of OpenSeat Studio uses.
+//!
+//! This crate holds data, validation and pure functions. It opens no
+//! socket, starts no process and reads no file except the configuration
+//! file and the secret files that it names.
+//!
+//! Comments cite requirement and decision ids of the specification, such as
+//! `CONV-02` or `DL-121`.
+
+#![warn(missing_docs)]
+
+pub mod agent;
+pub mod api;
+pub mod audit;
+pub mod authz;
+pub mod catalogue;
+pub mod config;
+pub mod error;
+pub mod frame;
+pub mod handle;
+pub mod helper;
+pub mod id;
+pub mod identity;
+pub mod launcher;
+pub mod names;
+pub mod ops;
+pub mod pamd;
+pub mod secret;
+pub mod session;
+pub mod session_type;
+pub mod time;
+pub mod units;
+
+pub use error::{Error, ErrorCode, Fault, Result};
+pub use handle::Handle;
+pub use time::{Clock, Millis, SystemClock, Timestamp};

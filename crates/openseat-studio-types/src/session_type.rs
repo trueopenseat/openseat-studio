@@ -1,0 +1,746 @@
+//! Session-type definitions and how one becomes a plan (STYP-01, PROD-01).
+
+use crate::error::{Error, ErrorCode, Result};
+use crate::launcher::{Bridge, BusyProbe, Inject, Listen, Plan, Readiness, ReadinessKind};
+use crate::units::Duration;
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+/// The definition version that this build knows.
+pub const DEFINITION_VERSION: u32 = 1;
+
+/// The definition files of the types that this build offers. JupyterLab,
+/// Jupyter Notebook and Pluto.jl join them in stage 2.
+pub const BUILT_IN: [(&str, &str); 2] = [
+    (
+        "code-server",
+        include_str!("../definitions/code-server.toml"),
+    ),
+    ("terminal", include_str!("../definitions/terminal.toml")),
+];
+
+/// The names of built-in types that a later stage brings.
+pub const LATER_TYPES: [&str; 3] = ["jupyterlab", "jupyter-notebook", "pluto"];
+
+/// One session type, as its TOML file states it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Definition {
+    /// The version of the format.
+    pub definition_version: u32,
+    /// The name of the type.
+    pub name: String,
+    /// The name that a person reads.
+    pub title: String,
+    /// The product that it runs.
+    pub product: String,
+    /// The row of the licence ledger, or `first-party`.
+    pub licence_row: String,
+    /// The version that it was checked with.
+    pub version: Version,
+    /// Further products that it needs.
+    #[serde(default)]
+    pub components: Vec<Component>,
+    /// How the product is found on a host.
+    pub install: Install,
+    /// The command, with placeholders.
+    pub command: Vec<String>,
+    /// The environment, with placeholders.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Where the product starts.
+    pub cwd: Cwd,
+    /// How it listens.
+    pub listener: Listener,
+    /// Its path prefix, empty for none.
+    pub base_path: String,
+    /// The path that a person lands on.
+    pub entry_path: String,
+    /// When it is ready.
+    pub readiness: ReadinessDefinition,
+    /// Which activity it shows.
+    pub activity: Activity,
+    /// Whether the account needs a usable shell.
+    pub needs_shell: bool,
+    /// How it is stopped.
+    pub stop: Stop,
+    /// Whether it may present files on the html host.
+    pub html_origin: HtmlOrigin,
+    /// Whether it takes extensions.
+    pub extensions: Extensions,
+    /// The variable that names the gallery.
+    #[serde(default)]
+    pub gallery_env: Option<String>,
+    /// Whether the product checks the origin itself.
+    pub origin_check: OriginCheck,
+    /// Idle limits of the type. Nothing acts on them before stage 2.
+    #[serde(default)]
+    pub idle: Idle,
+}
+
+/// The version that a definition was checked with.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Version {
+    /// The exact version.
+    pub pinned: String,
+    /// The versions that may run.
+    pub range: String,
+    /// What the line with the version begins with.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// When it was last compared with upstream.
+    pub checked_date: String,
+}
+
+/// A further product of a type.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(missing_docs)]
+pub struct Component {
+    pub product: String,
+    pub licence_row: String,
+    pub pinned: String,
+    pub range: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub version_command: Option<Vec<String>>,
+}
+
+/// The commands that find a product.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Install {
+    /// Succeeds where the product is there.
+    pub presence: Vec<String>,
+    /// Prints its version.
+    pub version: Vec<String>,
+}
+
+/// The working directory of a product.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum Cwd {
+    Home,
+    Workspace,
+}
+
+/// How a product listens.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listener {
+    /// A socket or a port.
+    pub form: ListenerForm,
+    /// What stands between the product and others.
+    pub auth: ListenerAuth,
+    /// How the agent presents the secret.
+    #[serde(default)]
+    pub inject: Option<Inject>,
+    /// The cookie of the secret.
+    #[serde(default)]
+    pub cookie_name: Option<String>,
+    /// Whether the listener is private only in part.
+    pub partial: bool,
+}
+
+/// The form of a listener.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum ListenerForm {
+    UnixSocket,
+    LoopbackTcp,
+}
+
+/// What guards a listener.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListenerAuth {
+    /// Nothing but the socket, which only the account reaches.
+    NoneBehindSocket,
+    /// A secret between agent and product.
+    BridgeSecret,
+}
+
+/// The readiness probe of a definition.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(missing_docs)]
+pub struct ReadinessDefinition {
+    pub kind: ReadinessDefinitionKind,
+    pub path: String,
+    pub interval: Duration,
+    pub timeout: Duration,
+}
+
+/// The one kind of readiness probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum ReadinessDefinitionKind {
+    HttpGet,
+}
+
+/// The activity of a type.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(missing_docs)]
+pub struct Activity {
+    pub signals: Vec<Signal>,
+    #[serde(default)]
+    pub busy_probe: Option<BusyProbe>,
+}
+
+/// An activity signal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum Signal {
+    UserInput,
+    TerminalInput,
+    KernelBusy,
+    ProductBusy,
+    CgroupCpu,
+    OpenStreams,
+    EstablishedConnections,
+    ProductHeartbeat,
+    ForwardedPortTraffic,
+}
+
+/// How a product is stopped.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(missing_docs)]
+pub struct Stop {
+    pub signal: String,
+    pub grace: Duration,
+}
+
+/// Whether a type may use the html host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum HtmlOrigin {
+    None,
+    MayRequest,
+}
+
+/// Whether a type takes extensions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum Extensions {
+    None,
+    Gallery,
+}
+
+/// Whether the product checks the origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum OriginCheck {
+    Exact,
+    NoneReliedOn,
+}
+
+/// The idle limits of a type.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(missing_docs)]
+pub struct Idle {
+    #[serde(default)]
+    pub idle_timeout: Option<Duration>,
+    #[serde(default)]
+    pub max_lifetime: Option<Duration>,
+}
+
+/// The values of the placeholders for one generation of one session.
+#[derive(Clone, Debug)]
+pub struct Resolution<'a> {
+    /// The runtime directory of the generation.
+    pub runtime_dir: &'a Path,
+    /// The home of the account.
+    pub home: &'a Path,
+    /// The workspace of the session.
+    pub workspace: &'a Path,
+    /// The login shell.
+    pub shell: &'a Path,
+    /// The directory for state that need not be shared between hosts.
+    pub local_state: &'a Path,
+    /// The host name of the session.
+    pub session_host: &'a str,
+    /// The gallery as JSON, for a type that takes extensions.
+    pub gallery: Option<&'a str>,
+    /// The port of a `loopback_tcp` listener.
+    pub port: Option<u16>,
+}
+
+fn invalid(name: &str, what: impl std::fmt::Display) -> Error {
+    Error::new(
+        ErrorCode::SessionTypeDefinitionInvalid,
+        format!("The definition of the session type {name} is not valid: {what}."),
+    )
+}
+
+impl Definition {
+    /// Reads and checks one definition file. `file` names it in an error.
+    pub fn parse(file: &str, text: &str) -> Result<Self> {
+        let definition: Self =
+            toml::from_str(text).map_err(|e| invalid(file, e.message().trim_end_matches('.')))?;
+        definition.check()?;
+        Ok(definition)
+    }
+
+    /// The definitions of the types that this build offers.
+    pub fn built_in() -> Result<Vec<Self>> {
+        BUILT_IN
+            .iter()
+            .map(|(name, text)| Self::parse(name, text))
+            .collect()
+    }
+
+    fn check(&self) -> Result<()> {
+        let bad = |what: &str| Err(invalid(&self.name, what));
+        if self.definition_version != DEFINITION_VERSION {
+            return bad("its definition_version is unknown");
+        }
+        if self.name.is_empty()
+            || !self
+                .name
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        {
+            return bad("its name has other characters than a-z, 0-9 and hyphens");
+        }
+        if [
+            &self.title,
+            &self.product,
+            &self.licence_row,
+            &self.stop.signal,
+        ]
+        .iter()
+        .any(|t| t.trim().is_empty())
+        {
+            return bad("a text is empty");
+        }
+        for command in [&self.command, &self.install.presence, &self.install.version] {
+            if command.first().is_none_or(String::is_empty) {
+                return bad("a command is empty");
+            }
+        }
+        let ranges = self
+            .components
+            .iter()
+            .map(|c| (&c.range, &c.pinned))
+            .chain([(&self.version.range, &self.version.pinned)]);
+        for (range, pinned) in ranges {
+            if !range_holds(range, pinned) {
+                return bad("a pinned version is outside its range");
+            }
+        }
+        for path in [&self.entry_path, &self.readiness.path] {
+            if !path.starts_with('/') {
+                return bad("a path does not start with a slash");
+            }
+        }
+        if !self.base_path.is_empty() && !self.base_path.starts_with('/') {
+            return bad("its base_path does not start with a slash");
+        }
+        if !self.stop.signal.starts_with("SIG") {
+            return bad("its stop signal has no signal name");
+        }
+        if self.readiness.interval.millis() == 0
+            || self.readiness.timeout <= self.readiness.interval
+        {
+            return bad("its readiness timeout is not longer than its interval");
+        }
+        self.check_listener()?;
+        self.check_environment()
+    }
+
+    fn check_listener(&self) -> Result<()> {
+        let bad = |what: &str| Err(invalid(&self.name, what));
+        let l = &self.listener;
+        match (l.form, l.auth) {
+            (ListenerForm::LoopbackTcp, ListenerAuth::NoneBehindSocket) => {
+                return bad("a port without a secret is open to every account of the host");
+            }
+            (ListenerForm::LoopbackTcp, _) if !l.partial => {
+                return bad("a port is a partial listener and has to say so");
+            }
+            (ListenerForm::UnixSocket, _) if l.partial => {
+                return bad("a socket is not a partial listener");
+            }
+            _ => {}
+        }
+        let secret = l.auth == ListenerAuth::BridgeSecret;
+        if secret != l.inject.is_some()
+            || (l.inject == Some(Inject::Cookie)) != l.cookie_name.is_some()
+        {
+            return bad("its listener does not say how the secret is presented");
+        }
+        Ok(())
+    }
+
+    fn check_environment(&self) -> Result<()> {
+        if (self.extensions == Extensions::Gallery) != self.gallery_env.is_some() {
+            return Err(invalid(
+                &self.name,
+                "gallery_env belongs to a type that takes extensions",
+            ));
+        }
+        for (key, value) in &self.env {
+            if key.to_ascii_uppercase().contains("GALLERY") {
+                return Err(Error::of(ErrorCode::SessionTypeForbiddenGallery));
+            }
+            if crate::secret::holds_agent_secret(value) {
+                return Err(invalid(&self.name, "its environment holds a secret"));
+            }
+        }
+        let known: BTreeSet<&str> = PLACEHOLDERS.into_iter().collect();
+        for text in self.command.iter().chain(self.env.values()) {
+            for name in placeholders(text) {
+                let usable = match name {
+                    "socket" => self.listener.form == ListenerForm::UnixSocket,
+                    "port" => self.listener.form == ListenerForm::LoopbackTcp,
+                    "gallery" => self.extensions == Extensions::Gallery,
+                    "html_origin" => self.html_origin == HtmlOrigin::MayRequest,
+                    other => known.contains(other),
+                };
+                if !usable {
+                    return Err(invalid(
+                        &self.name,
+                        format!("it cannot use the placeholder {{{name}}}"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The plan of one generation (AGNT-03).
+    pub fn resolve(&self, r: &Resolution<'_>) -> Result<Plan> {
+        let socket = r.runtime_dir.join(crate::names::PRODUCT_SOCKET);
+        let listen = match self.listener.form {
+            ListenerForm::UnixSocket => Listen::Socket(socket.clone()),
+            ListenerForm::LoopbackTcp => Listen::Port(
+                r.port
+                    .ok_or_else(|| invalid(&self.name, "no port was chosen for it"))?,
+            ),
+        };
+        let expand = |text: &str| -> Result<String> {
+            let mut out = String::new();
+            let mut rest = text;
+            while let Some((before, name, after)) = next_placeholder(rest) {
+                out.push_str(before);
+                match name {
+                    "socket" => out.push_str(utf8(&socket)?),
+                    "port" => out.push_str(&r.port.unwrap_or_default().to_string()),
+                    "base_path" => out.push_str(&self.base_path),
+                    "entry_path" => out.push_str(&self.entry_path),
+                    "home" => out.push_str(utf8(r.home)?),
+                    "workspace" => out.push_str(utf8(r.workspace)?),
+                    "runtime_dir" => out.push_str(utf8(r.runtime_dir)?),
+                    "session_host" => out.push_str(r.session_host),
+                    "gallery" => out.push_str(r.gallery.ok_or_else(no_gallery)?),
+                    "shell" => out.push_str(utf8(r.shell)?),
+                    "local_state" => out.push_str(utf8(r.local_state)?),
+                    other => return Err(invalid(&self.name, format!("no value for {{{other}}}"))),
+                }
+                rest = after;
+            }
+            out.push_str(rest);
+            Ok(out)
+        };
+        let mut env = BTreeMap::new();
+        for (key, value) in &self.env {
+            env.insert(key.clone(), expand(value)?);
+        }
+        if let Some(name) = &self.gallery_env {
+            env.insert(name.clone(), r.gallery.ok_or_else(no_gallery)?.to_owned());
+        }
+        let plan = Plan {
+            command: self
+                .command
+                .iter()
+                .map(|t| expand(t))
+                .collect::<Result<_>>()?,
+            env,
+            cwd: match self.cwd {
+                Cwd::Home => r.home.to_owned(),
+                Cwd::Workspace => r.workspace.to_owned(),
+            },
+            listen: listen.clone(),
+            base_path: self.base_path.clone(),
+            readiness: Readiness {
+                kind: ReadinessKind::Http,
+                target: listen,
+                path: self.readiness.path.clone(),
+                interval: self.readiness.interval,
+                timeout: self.readiness.timeout,
+            },
+            files: Vec::new(),
+            stop_signal: self.stop.signal.clone(),
+            stop_grace: self.stop.grace,
+            bridge: self.listener.inject.map(|inject| Bridge {
+                secret_file: r.runtime_dir.join(crate::names::BRIDGE_SECRET_FILE),
+                inject,
+                cookie_name: self.listener.cookie_name.clone(),
+            }),
+            busy_probe: self.activity.busy_probe.clone(),
+            session_host: r.session_host.to_owned(),
+        };
+        plan.check()?;
+        Ok(plan)
+    }
+}
+
+/// `{home}/.local/share`, the local state of a single-host backend.
+#[must_use]
+pub fn host_local_state(home: &Path) -> PathBuf {
+    home.join(".local/share")
+}
+
+/// The value of the gallery variable: the operator's mirror, or two empty
+/// addresses, with which no extension can be installed. It is never left
+/// out, because the product would then ask a public gallery (STYP-03).
+#[must_use]
+pub fn gallery_value(mirror: Option<&str>) -> String {
+    let (service, item) = match mirror {
+        Some(base) => {
+            let base = base.trim_end_matches('/');
+            (
+                format!("{base}/vscode/gallery"),
+                format!("{base}/vscode/item"),
+            )
+        }
+        None => (String::new(), String::new()),
+    };
+    serde_json::json!({ "serviceUrl": service, "itemUrl": item }).to_string()
+}
+
+fn no_gallery() -> Error {
+    Error::of(ErrorCode::SessionTypeForbiddenGallery)
+}
+
+fn utf8(path: &Path) -> Result<&str> {
+    path.to_str().ok_or_else(|| {
+        Error::new(
+            ErrorCode::LauncherStartFailed,
+            "A path of the session is not valid UTF-8.",
+        )
+    })
+}
+
+const PLACEHOLDERS: [&str; 12] = [
+    "socket",
+    "port",
+    "base_path",
+    "entry_path",
+    "home",
+    "workspace",
+    "runtime_dir",
+    "session_host",
+    "gallery",
+    "shell",
+    "local_state",
+    "html_origin",
+];
+
+/// Splits at the next `{name}`. A brace that begins no name is text.
+fn next_placeholder(text: &str) -> Option<(&str, &str, &str)> {
+    let mut from = 0;
+    while let Some(open) = text[from..].find('{').map(|i| i + from) {
+        let rest = &text[open + 1..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+            .unwrap_or(rest.len());
+        if end > 0 && rest[end..].starts_with('}') {
+            return Some((&text[..open], &rest[..end], &rest[end + 1..]));
+        }
+        from = open + 1;
+    }
+    None
+}
+
+fn placeholders(mut text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    while let Some((_, name, after)) = next_placeholder(text) {
+        out.push(name);
+        text = after;
+    }
+    out
+}
+
+/// Whether a version is in a range such as `4.150.x`. A range names its
+/// first parts and ends in `x`; the parts of a version are numbers, and the
+/// last may end in letters, as in `3.5a`.
+#[must_use]
+pub fn range_holds(range: &str, version: &str) -> bool {
+    let Some(prefix) = range.strip_suffix(".x") else {
+        return range == version;
+    };
+    let mut parts = version.split('.');
+    prefix.split('.').all(|want| parts.next() == Some(want))
+        && parts
+            .next()
+            .is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// The version in the output of a version command: the first number with a
+/// point in it, of the line that begins with `label` where there is one.
+#[must_use]
+pub fn version_in<'t>(output: &'t str, label: Option<&str>) -> Option<&'t str> {
+    output
+        .lines()
+        .filter_map(|line| match label {
+            Some(label) => line.trim_start().strip_prefix(label),
+            None => Some(line),
+        })
+        .flat_map(str::split_whitespace)
+        .map(|word| {
+            word.trim_start_matches('v')
+                .trim_end_matches([',', ';', ')'])
+        })
+        .find_map(|word| {
+            let end = word
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+                .unwrap_or(word.len());
+            let version = &word[..end];
+            (version.starts_with(|c: char| c.is_ascii_digit()) && version.contains('.'))
+                .then_some(version)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolution(gallery: &str) -> Resolution<'_> {
+        Resolution {
+            runtime_dir: Path::new("/run/openseat-studio/s/abcdefghijklmnop-g1"),
+            home: Path::new("/home/ada"),
+            workspace: Path::new("/home/ada"),
+            shell: Path::new("/bin/bash"),
+            local_state: Path::new("/home/ada/.local/share"),
+            session_host: "abcdefghijklmnop.content.example.org",
+            gallery: Some(gallery),
+            port: None,
+        }
+    }
+
+    /// AT-TYPE-01 and AT-TYPE-04: the built-in types listen on a socket only.
+    #[test]
+    fn the_built_in_types_resolve_to_plans() {
+        let gallery = gallery_value(None);
+        for definition in Definition::built_in().unwrap() {
+            let plan = definition.resolve(&resolution(&gallery)).unwrap();
+            assert_eq!(
+                plan.listen,
+                Listen::Socket("/run/openseat-studio/s/abcdefghijklmnop-g1/product.sock".into())
+            );
+            assert!(
+                plan.command.iter().all(|a| !a.contains('{')),
+                "{:?}",
+                plan.command
+            );
+            assert!(plan.bridge.is_none() && plan.files.is_empty());
+        }
+    }
+
+    #[test]
+    fn code_server_never_falls_back_to_a_public_gallery() {
+        let all = Definition::built_in().unwrap();
+        let plan = all[0].resolve(&resolution(&gallery_value(None))).unwrap();
+        assert_eq!(
+            plan.env["EXTENSIONS_GALLERY"],
+            r#"{"itemUrl":"","serviceUrl":""}"#
+        );
+        let mirror = gallery_value(Some("https://vsx.example.com/"));
+        assert!(mirror.contains("https://vsx.example.com/vscode/gallery"));
+        let none = Resolution {
+            gallery: None,
+            ..resolution("")
+        };
+        assert_eq!(
+            all[0].resolve(&none).unwrap_err().code,
+            ErrorCode::SessionTypeForbiddenGallery
+        );
+    }
+
+    #[test]
+    fn the_shell_of_the_terminal_runs_in_tmux() {
+        let all = Definition::built_in().unwrap();
+        let plan = all[1].resolve(&resolution("")).unwrap();
+        assert_eq!(
+            &plan.command[..3],
+            [
+                "ttyd",
+                "-i",
+                "/run/openseat-studio/s/abcdefghijklmnop-g1/product.sock"
+            ]
+        );
+        assert_eq!(&plan.command[plan.command.len() - 2..], ["/bin/bash", "-l"]);
+        assert_eq!(all[1].components[0].product, "tmux");
+        assert!(plan.env.is_empty());
+    }
+
+    /// AT-TYPE-07: a definition with a fault is refused when it is read.
+    #[test]
+    fn a_faulty_definition_is_refused() {
+        let good = BUILT_IN[1].1;
+        assert!(Definition::parse("terminal", good).is_ok());
+        for (from, to) in [
+            ("definition_version = 1", "definition_version = 2"),
+            (
+                "title = \"Terminal\"",
+                "title = \"Terminal\"\ncolour = \"red\"",
+            ),
+            ("title = \"Terminal\"\n", ""),
+            ("name = \"terminal\"", "name = \"Terminal\""),
+            ("range = \"1.7.x\"", "range = \"1.6.x\""),
+            ("form = \"unix_socket\"", "form = \"loopback_tcp\""),
+            ("partial = false", "partial = true"),
+            ("origin_check = \"exact\"", "origin_check = \"any\""),
+            ("{shell}", "{password}"),
+            ("{shell}", "{port}"),
+            ("interval = \"1s\"", "interval = \"1\""),
+        ] {
+            assert!(good.contains(from), "{from}");
+            let error = Definition::parse("terminal", &good.replacen(from, to, 1)).unwrap_err();
+            assert_eq!(error.code, ErrorCode::SessionTypeDefinitionInvalid, "{to}");
+        }
+        let gallery = format!("{good}\n[env]\nEXTENSIONS_GALLERY = \"x\"\n");
+        assert_eq!(
+            Definition::parse("terminal", &gallery).unwrap_err().code,
+            ErrorCode::SessionTypeForbiddenGallery
+        );
+    }
+
+    #[test]
+    fn versions_are_read_and_compared() {
+        assert_eq!(
+            version_in("4.150.0 abcdef with Code 1.150.0", None),
+            Some("4.150.0")
+        );
+        assert_eq!(
+            version_in("ttyd version 1.7.7-40e79c7", None),
+            Some("1.7.7")
+        );
+        assert_eq!(version_in("tmux 3.5a", None), Some("3.5a"));
+        assert_eq!(version_in("a 1.0\nb 2.0", Some("b")), Some("2.0"));
+        assert_eq!(version_in("unknown", None), None);
+        assert!(range_holds("4.150.x", "4.150.12") && range_holds("3.x", "3.5a"));
+        for bad in ["4.15.0", "4.1500.0", "4.150", "5.150.0", "4.150.x"] {
+            assert!(!range_holds("4.150.x", bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_brace_that_is_no_placeholder_is_text() {
+        assert_eq!(placeholders("{\"a\": {home}} {"), ["home"]);
+    }
+}

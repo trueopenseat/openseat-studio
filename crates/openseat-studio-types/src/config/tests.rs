@@ -1,0 +1,343 @@
+use super::*;
+
+const SMALL: &str =
+    "[server]\nhost = \"studio.example.com\"\n[content]\ndomain = \"content.example.org\"\n";
+
+/// What the file of a full installation of stage 1 may say.
+const FULL: &str = r#"
+[server]
+host = "studio.example.com"
+[content]
+domain = "content.example.org"
+[[backends]]
+name = "host"
+kind = "systemd"
+default = true
+canary_user_a = "studio-a"
+canary_user_b = "studio-b"
+[session_types]
+enabled = ["code-server", "terminal"]
+[[profiles]]
+name = "small"
+cpu = "0.5"
+memory = "2GiB"
+processes = 256
+[limits]
+max_memory = "4GiB"
+[[presets]]
+name = "python"
+base = "host"
+session_types = ["code-server", "terminal"]
+resource_profiles = ["small"]
+principals = ["role:user"]
+default_session_type = "code-server"
+[[identity.mapping]]
+method = "local"
+subject = "ada@example.org"
+account = "ada"
+"#;
+
+fn errors(text: &str) -> Vec<(ErrorCode, String)> {
+    let errors = Config::parse(text).expect_err("the file is accepted");
+    errors.into_iter().map(|e| (e.code, e.message)).collect()
+}
+
+/// The one error of a small file with some more text.
+fn only(more: &str) -> (ErrorCode, String) {
+    let found = errors(&format!("{SMALL}{more}"));
+    assert_eq!(found.len(), 1, "{more}: {found:?}");
+    found.into_iter().next().unwrap()
+}
+
+#[test]
+fn a_small_file_gives_every_default() {
+    let c = Config::parse(SMALL).unwrap();
+    assert_eq!(c.server.listen.to_string(), "0.0.0.0:8490");
+    assert_eq!(c.studio_origin(), "https://studio.example.com:8490");
+    assert_eq!(
+        (c.backends.len(), c.default_backend().name.as_str()),
+        (1, "host")
+    );
+    assert_eq!(c.lifecycle.max_active_per_user, Some(3));
+    assert_eq!(c.auth.session_idle, Duration::hours(12));
+    assert_eq!(c.agent.max_message, Size::mib(4));
+    assert!(c.auth.device_flow && c.presets.is_empty() && c.warnings().is_empty());
+}
+
+#[test]
+fn a_full_file_is_read() {
+    let c = Config::parse(FULL).unwrap();
+    assert_eq!(c.presets[0].title, "python");
+    assert_eq!(c.profiles[0].processes, Some(256));
+    assert_eq!(c.identity.mapping[0].account, "ada");
+    assert_eq!(
+        c.backends[0].canary_users,
+        Some(("studio-a".into(), "studio-b".into()))
+    );
+}
+
+/// AT-ADMN-04-1.
+#[test]
+fn an_unknown_key_is_named_with_its_line_and_a_neighbour() {
+    let text = "[server]\nhost = \"studio.example.com\"\nhots = \"x\"\n[content]\ndomain = \"c.example.org\"\n";
+    assert_eq!(
+        errors(text),
+        [(
+            ErrorCode::ConfigUnknownKey,
+            "line 3: server.hots is not a key of [server]; did you mean server.host?".to_owned()
+        )]
+    );
+}
+
+/// AT-ADMN-04-2: the defaults of every stage may be written out.
+#[test]
+fn a_file_with_every_default_is_valid() {
+    let mut text = String::new();
+    let mut table = "";
+    for key in keys::KEYS.iter().filter(|k| !k.path.contains("[]")) {
+        let (section, name) = key.path.rsplit_once('.').unwrap();
+        let value = match (key.path, key.default) {
+            ("server.host", _) => "\"studio.example.com\"",
+            ("content.domain", _) => "\"content.example.org\"",
+            (_, keys::Absent::Is(value)) => value,
+            _ => continue,
+        };
+        if section != table {
+            text += &format!("[{section}]\n");
+            table = section;
+        }
+        text += &format!("{name} = {value}\n");
+    }
+    // Keys of one section stand together in the table, but for a few.
+    let mut sections: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    let mut current = String::new();
+    for line in text.lines() {
+        if line.starts_with('[') {
+            current = line.to_owned();
+        } else {
+            sections
+                .entry(current.clone())
+                .or_default()
+                .push_str(&format!("{line}\n"));
+        }
+    }
+    let text: String = sections.iter().map(|(s, k)| format!("{s}\n{k}")).collect();
+    assert_eq!(Config::parse(&text).unwrap(), Config::parse(SMALL).unwrap());
+}
+
+#[test]
+fn every_error_is_reported_in_line_order() {
+    let found = errors(
+        "[server]\nlisten = 5\n[store]\nkind = \"postgres\"\n[nothing]\nx = 1\n[lifecycle]\nstop_grace = \"40s\"\n",
+    );
+    let codes: Vec<_> = found.iter().map(|(c, _)| *c).collect();
+    use ErrorCode::*;
+    assert_eq!(
+        codes,
+        [
+            ConfigMissingKey,
+            ConfigMissingKey,
+            ConfigBadValue,
+            ConfigBadValue,
+            ConfigUnknownKey,
+            ConfigBadValue
+        ]
+        .into_iter()
+        .collect::<Vec<_>>(),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn text_that_is_not_toml_is_one_error() {
+    let found = errors("[server]\nhost = \n");
+    assert_eq!((found.len(), found[0].0), (1, ErrorCode::ConfigParseError));
+    assert!(found[0].1.starts_with("line 2: "), "{found:?}");
+}
+
+/// Nothing of a later stage is accepted and then ignored.
+#[test]
+fn a_part_of_a_later_stage_is_refused_by_name() {
+    for (more, stage) in [
+        ("[store]\nkind = \"postgres\"", 4),
+        ("[auth]\nmethods = [\"local\", \"oidc\"]", 2),
+        ("[auth]\nmethods = [\"ldap\"]", 6),
+        ("[auth.oidc]\nissuer = \"https://id.example.com\"", 2),
+        ("[[auth.pam.group_map]]\ngroup = \"x\"", 2),
+        ("[telemetry]\notlp_endpoint = \"http://localhost:4317\"", 6),
+        ("[idle]\nidle_timeout = \"1h\"", 2),
+        ("[sharing]\ndefault_ceiling = \"public\"", 3),
+        ("[ssh]\nagent_forwarding = true", 3),
+        ("[repositories]\nenabled = true", 5),
+        ("[session_types]\nenabled = [\"jupyterlab\"]", 2),
+        ("[agent]\nurl = \"https://studio.example.com\"", 4),
+        (
+            "[[backends]]\nname = \"c\"\nkind = \"container\"\ndefault = true",
+            3,
+        ),
+        (
+            "[[backends]]\nname = \"c\"\nkind = \"kubernetes\"\ndefault = true",
+            4,
+        ),
+        ("[[hooks.start]]\ncommand = \"x\"", 6),
+    ] {
+        let (code, text) = only(more);
+        assert_eq!(code, ErrorCode::ConfigBadValue, "{more}");
+        assert!(text.contains(&format!("stage {stage}")), "{more}: {text}");
+    }
+}
+
+#[test]
+fn a_key_of_another_kind_of_backend_is_unknown() {
+    let (code, text) = only(
+        "[[backends]]\nname = \"h\"\nkind = \"systemd\"\ndefault = true\nruntime = \"podman\"",
+    );
+    assert_eq!(code, ErrorCode::ConfigUnknownKey);
+    assert_eq!(
+        text,
+        "line 9: backends[1].runtime is not a key of a backend of the kind systemd"
+    );
+}
+
+#[test]
+fn values_and_pairs_are_checked() {
+    use ErrorCode::*;
+    for (more, code) in [
+        (
+            "[[backends]]\nname = \"a b\"\nkind = \"systemd\"\ndefault = true",
+            ConfigBackendName,
+        ),
+        (
+            "[[backends]]\nname = \"a\"\nkind = \"systemd\"",
+            ConfigDefaultBackend,
+        ),
+        (
+            "[[backends]]\nname = \"a\"\nkind = \"systemd\"\ndefault = true\ncanary_user_a = \"x\"",
+            ConfigBadValue,
+        ),
+        ("[store]\nurl = \"postgres://x\"", ConfigUnknownKey),
+        ("[auth.local]\ngroup_map = []", ConfigUnknownKey),
+        ("[lifecycle]\nstop_timeout = \"30s\"", ConfigBadValue),
+        (
+            "[lifecycle]\norphan_action = \"remove\"\norphan_grace = \"1m\"",
+            ConfigBadValue,
+        ),
+        ("[lifecycle]\nstart_timeout = \"1.5m\"", ConfigBadValue),
+        ("[agent]\nmax_message = \"4MB\"", ConfigBadValue),
+        ("[agent]\nunix_socket = \"agent.sock\"", ConfigBadValue),
+        ("[auth]\nsession_idle = \"8d\"", ConfigBadValue),
+        ("[identity]\nallocated_uid_min = 1000000", ConfigBadValue),
+        (
+            "[identity]\nallocated_uid_min = 99999\nallocated_uid_max = 65536",
+            ConfigBadValue,
+        ),
+        (
+            "[[identity.mapping]]\nmethod = \"pam\"\nsubject = \"a\"\naccount = \"a\"",
+            ConfigBadValue,
+        ),
+        (
+            "[[identity.mapping]]\nmethod = \"local\"\nsubject = \"a\"",
+            ConfigMissingKey,
+        ),
+        (
+            "[extensions]\ngallery_url = \"https://open-vsx.org\"",
+            SessionTypeForbiddenGallery,
+        ),
+        (
+            "[extensions]\ngallery_url = \"https://x.gallery.vsassets.io/\"",
+            SessionTypeForbiddenGallery,
+        ),
+        (
+            "[extensions]\nallow_list = [\"ms-python.python@1.0\"]",
+            ConfigBadValue,
+        ),
+        (
+            "[[profiles]]\nname = \"p\"\nmemory = \"8GiB\"\n[limits]\nmax_memory = \"4GiB\"",
+            ConfigBadValue,
+        ),
+        (
+            "[[profiles]]\nname = \"p\"\n[limits]\nmax_processes = 100",
+            ConfigBadValue,
+        ),
+        (
+            "[[presets]]\nname = \"p\"\nbase = \"host\"\nsession_types = [\"terminal\"]\nresource_profiles = [\"x\"]",
+            ConfigBadValue,
+        ),
+    ] {
+        assert_eq!(only(more).0, code, "{more}");
+    }
+    assert!(
+        Config::parse(&format!(
+            "{SMALL}[extensions]\ngallery_url = \"https://notopen-vsx.org\""
+        ))
+        .is_ok()
+    );
+}
+
+/// The content part of AT-PRXY-01.
+#[test]
+fn the_path_level_needs_its_flag_and_no_domain() {
+    let file = |rest: &str| format!("[server]\nhost = \"s.example.com\"\n[content]\n{rest}");
+    let code = |rest: &str| {
+        errors(&file(rest))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(code(""), [ErrorCode::ConfigMissingKey]);
+    assert_eq!(
+        code("domain = \"s.example.com\""),
+        [ErrorCode::ConfigBadValue]
+    );
+    assert_eq!(code("level = \"path\""), [ErrorCode::ConfigUnsafeNeedsFlag]);
+    assert_eq!(
+        code("domain = \"c.example.org\"\nallow_insecure_same_origin = true"),
+        [ErrorCode::ConfigBadValue]
+    );
+    let path = "level = \"path\"\nallow_insecure_same_origin = true\n";
+    assert_eq!(
+        code(&format!("{path}domain = \"c.example.org\"")),
+        [ErrorCode::ConfigBadValue]
+    );
+    assert_eq!(Config::parse(&file(path)).unwrap().warnings().len(), 1);
+    assert_eq!(
+        code("domain = \"c.example.org\"\ntls_cert = \"/c.pem\""),
+        [ErrorCode::ConfigBadValue]
+    );
+    let per_name = "domain = \"c.example.org\"\nlevel = \"per-name\"\ntls_cert = \"/c\"\ntls_key_file = \"/k\"";
+    assert_eq!(code(per_name).len(), 2);
+}
+
+/// AT-ADMN-04-3, with a key file, because this build has no PostgreSQL.
+#[test]
+fn a_secret_file_is_private_and_never_quoted() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("studio-secret-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("key.pem");
+    std::fs::write(&file, "MARKER-4f1c9a").unwrap();
+    let uid = std::fs::metadata(&file).unwrap().uid();
+    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+    let check = || check_secret_file("server.tls_key_file", &file, uid);
+    mode(0o644);
+    let error = check().unwrap_err();
+    assert_eq!(error.code, ErrorCode::ConfigSecretFileMode);
+    assert!(!format!("{error:?}").contains("MARKER"));
+    mode(0o600);
+    assert!(check().is_ok());
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        check().unwrap_err().code,
+        ErrorCode::ConfigSecretFileMissing
+    );
+}
+
+#[test]
+fn a_wrong_value_is_not_quoted() {
+    for error in errors(&format!(
+        "{SMALL}[store]\npath = \"MARKER\"\nurl_file = \"MARKER\"\n"
+    )) {
+        assert!(!error.1.contains("MARKER"), "{error:?}");
+    }
+}

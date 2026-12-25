@@ -1,0 +1,54 @@
+# The session type "code-server" (PROD-02).
+definition_version = 1
+name = "code-server"
+title = "code-server"
+product = "code-server"
+licence_row = "LIC-01"
+command = [
+    "code-server",
+    "--socket", "{socket}",
+    "--socket-mode", "0600",
+    "--auth", "none",
+    "--config", "{runtime_dir}/code-server.yaml",
+    "--disable-telemetry",
+    "--disable-update-check",
+    "--disable-proxy",
+    "--user-data-dir", "{local_state}/code-server",
+    "--extensions-dir", "{local_state}/code-server/extensions",
+    "{workspace}",
+]
+cwd = "workspace"
+base_path = ""
+entry_path = "/"
+needs_shell = true
+html_origin = "none"
+extensions = "gallery"
+gallery_env = "EXTENSIONS_GALLERY"
+origin_check = "exact"
+
+[version]
+pinned = "4.150.0"
+range = "4.150.x"
+checked_date = "2026-12-15"
+
+[install]
+presence = ["code-server", "--version"]
+version = ["code-server", "--version"]
+
+[listener]
+form = "unix_socket"
+auth = "none_behind_socket"
+partial = false
+
+[readiness]
+kind = "http_get"
+path = "/healthz"
+interval = "1s"
+timeout = "60s"
+
+[activity]
+signals = ["user_input", "open_streams", "product_heartbeat", "cgroup_cpu"]
+
+[stop]
+signal = "SIGTERM"
+grace = "10s"

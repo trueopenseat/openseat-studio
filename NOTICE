@@ -1,0 +1,10 @@
+OpenSeat Studio
+Copyright 2026 trueseat (https://github.com/trueseat) and contributors
+
+Licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+This product contains code of True Open Seat Hub, https://github.com/trueopenseat/openseat,
+Copyright 2026 trueseat (https://github.com/trueseat) and contributors,
+licensed under the Apache License, Version 2.0. Each file that was copied and
+changed names its origin and its revision in its header. The crates
+openseat-secrets, openseat-shim and openseat-types are used unchanged.

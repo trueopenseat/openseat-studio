@@ -1,0 +1,90 @@
+//! The server: it joins the store, the sign-in, the backends, the agents and
+//! the proxy, and speaks HTTP.
+//!
+//! Each module belongs to one work package of `docs/build-plan.md`.
+
+#![warn(missing_docs)]
+
+pub mod agents;
+pub mod api;
+pub mod catalogue;
+pub mod check;
+pub mod lifecycle;
+pub mod serve;
+pub mod web;
+
+use openseat_studio_auth::{Auth, identity::Accounts};
+use openseat_studio_launch::Backends;
+use openseat_studio_proxy::Proxy;
+use openseat_studio_store::Store;
+use openseat_studio_types::config::Config;
+use openseat_studio_types::time::Clock;
+use std::sync::Arc;
+
+/// Everything that a request handler reaches. It is cheap to clone.
+#[derive(Clone)]
+pub struct App {
+    /// The configuration.
+    pub config: Arc<Config>,
+    /// The store.
+    pub store: Arc<dyn Store>,
+    /// The clock.
+    pub clock: Arc<dyn Clock>,
+    /// Sign-in and tokens.
+    pub auth: Auth,
+    /// Host accounts.
+    pub accounts: Accounts,
+    /// The backends.
+    pub backends: Backends,
+    /// The connected agents.
+    pub agents: Arc<agents::Agents>,
+    /// The sessions.
+    pub lifecycle: Arc<lifecycle::Lifecycle>,
+    /// The session hosts.
+    pub proxy: Arc<Proxy>,
+}
+
+impl App {
+    /// Joins the parts.
+    #[must_use]
+    pub fn new(
+        config: Arc<Config>,
+        store: Arc<dyn Store>,
+        clock: Arc<dyn Clock>,
+        accounts: Accounts,
+        backends: Backends,
+    ) -> Self {
+        let agents = Arc::new(agents::Agents::new(
+            config.clone(),
+            store.clone(),
+            clock.clone(),
+        ));
+        let lifecycle = Arc::new(lifecycle::Lifecycle::new(lifecycle::Parts {
+            config: config.clone(),
+            store: store.clone(),
+            clock: clock.clone(),
+            accounts: accounts.clone(),
+            backends: backends.clone(),
+            agents: agents.clone(),
+        }));
+        let proxy = Arc::new(Proxy::new(openseat_studio_proxy::Parts {
+            config: config.clone(),
+            store: store.clone(),
+            clock: clock.clone(),
+            channels: agents.clone(),
+            lifecycle: lifecycle.clone(),
+        }));
+        let auth = Auth::new(config.clone(), store.clone(), clock.clone());
+        Self {
+            config,
+            store,
+            clock,
+            auth,
+            accounts,
+            backends,
+            agents,
+            lifecycle,
+            proxy,
+        }
+    }
+}

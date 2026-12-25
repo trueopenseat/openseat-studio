@@ -1,0 +1,38 @@
+[package]
+name = "openseat-studio-agent"
+description = "The agent of a session of OpenSeat Studio, and the channel between it and the server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[features]
+default = ["session"]
+# The side that runs in a session. The server takes the channel alone.
+session = ["dep:openseat-shim", "dep:pty-process", "dep:rustix", "dep:tracing-subscriber"]
+
+[[bin]]
+name = "openseat-studio-agent"
+path = "src/main.rs"
+required-features = ["session"]
+
+[dependencies]
+openseat-studio-types.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+yamux.workspace = true
+openseat-shim = { workspace = true, optional = true }
+pty-process = { workspace = true, optional = true }
+rustix = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
+
+
+[lints]
+workspace = true

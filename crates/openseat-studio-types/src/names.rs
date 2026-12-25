@@ -1,0 +1,165 @@
+//! Names that more than one program must agree on.
+
+/// The name of the program and of its service account.
+pub const PRODUCT: &str = "openseat-studio";
+/// The default port of the server.
+pub const DEFAULT_PORT: u16 = 8490;
+/// The configuration file, unless `--config` or [`CONFIG_ENV`] names another.
+pub const CONFIG_FILE: &str = "/etc/openseat-studio/studio.toml";
+/// The variable that names the configuration file.
+pub const CONFIG_ENV: &str = "OPENSEAT_STUDIO_CONFIG";
+/// The variable by which the client finds the server.
+pub const SERVER_ENV: &str = "OPENSEAT_STUDIO_SERVER";
+/// The policy file of the root helper.
+pub const HELPER_CONFIG_FILE: &str = "/etc/openseat-studio/helper.toml";
+/// The configuration file of the PAM broker.
+pub const PAMD_CONFIG_FILE: &str = "/etc/openseat-studio/pamd.toml";
+/// The socket of the root helper.
+pub const HELPER_SOCKET: &str = "/run/openseat-studio-helper/helper.sock";
+/// The socket of the PAM broker.
+pub const PAMD_SOCKET: &str = "/run/openseat-studio-pamd/pamd.sock";
+/// The directory that holds one directory per session object.
+pub const SESSION_RUNTIME_ROOT: &str = "/run/openseat-studio/s";
+/// The bootstrap file inside the runtime directory of a session.
+pub const BOOTSTRAP_FILE: &str = "bootstrap.json";
+/// The file with the secret between the agent and the product.
+pub const BRIDGE_SECRET_FILE: &str = "bridge.secret";
+/// The socket of the product inside the runtime directory.
+pub const PRODUCT_SOCKET: &str = "product.sock";
+/// The program that runs inside a session.
+pub const AGENT_PROGRAM: &str = "/usr/lib/openseat-studio/openseat-studio-agent";
+/// The slice of every session unit.
+pub const SESSION_SLICE: &str = "openseat-studio.slice";
+/// The PAM service of a session unit.
+pub const SESSION_PAM_SERVICE: &str = "openseat-studio-session";
+/// The path at which an agent connects.
+pub const AGENT_PATH: &str = "/api/v1/agent/connect";
+/// The WebSocket subprotocol of the agent channel.
+pub const AGENT_SUBPROTOCOL: &str = "openseat-studio-agent.v1";
+/// The header with the id of a request.
+pub const REQUEST_ID_HEADER: &str = "X-OpenSeat-Studio-Request-Id";
+/// The header with the code of an error that the Studio itself answers.
+pub const ERROR_HEADER: &str = "X-OpenSeat-Studio-Error";
+/// The cookie of a sign-in session.
+pub const SESSION_COOKIE: &str = "__Host-openseat_studio_session";
+/// The cookie of a content host.
+pub const CONTENT_COOKIE: &str = "__Host-openseat_studio_content";
+/// The cookie of a sign-in flow in progress.
+pub const FLOW_COOKIE: &str = "__Host-openseat_studio_flow";
+/// The routing cookie.
+pub const ROUTE_COOKIE: &str = "__Host-openseat_studio_route";
+/// The cookie of a handoff in progress.
+pub const STATE_COOKIE: &str = "__Host-openseat_studio_state";
+
+/// The label that marks an object of the Studio.
+pub const LABEL_MANAGED_BY: &str = "studio.openseat.eu/managed-by";
+/// The label with the id of the installation.
+pub const LABEL_INSTALLATION: &str = "studio.openseat.eu/installation-id";
+/// The label with the id of the session.
+pub const LABEL_SESSION: &str = "studio.openseat.eu/session-id";
+/// The label with the generation.
+pub const LABEL_GENERATION: &str = "studio.openseat.eu/generation";
+
+/// The systemd unit of a session object. No wider pattern than
+/// `openseat-studio-s-*` may be used to list them: the Hub has units too.
+#[must_use]
+pub fn session_unit(object: &crate::handle::ObjectName) -> String {
+    format!("openseat-studio-{object}.service")
+}
+
+/// The object name of a unit, and `None` for a unit that is no session's.
+#[must_use]
+pub fn object_of_unit(unit: &str) -> Option<crate::handle::ObjectName> {
+    let name = unit
+        .strip_prefix("openseat-studio-")?
+        .strip_suffix(".service")?;
+    crate::handle::ObjectName::parse(name).ok()
+}
+
+/// The runtime directory of a session object:
+/// `/run/openseat-studio/s/<handle>-g<generation>`.
+#[must_use]
+pub fn session_runtime_dir(object: &crate::handle::ObjectName) -> std::path::PathBuf {
+    std::path::Path::new(SESSION_RUNTIME_ROOT).join(format!(
+        "{}-g{}",
+        object.handle(),
+        object.generation()
+    ))
+}
+
+/// Whether the text can name a backend, a preset or a resource profile:
+/// 1 to 63 letters, digits and hyphens.
+#[must_use]
+pub fn is_entry_name(text: &str) -> bool {
+    (1..=63).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Whether the text is a portable POSIX account name, at most 32 characters.
+#[must_use]
+pub fn is_account_name(text: &str) -> bool {
+    let b = text.as_bytes();
+    (1..=32).contains(&b.len())
+        && matches!(b[0], b'a'..=b'z' | b'_')
+        && b.iter()
+            .all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
+/// Whether the text is a lower-case DNS name with at least one dot and no
+/// address of a machine.
+#[must_use]
+pub fn is_host_name(text: &str) -> bool {
+    text.len() <= 253
+        && text.contains('.')
+        && text.parse::<std::net::IpAddr>().is_err()
+        && text.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handle::Handle;
+
+    #[test]
+    fn units_and_directories_follow_the_object_name() {
+        let object = Handle::parse("abcdefghijklmnop").unwrap().object_name(3);
+        let unit = session_unit(&object);
+        assert_eq!(unit, "openseat-studio-s-abcdefghijklmnop-g3.service");
+        assert_eq!(object_of_unit(&unit), Some(object.clone()));
+        assert_eq!(object_of_unit("openseat-studio-helper.service"), None);
+        assert_eq!(
+            object_of_unit("openseat-s-abcdefghijklmnop-g3.service"),
+            None
+        );
+        assert_eq!(
+            session_runtime_dir(&object).to_str(),
+            Some("/run/openseat-studio/s/abcdefghijklmnop-g3")
+        );
+    }
+
+    #[test]
+    fn names_are_checked() {
+        assert!(is_account_name("_ada-1") && is_entry_name("Host-1"));
+        for bad in ["", "Ada", "1ada", "a.b", "a/b", "ada\n", &"a".repeat(33)] {
+            assert!(!is_account_name(bad), "{bad:?}");
+        }
+        assert!(is_host_name("studio.example.com"));
+        for bad in [
+            "localhost",
+            "10.0.0.1",
+            "Studio.example.com",
+            "a..b",
+            "-a.b",
+            "a.b:80",
+            "*.a.b",
+        ] {
+            assert!(!is_host_name(bad), "{bad}");
+        }
+    }
+}

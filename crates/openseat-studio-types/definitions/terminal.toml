@@ -1,0 +1,65 @@
+# The session type "terminal" (PROD-05). ttyd runs a tmux client for each
+# connection; the shell belongs to the tmux server and stays when a client
+# ends. Without a user bus tmux cannot move the shell out of the unit of the
+# session.
+definition_version = 1
+name = "terminal"
+title = "Terminal"
+product = "ttyd"
+licence_row = "LIC-05"
+command = [
+    "ttyd", "-i", "{socket}", "-O", "-W", "-w", "{workspace}",
+    "env", "DBUS_SESSION_BUS_ADDRESS=none",
+    "tmux", "-u", "-S", "{runtime_dir}/tmux.sock", "-f", "/dev/null",
+    "start-server",
+    ";", "set-option", "-g", "prefix", "None",
+    ";", "set-option", "-g", "status", "off",
+    ";", "set-option", "-g", "mouse", "on",
+    ";", "set-option", "-s", "escape-time", "10",
+    ";", "set-option", "-g", "history-limit", "50000",
+    ";", "set-option", "-g", "default-terminal", "screen-256color",
+    ";", "new-session", "-A", "-s", "studio",
+    "env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "DBUS_SESSION_BUS_ADDRESS",
+    "{shell}", "-l",
+]
+cwd = "workspace"
+base_path = ""
+entry_path = "/"
+needs_shell = true
+html_origin = "none"
+extensions = "none"
+origin_check = "exact"
+
+[[components]]
+product = "tmux"
+licence_row = "LIC-32"
+pinned = "3.4"
+range = "3.x"
+version_command = ["tmux", "-V"]
+
+[version]
+pinned = "1.7.7"
+range = "1.7.x"
+checked_date = "2026-12-15"
+
+[install]
+presence = ["ttyd", "--version"]
+version = ["ttyd", "--version"]
+
+[listener]
+form = "unix_socket"
+auth = "none_behind_socket"
+partial = false
+
+[readiness]
+kind = "http_get"
+path = "/"
+interval = "1s"
+timeout = "30s"
+
+[activity]
+signals = ["user_input", "terminal_input", "open_streams", "cgroup_cpu"]
+
+[stop]
+signal = "SIGTERM"
+grace = "5s"

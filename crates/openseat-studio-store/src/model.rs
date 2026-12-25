@@ -1,0 +1,440 @@
+//! The records of the store that no other crate defines.
+
+use openseat_studio_types::audit::{Actor, AuditKind, Outcome, SubjectKind};
+use openseat_studio_types::authz::{Role, Scope};
+use openseat_studio_types::error::LastError;
+use openseat_studio_types::handle::ObjectName;
+use openseat_studio_types::id::{
+    AgentCredentialId, DeviceGrantId, InstanceId, LoginIdentityId, SessionEventId, SessionId,
+    SignInSessionId, UserId,
+};
+use openseat_studio_types::identity::{Account, IdentitySource, PosixIdentity, SignInMethod};
+use openseat_studio_types::launcher::Protection;
+use openseat_studio_types::secret::{AgentSecretKind, ApiTokenId, SecretHash};
+use openseat_studio_types::session::{
+    EventActor, Intent, ObjectRowStatus, Session, SessionEvent, SessionState, StateReason,
+    Transition,
+};
+use openseat_studio_types::{Handle, Timestamp};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+/// A part of a list: at most `limit` entries after the one that `after`
+/// names. The order is the list's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct Page<C> {
+    pub after: Option<C>,
+    pub limit: u32,
+}
+
+/// The lease of the active instance (RECN-02).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct Lease {
+    pub holder: InstanceId,
+    pub epoch: i64,
+    pub acquired_at: Timestamp,
+    pub expires_at: Timestamp,
+}
+
+/// Facts of the database for `check` and the status page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct StoreFacts {
+    pub schema_version: i64,
+    pub binary_schema_version: i64,
+    pub min_binary_version: String,
+    pub lease: Option<Lease>,
+    pub drain_opened_at: Option<Timestamp>,
+}
+
+/// A user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct User {
+    pub id: UserId,
+    pub name: String,
+    pub display_name: Option<String>,
+    pub disabled_at: Option<Timestamp>,
+    pub external_groups: Vec<String>,
+    pub groups_at: Option<Timestamp>,
+    pub allocated_uid: Option<u32>,
+    pub created_at: Timestamp,
+    pub row_version: i64,
+    /// Whether the administrator role was given by hand.
+    pub administrator: bool,
+}
+
+/// One way for a user to sign in. The password hash is never printed.
+#[derive(Clone, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct LoginIdentity {
+    pub id: LoginIdentityId,
+    pub user_id: UserId,
+    pub method: SignInMethod,
+    pub account_key: String,
+    pub posix_name_proposals: Vec<String>,
+    /// An Argon2id PHC string, on the local identity only.
+    pub password_hash: Option<String>,
+    /// Set while the password is a one-time password.
+    pub one_time_expires_at: Option<Timestamp>,
+}
+
+/// A change of one user record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UserChange {
+    /// Another display name, or none.
+    DisplayName(Option<String>),
+    /// Ends the sign-in sessions and revokes the tokens too. The last
+    /// administrator stays (`role.last_administrator`).
+    Disable,
+    /// The reverse of a disable; nothing that it ended comes back.
+    Enable,
+    /// Gives the administrator role.
+    GrantAdministrator,
+    /// Takes it. The last administrator stays.
+    RevokeAdministrator,
+}
+
+/// A stored password.
+#[derive(Clone, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct NewPassword {
+    pub hash: String,
+    pub one_time_expires_at: Option<Timestamp>,
+}
+
+/// The tombstone of a deleted user (DATA-05).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct DeletedUser {
+    pub user_id: UserId,
+    /// Erased when its retention has passed.
+    pub name: Option<String>,
+    pub deleted_at: Timestamp,
+    pub deleting_actor: Actor,
+    pub allocated_uid: Option<u32>,
+    pub home_cleanup_state: String,
+    pub home_cleanup_deadline: Timestamp,
+    /// One entry for each backend.
+    pub home_cleanup: Value,
+}
+
+/// A person who is signed in in a browser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct SignInSession {
+    pub id: SignInSessionId,
+    pub user_id: UserId,
+    pub method: SignInMethod,
+    pub created_at: Timestamp,
+    pub auth_time: Timestamp,
+    pub last_active_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
+    pub end_reason: Option<String>,
+    pub groups: Vec<String>,
+    pub roles: BTreeSet<Role>,
+}
+
+/// An API token without its secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct ApiTokenRow {
+    pub id: ApiTokenId,
+    pub user_id: UserId,
+    pub label: String,
+    pub scopes: BTreeSet<Scope>,
+    pub secret_hash: SecretHash,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub last_used_at: Option<Timestamp>,
+    pub revoked_at: Option<Timestamp>,
+}
+
+/// The state of a device grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum DeviceGrantState {
+    Pending,
+    Approved,
+    Denied,
+    /// The token was handed out.
+    Consumed,
+    Expired,
+}
+
+/// A sign-in of the command line that waits for a browser (SIGN-10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct DeviceGrant {
+    pub id: DeviceGrantId,
+    pub device_code_hash: SecretHash,
+    pub user_code: Option<String>,
+    pub scopes: BTreeSet<Scope>,
+    pub label: String,
+    pub source_address: String,
+    pub state: DeviceGrantState,
+    pub approver_id: Option<UserId>,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub poll_interval_secs: u32,
+    pub last_poll_at: Option<Timestamp>,
+}
+
+/// What a failure counter counts (SIGN-11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum ThrottleKind {
+    Pair,
+    Address,
+    UserCode,
+}
+
+/// A step that a browser makes once (DATA-02, `flow_steps`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct FlowStep {
+    pub id_hash: SecretHash,
+    pub kind: FlowStepKind,
+    pub user_id: Option<UserId>,
+    pub source_address: String,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub used_at: Option<Timestamp>,
+    /// The binding of the kind. Never a secret in clear.
+    pub values: Value,
+}
+
+/// The kinds of a step in this stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum FlowStepKind {
+    PasswordChange,
+    Handoff,
+}
+
+/// The host account that a user has on a backend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct IdentityPin {
+    pub user_id: UserId,
+    pub backend: String,
+    pub account: Account,
+    pub source: IdentitySource,
+    pub pinned_at: Timestamp,
+}
+
+/// The object row of one generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct SessionObject {
+    pub session_id: SessionId,
+    pub generation: u32,
+    pub backend: String,
+    pub object_name: ObjectName,
+    pub nonce: Option<String>,
+    pub needs: Vec<Protection>,
+    pub status: ObjectRowStatus,
+    pub identity: Option<PosixIdentity>,
+    pub created_at: Timestamp,
+    pub removed_at: Option<Timestamp>,
+}
+
+/// Everything that a start writes at once.
+#[derive(Clone, Debug)]
+pub struct NewSession {
+    /// The row, in the state `pending` with the intent `start`.
+    pub session: Session,
+    /// The object row of the first generation.
+    pub object: SessionObject,
+    /// The first row of the history.
+    pub event: SessionEvent,
+    /// The most sessions of the owner. `None` is no limit.
+    pub cap: Option<u32>,
+    /// The answer to keep for the idempotency key of the request.
+    pub kept: Option<KeptAnswer>,
+}
+
+/// A change of the object row of one generation. `None` leaves a column.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct ObjectChange {
+    pub generation: u32,
+    pub nonce: Option<String>,
+    pub needs: Option<Vec<Protection>>,
+    pub status: Option<ObjectRowStatus>,
+    pub identity: Option<PosixIdentity>,
+}
+
+/// A change of a session row. The store asks the table of transitions
+/// (LIFE-02) again inside the transaction, raises `row_version`, and writes
+/// the row of the history.
+#[derive(Clone, Debug)]
+#[allow(missing_docs)]
+pub struct SessionChange {
+    pub id: SessionId,
+    /// The version that the decision was made on.
+    pub row_version: i64,
+    pub step: Step,
+    pub actor: EventActor,
+    pub event_id: SessionEventId,
+    pub intent: Option<IntentChange>,
+    pub object: Option<ObjectChange>,
+    /// Why the content cookies of the session end, where they do.
+    pub end_content_access: Option<String>,
+    /// Whether the credentials of the current generation are revoked.
+    pub revoke_agent: bool,
+}
+
+/// How a session row moves.
+#[derive(Clone, Debug)]
+pub enum Step {
+    /// A transition of the table. T15 raises the generation, adds its object
+    /// row and deletes the start-up tails that are too old.
+    Transition(Transition, StateReason),
+    /// Another reason in the same state: a step of a start.
+    Reason(StateReason),
+    /// The state stays and only the intent or the object changes.
+    Same,
+}
+
+/// Another intent of a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct IntentChange {
+    pub intent: Intent,
+    pub at: Option<Timestamp>,
+    pub actor: Option<EventActor>,
+    pub attempts: u32,
+    pub last_error: Option<LastError>,
+}
+
+/// Which sessions a list holds. An empty list is no filter.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct SessionFilter {
+    pub owner: Option<UserId>,
+    pub states: Vec<SessionState>,
+    pub backend: Option<String>,
+    pub session_type: Option<String>,
+}
+
+/// A stored secret of an agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct AgentCredential {
+    pub id: AgentCredentialId,
+    pub session_id: SessionId,
+    pub generation: u32,
+    pub kind: AgentSecretKind,
+    pub secret_hash: SecretHash,
+    pub expires_at: Timestamp,
+    pub used_at: Option<Timestamp>,
+    pub revoked_at: Option<Timestamp>,
+    pub replaced_by: Option<AgentCredentialId>,
+}
+
+/// The stored start-up tail of one generation, with its secrets masked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct StartupLog {
+    pub session_id: SessionId,
+    pub generation: u32,
+    pub tail: Value,
+    pub truncated: bool,
+    pub updated_at: Timestamp,
+}
+
+/// What a reconcile pass saw and has not acted on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct Finding {
+    pub key: String,
+    pub class: String,
+    pub first_seen_at: Timestamp,
+    pub last_seen_at: Timestamp,
+    pub listings_seen: u32,
+    pub removing_since: Option<Timestamp>,
+}
+
+/// The right of a browser to one session host (ORIG-04).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct ContentCookie {
+    pub id_hash: SecretHash,
+    pub user_id: UserId,
+    pub session_id: SessionId,
+    pub generation: u32,
+    pub sign_in_session_id: SignInSessionId,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub revoked_at: Option<Timestamp>,
+    pub revoked_cause: Option<String>,
+}
+
+/// Everything that the proxy reads for one request to a session host, from
+/// one point in time (ORIG-05). What does not exist is `None`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct ContentAccess {
+    pub cookie: Option<ContentCookie>,
+    pub sign_in: Option<SignInSession>,
+    pub user: Option<User>,
+    pub session: Option<Session>,
+}
+
+/// How a request to the content host finds its session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct ContentQuery {
+    pub handle: Handle,
+    pub cookie: Option<SecretHash>,
+}
+
+/// A kept answer to a create (API-03). It holds no secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct KeptAnswer {
+    pub principal: UserId,
+    pub operation: String,
+    pub key: String,
+    pub request_digest: String,
+    pub answer: Value,
+    pub expires_at: Timestamp,
+}
+
+/// Which audit events a list holds (API-03).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct AuditFilter {
+    pub kinds: Vec<AuditKind>,
+    pub actor: Option<UserId>,
+    pub subject_kind: Option<SubjectKind>,
+    pub subject: Option<String>,
+    pub outcome: Option<Outcome>,
+    pub reason: Option<String>,
+    pub since: Option<Timestamp>,
+    pub until: Option<Timestamp>,
+    pub seq_from: Option<i64>,
+    pub seq_to: Option<i64>,
+    /// Oldest first.
+    pub ascending: bool,
+}
+
+/// The times that the cleanup keeps records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct Retention {
+    /// `None` while the hold is on.
+    pub audit: Option<std::time::Duration>,
+    pub session_tombstone: std::time::Duration,
+    pub sign_in_session: std::time::Duration,
+    pub token: std::time::Duration,
+    pub deleted_user_name: std::time::Duration,
+}

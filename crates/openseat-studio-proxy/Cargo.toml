@@ -1,0 +1,26 @@
+[package]
+name = "openseat-studio-proxy"
+description = "The session hosts of OpenSeat Studio: who may reach a session, and the bytes to it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+openseat-studio-store.workspace = true
+openseat-studio-types.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+httparse.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+
+[lints]
+workspace = true

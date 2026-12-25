@@ -1,0 +1,34 @@
+[package]
+name = "openseat-studio-server"
+description = "The server of OpenSeat Studio."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+openseat-studio-agent.workspace = true
+openseat-studio-auth.workspace = true
+openseat-studio-launch.workspace = true
+openseat-studio-proxy.workspace = true
+openseat-studio-store.workspace = true
+openseat-studio-types.workspace = true
+axum.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+openseat-studio-launch = { workspace = true, features = ["test-support"] }
+openseat-studio-types = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

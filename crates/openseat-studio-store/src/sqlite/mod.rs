@@ -1,0 +1,317 @@
+//! The SQLite implementation: one file, one process, one writer.
+//!
+//! The set-up of the connections, the lock of the process and the order of a
+//! close are adapted from the Hub, `crates/openseat-store/src/sqlite/mod.rs`
+//! at 4689afc401cec0114899cb0c1bb891bb3dc08c6b.
+
+mod agent_credentials;
+mod audit;
+mod content_cookies;
+mod idempotency;
+mod installation;
+mod pins;
+mod sessions;
+mod sign_ins;
+mod tokens;
+mod users;
+
+use crate::repo::{Events, unavailable};
+use openseat_studio_types::Timestamp;
+use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::id::InstallationId;
+use openseat_studio_types::launcher::BoxFuture;
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
+use sqlx::{Row, Sqlite, Transaction};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+/// One step of the schema. Forward only: a file is never changed after a
+/// release contains it (DATA-03).
+struct Migration {
+    version: i64,
+    sql: &'static str,
+    /// Set where the step removes something that an older program needs.
+    min_binary_version: Option<&'static str>,
+}
+
+const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    sql: include_str!("../../migrations/0001_initial.sql"),
+    min_binary_version: Some("0.1.0"),
+}];
+
+/// The version of this program.
+const PROGRAM: &str = env!("CARGO_PKG_VERSION");
+
+const READERS: u32 = 8;
+const CLOSE_WAIT: Duration = Duration::from_secs(10);
+
+/// The answer of a query that is not written yet.
+fn later<T: Send + 'static>(what: &'static str) -> BoxFuture<'static, Result<T>> {
+    Box::pin(std::future::ready(Err(Error::unfinished(what))))
+}
+
+/// A failure of the database. Its text can hold values of a row, so only the
+/// log gets it.
+fn db(error: sqlx::Error) -> Error {
+    unavailable(error)
+}
+
+/// A store over one file.
+#[derive(Clone)]
+pub struct SqliteStore {
+    /// One connection: each write waits its turn here.
+    writer: SqlitePool,
+    readers: SqlitePool,
+    /// Held from the open until the close, whatever clones live on.
+    lock: Arc<Mutex<Option<File>>>,
+    installation: InstallationId,
+    /// The epoch of the lease that this store took, and 0 for none.
+    epoch: Arc<AtomicI64>,
+}
+
+impl SqliteStore {
+    /// Opens the file, makes it where it is absent, and applies the steps of
+    /// the schema that it lacks.
+    ///
+    /// SQLite has one process on one host, so the lock of the file says at
+    /// once what the lease says between hosts: a second server is
+    /// `server.already_running`.
+    pub async fn open(path: &Path, busy_timeout: Duration, now: Timestamp) -> Result<Self> {
+        let lock = lock_file(path)?;
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true)
+            .busy_timeout(busy_timeout);
+        let writer = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone().create_if_missing(true))
+            .await
+            .map_err(db)?;
+        let rest = async {
+            let installation = migrate(&writer, now).await?;
+            let readers = SqlitePoolOptions::new()
+                .max_connections(READERS)
+                .connect_with(options.read_only(true))
+                .await
+                .map_err(db)?;
+            Ok((installation, readers))
+        };
+        match rest.await {
+            Ok((installation, readers)) => Ok(Self {
+                writer,
+                readers,
+                lock: Arc::new(Mutex::new(Some(lock))),
+                installation,
+                epoch: Arc::new(AtomicI64::new(0)),
+            }),
+            Err(error) => {
+                // The writer closes before the lock is given up.
+                close_pool(&writer).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Closes every connection and then gives the lock up.
+    pub async fn close(&self) {
+        close_pool(&self.readers).await;
+        close_pool(&self.writer).await;
+        drop(
+            self.lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+    }
+
+    /// Runs statements of a test, for rows whose queries belong to another
+    /// part of the program.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed(&self, sql: &'static str) -> Result<()> {
+        sqlx::raw_sql(sql)
+            .execute(&self.writer)
+            .await
+            .map(drop)
+            .map_err(db)
+    }
+
+    /// Begins a change. It takes the one writer, so nothing slow happens
+    /// before [`finish`]. A transaction that is dropped changes nothing.
+    pub(crate) async fn begin(&self) -> Result<Transaction<'static, Sqlite>> {
+        self.writer.begin_with("BEGIN IMMEDIATE").await.map_err(db)
+    }
+
+    /// [`Self::begin`] for a change of the lifecycle or of an agent: a store
+    /// that lost its lease changes nothing and says `store.lease_held`
+    /// (RECN-02 rule 6).
+    #[allow(dead_code)] // The queries of sessions and agents use it.
+    pub(crate) async fn begin_under_lease(&self) -> Result<Transaction<'static, Sqlite>> {
+        let mut tx = self.begin().await?;
+        let held: Option<i64> = sqlx::query_scalar("SELECT epoch FROM leases WHERE epoch = ?")
+            .bind(self.epoch.load(Ordering::SeqCst))
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        held.map(|_| tx)
+            .ok_or_else(|| Error::of(ErrorCode::StoreLeaseHeld))
+    }
+}
+
+/// Ends a change with its audit events. They are written last, so that the
+/// order of their numbers is the order of the commits.
+async fn finish(
+    mut tx: Transaction<'static, Sqlite>,
+    events: Events,
+    now: Timestamp,
+) -> Result<()> {
+    audit::append(&mut tx, events, now).await?;
+    tx.commit().await.map_err(db)
+}
+
+/// How `check` opens the file: it reads, and leaves no file beside it.
+/// Without the two side files the database is opened as immutable, and with
+/// one of them alone it is not opened at all.
+pub fn options_for_check(path: &Path) -> Result<SqliteConnectOptions> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(5));
+    match (beside(path, "-wal").exists(), beside(path, "-shm").exists()) {
+        (false, false) => Ok(options.immutable(true)),
+        (true, true) => Ok(options),
+        _ => Err(Error::new(
+            ErrorCode::StoreUnavailable,
+            "The database has one of its side files (-wal, -shm) without the other: a server opens or closes it at this moment, or stopped half way.",
+        )),
+    }
+}
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+fn lock_file(path: &Path) -> Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(beside(path, ".lock"))
+        .map_err(unavailable)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(Error::of(ErrorCode::ServerAlreadyRunning)),
+        Err(TryLockError::Error(e)) => Err(unavailable(e)),
+    }
+}
+
+/// Closes a pool and answers once no connection of it is open. The pool's own
+/// `close` can answer before that.
+async fn close_pool(pool: &SqlitePool) {
+    let began = tokio::time::Instant::now();
+    while pool.size() > 0 && began.elapsed() < CLOSE_WAIT {
+        match pool.try_acquire() {
+            Some(connection) => drop(connection.close().await),
+            None => tokio::time::sleep(Duration::from_millis(1)).await,
+        }
+    }
+    pool.close().await;
+}
+
+/// `1.2.3` as numbers. A version of another form is the lowest.
+fn version(text: &str) -> (u64, u64, u64) {
+    let mut parts = text.split(['.', '-', '+']).map(|p| p.parse().unwrap_or(0));
+    let mut next = || parts.next().unwrap_or(0);
+    (next(), next(), next())
+}
+
+/// Brings the schema to the version of this program, each step in one
+/// transaction with its mark, and gives the id of the installation.
+async fn migrate(writer: &SqlitePool, now: Timestamp) -> Result<InstallationId> {
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS schema_version (
+             one INTEGER PRIMARY KEY CHECK (one = 1),
+             version BIGINT NOT NULL,
+             applied_at BIGINT NOT NULL,
+             min_binary_version TEXT NOT NULL
+         )",
+    )
+    .execute(writer)
+    .await
+    .map_err(db)?;
+    let row = sqlx::query("SELECT version, min_binary_version FROM schema_version")
+        .fetch_optional(writer)
+        .await
+        .map_err(db)?;
+    let from: i64 = row
+        .as_ref()
+        .map_or(Ok(0), |r| r.try_get("version"))
+        .map_err(db)?;
+    let known = MIGRATIONS.last().map_or(0, |m| m.version);
+    if from > known {
+        let oldest: String = row
+            .map_or(Ok(String::new()), |r| r.try_get("min_binary_version"))
+            .map_err(db)?;
+        if version(PROGRAM) < version(&oldest) {
+            return Err(Error::of(ErrorCode::StoreSchemaNewer)
+                .with("store_version", from)
+                .with("min_binary_version", oldest)
+                .with("binary_version", PROGRAM));
+        }
+        tracing::warn!(
+            store = from,
+            program = known,
+            "the store is newer than this program"
+        );
+    }
+    for step in MIGRATIONS.iter().filter(|m| m.version > from) {
+        apply(writer, step, now).await.map_err(|error| {
+            tracing::error!(%error, version = step.version, "a migration failed");
+            Error::of(ErrorCode::StoreMigrationFailed).with("version", step.version)
+        })?;
+    }
+    let id: String = sqlx::query_scalar("SELECT installation_id FROM meta")
+        .fetch_one(writer)
+        .await
+        .map_err(db)?;
+    InstallationId::parse(&id).map_err(unavailable)
+}
+
+async fn apply(writer: &SqlitePool, step: &Migration, now: Timestamp) -> sqlx::Result<()> {
+    let mut tx = writer.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::raw_sql(step.sql).execute(&mut *tx).await?;
+    if step.version == 1 {
+        sqlx::query("INSERT INTO meta (one, installation_id, created_at, serving_version) VALUES (1, ?, ?, ?)")
+            .bind(InstallationId::new().to_string())
+            .bind(now.millis())
+            .bind(PROGRAM)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query(
+        "INSERT INTO schema_version (one, version, applied_at, min_binary_version) VALUES (1, ?, ?, ?)
+         ON CONFLICT (one) DO UPDATE SET version = excluded.version, applied_at = excluded.applied_at,
+             min_binary_version = CASE excluded.min_binary_version WHEN '' THEN min_binary_version
+                                  ELSE excluded.min_binary_version END",
+    )
+    .bind(step.version)
+    .bind(now.millis())
+    .bind(step.min_binary_version.unwrap_or_default())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+#[cfg(test)]
+mod tests;
