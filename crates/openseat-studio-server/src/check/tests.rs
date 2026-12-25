@@ -940,8 +940,7 @@ async fn each_fact_of_the_host_has_its_probe() {
         ("agent_version", json!("99.0.0"), "CHK-HOST-12", Problem),
         ("min_uid", json!(0), "CHK-HOST-13", Problem),
         ("max_uid", json!(2000), "CHK-HOST-13", Warning),
-        // As the package ships it: no upper limit.
-        ("max_uid", Value::Null, "CHK-HOST-13", Warning),
+        ("pamd_max_uid", json!(2_000_199_999), "CHK-HOST-13", Warning),
         (
             "canary_user_b",
             json!({"refused": "identity.no_account", "detail": ""}),
@@ -962,6 +961,17 @@ async fn each_fact_of_the_host_has_its_probe() {
         assert_eq!(report.outcome(id), outcome, "{fact} {id}");
         let expected = if outcome == Warning { vec![] } else { vec![id] };
         assert_eq!(report.to_fix(), expected, "{fact}");
+    }
+    // As the package ships the two files: the helper has no upper limit.
+    for (raised, outcome) in [(None, ProbeOutcome::Ok), (Some(2_000_199_999), Warning)] {
+        let mut facts = facts();
+        facts["max_uid"] = Value::Null;
+        if let Some(max) = raised {
+            facts["pamd_max_uid"] = json!(max);
+        }
+        let host = Host::with(facts).await;
+        let report = host.report(OPEN_CONTENT, "").await;
+        assert_eq!(report.outcome("CHK-HOST-13"), outcome, "{raised:?}");
     }
     let mut facts = facts();
     facts.as_object_mut().unwrap().remove("pamd_min_uid");

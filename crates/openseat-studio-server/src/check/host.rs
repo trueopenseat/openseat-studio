@@ -407,12 +407,24 @@ fn uid_ranges(facts: &HostFacts) -> Probe {
     if !facts.facts.contains_key("pamd_min_uid") {
         return not_known(ID, "the uid range of /etc/openseat-studio/pamd.toml");
     }
+    let broker = openseat_studio_types::pamd::Config::default();
     match (uid("pamd_min_uid"), uid("pamd_max_uid")) {
         (Some(a), Some(b)) if (a, Some(b)) == (min, max) => Probe::ok(
             ID,
             Area::Host,
             "host uid ranges: helper and PAM broker agree",
         ),
+        // Both files as they are shipped. The two defaults differ on purpose
+        // (SIGN-04), so there is nothing that an operator forgot.
+        (Some(a), Some(b)) if a == min && max.is_none() && b == u64::from(broker.max_uid) => {
+            Probe::ok(
+                ID,
+                Area::Host,
+                format!(
+                    "host uid ranges: helper and PAM broker agree from {min}; by default a sign-in through PAM ends at {b} and a session has no upper limit"
+                ),
+            )
+        }
         (Some(a), Some(b)) => Probe::warning(
             ID,
             Area::Host,
