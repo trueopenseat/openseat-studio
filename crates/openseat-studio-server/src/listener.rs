@@ -13,6 +13,7 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
+use openseat_studio_auth::Origin;
 use openseat_studio_proxy::framing::{FramingWatch, Guarded, MAX_HEAD, check_headers};
 use openseat_studio_proxy::host::normalize_host;
 use openseat_studio_proxy::{Body as ProxyBody, Peer, fetch_metadata, seal_refusal};
@@ -460,8 +461,26 @@ impl Site {
             address: client.address,
             https: client.https,
         });
-        let answer = self.router.clone().oneshot(request.map(Body::new)).await;
-        let mut response = answer.unwrap_or_else(|never| match never {});
+        let origin = Origin {
+            address: client.address,
+            request_id,
+        };
+        let path = request.uri().path().to_owned();
+        let page = web::wants_page(request.headers());
+        let headers = request.headers_mut();
+        let proxied = web::sign_in_proxied(&self.app, headers, &path, client.trusted, origin).await;
+        let mut response = match proxied {
+            Ok(done) => {
+                let answer = self.router.clone().oneshot(request.map(Body::new)).await;
+                let mut response = answer.unwrap_or_else(|never| match never {});
+                if let Some(done) = done {
+                    web::set_session_cookie(&mut response, &self.app.config, &done);
+                }
+                response
+            }
+            Err(error) if page => web::refusal(&self.app.config, &error, request_id),
+            Err(error) => api::problem(&error, request_id),
+        };
         secure(response.headers_mut());
         response
     }

@@ -12,19 +12,23 @@ fn external(key: &str, groups: &[&str]) -> ExternalIdentity {
         method: SignInMethod::Oidc,
         account_key: key.to_owned(),
         groups: groups.iter().map(|g| (*g).to_owned()).collect(),
-        posix_name_proposals: Vec::new(),
-        display_name: Some("Ana".to_owned()),
-        proposed_ids: None,
+        posix_name: None,
+        proposed_uid: None,
+        proposed_gid: None,
     }
 }
 
-fn rules(name: &str) -> ExternalRules {
-    ExternalRules {
-        user_name: name.to_owned(),
-        administrator_groups: vec!["studio-admins".to_owned()],
-        ..ExternalRules::default()
-    }
+/// A configuration with the method `oidc` and these keys of its table.
+fn with_oidc(more: &str) -> String {
+    format!(
+        "methods = [\"local\", \"oidc\"]\n[auth.oidc]\n\
+         issuer = \"https://login.example.com\"\nclient_id = \"studio\"\n\
+         client_secret_file = \"/etc/openseat-studio/client-secret\"\n{more}\n"
+    )
 }
+
+const ADMINISTRATORS: &str =
+    "[[auth.oidc.group_map]]\ngroup = \"studio-admins\"\nrole = \"administrator\"";
 
 /// Of two that take the role from each other at once, one keeps it.
 #[tokio::test]
@@ -81,16 +85,10 @@ async fn a_role_takes_effect_with_the_next_sign_in() {
 
 #[tokio::test]
 async fn a_group_gives_the_role_while_the_sign_in_lives() {
-    let studio = Studio::new().await;
+    let studio = Studio::with(&with_oidc(ADMINISTRATORS)).await;
     let auth = &studio.auth;
-    let sign_in = |groups: &'static [&'static str]| async move {
-        auth.sign_in_external(
-            external("sub-1", groups),
-            &rules("oidc-abc"),
-            Browser::default(),
-            here(),
-        )
-        .await
+    let sign_in = |groups: &'static [&'static str]| {
+        auth.sign_in_external(external("sub-1", groups), Browser::default(), here())
     };
     let first = sign_in(&["studio-admins", "dev"]).await.unwrap();
     let who = studio.admitted(&first.cookie).await;
@@ -113,41 +111,28 @@ async fn a_group_gives_the_role_while_the_sign_in_lives() {
 
 #[tokio::test]
 async fn an_external_person_follows_the_rules_of_the_method() {
-    let studio = Studio::new().await;
-    let sign_in = |rules: ExternalRules, groups: &'static [&'static str]| {
-        let auth = studio.auth.clone();
-        async move {
-            auth.sign_in_external(
-                external("sub-1", groups),
-                &rules,
-                Browser::default(),
-                here(),
-            )
-            .await
-        }
-    };
-    let strict = ExternalRules {
-        preregistered: true,
-        ..rules("oidc-abc")
-    };
+    fn sign_in<'a>(
+        studio: &'a Studio,
+        groups: &'a [&'a str],
+    ) -> impl Future<Output = Result<SignedIn>> + 'a {
+        let person = external("sub-1", groups);
+        studio
+            .auth
+            .sign_in_external(person, Browser::default(), here())
+    }
+    let studio = Studio::with(&with_oidc("provision = \"preregistered\"")).await;
     assert_eq!(
-        code(sign_in(strict, &[]).await),
+        code(sign_in(&studio, &[]).await),
         ErrorCode::IdentityUnmapped
     );
-    let grouped = ExternalRules {
-        allow_groups: vec!["dev".to_owned()],
-        ..rules("oidc-abc")
-    };
+    let studio = studio.restart(&with_oidc("allow_groups = [\"dev\"]")).await;
     assert_eq!(
-        code(sign_in(grouped.clone(), &["ops"]).await),
+        code(sign_in(&studio, &["ops"]).await),
         ErrorCode::AuthNotPermitted
     );
     // Who is outside the groups makes no user.
     assert_eq!(studio.count("SELECT COUNT(*) FROM users").await, 0);
-    let (one, two) = tokio::join!(
-        sign_in(grouped.clone(), &["dev"]),
-        sign_in(grouped, &["dev"])
-    );
+    let (one, two) = tokio::join!(sign_in(&studio, &["dev"]), sign_in(&studio, &["dev"]));
     assert_eq!(one.unwrap().session.user_id, two.unwrap().session.user_id);
     assert_eq!(studio.count("SELECT COUNT(*) FROM users").await, 1);
     let created = studio.events("user.created").await;

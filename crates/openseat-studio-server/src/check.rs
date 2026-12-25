@@ -205,8 +205,10 @@ fn unusable(options: &Options, errors: &[Error]) -> Report {
         format!("correct {file} and run the command again"),
     );
     probe.lines = lines;
+    let mut probes = vec![probe];
+    probes.extend(settings::sign_in_problems(errors));
     Report {
-        probes: vec![probe],
+        probes,
         external_not_run: Vec::new(),
         backends: Vec::new(),
     }
@@ -220,13 +222,16 @@ async fn examine(config: &Arc<Config>, around: &Surroundings, external: bool) ->
     )];
     // The setting without any isolation is told before everything else.
     probes.push(content::unsafe_settings(config));
-    settings::probes(config, around, &mut probes).await;
+    settings::probes(config, around, external, &mut probes).await;
     host::probes(config, around, &mut probes).await;
     let backends = backends::probes(config, around, external, &mut probes).await;
     content::probes(config, around, external, &mut probes).await;
     let mut external_not_run = Vec::new();
     if !external {
         external_not_run.extend(["CHK-LIFE-03", "CHK-LIFE-04"]);
+        if config.auth.oidc.is_some() {
+            external_not_run.push("CHK-SIGN-02");
+        }
         if config.content.domain.is_some() {
             external_not_run.push("CHK-ORIG-02");
         }

@@ -4,8 +4,8 @@ use super::tokens::deny_approved_grants;
 use super::users::{get, json, must_time, time, to_json, user_by_id, word};
 use super::{SqliteStore, db, finish};
 use crate::model::{
-    Counter, FlowStep, FlowStepKind, NewSignIn, Page, Proof, Shown, SignInSession, ThrottleKind,
-    ThrottleRule, User,
+    Counter, FlowStep, FlowStepKind, NewSignIn, Page, Proof, Shown, SignInSession, SignedInWith,
+    ThrottleKind, ThrottleRule, User,
 };
 use crate::repo::{Events, SignIns, unavailable};
 use openseat_studio_types::Timestamp;
@@ -355,6 +355,7 @@ async fn add_step(tx: &mut SqliteConnection, step: &FlowStep) -> Result<()> {
     .bind(match step.kind {
         FlowStepKind::PasswordChange => "password_change",
         FlowStepKind::Handoff => "handoff",
+        FlowStepKind::Oidc => "oidc",
     })
     .bind(step.user_id.map(|id| id.to_string()))
     .bind(&step.source_address)
@@ -368,26 +369,91 @@ async fn add_step(tx: &mut SqliteConnection, step: &FlowStep) -> Result<()> {
     .map_err(db)
 }
 
-/// Uses a step inside a transaction. `None` where it is used, over or
-/// unknown.
+/// The value of a step that is erased when the step is used (DATA-02).
+const VERIFIER: &str = "verifier";
+
+/// Uses a step inside a transaction, and gives it as it was. `None` where it
+/// is used, over or unknown.
 pub(super) async fn use_step_in(
     tx: &mut SqliteConnection,
     id_hash: SecretHash,
     now: Timestamp,
 ) -> Result<Option<FlowStep>> {
-    sqlx::query(
-        "UPDATE flow_steps SET used_at = ? WHERE id_hash = ? AND used_at IS NULL
-             AND expires_at / 1000 > ? RETURNING *",
+    let row = sqlx::query(
+        "SELECT * FROM flow_steps WHERE id_hash = ? AND used_at IS NULL
+             AND expires_at / 1000 > ?",
     )
-    .bind(now.millis())
     .bind(id_hash.to_hex())
     .bind(now.seconds())
-    .fetch_optional(tx)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(db)?
-    .as_ref()
-    .map(step)
-    .transpose()
+    .map_err(db)?;
+    let Some(mut found) = row.as_ref().map(step).transpose()? else {
+        return Ok(None);
+    };
+    let mut left = found.values.clone();
+    if let Some(values) = left.as_object_mut() {
+        values.remove(VERIFIER);
+    }
+    let used = sqlx::query(
+        "UPDATE flow_steps SET used_at = ?, \"values\" = ?
+         WHERE id_hash = ? AND used_at IS NULL",
+    )
+    .bind(now.millis())
+    .bind(to_json(&left)?)
+    .bind(id_hash.to_hex())
+    .execute(tx)
+    .await
+    .map_err(db)?;
+    found.used_at = Some(now);
+    Ok((used.rows_affected() == 1).then_some(found))
+}
+
+/// Judges again what a person signed in with, and keeps the name that a
+/// provider proposed in place of the one before.
+async fn still_linked(
+    tx: &mut SqliteConnection,
+    session: &SignInSession,
+    with: &SignedInWith,
+) -> Result<()> {
+    let user = session.user_id.to_string();
+    let (done, refusal) = match with {
+        SignedInWith::Password(identity, checked) => (
+            sqlx::query(
+                "SELECT 1 FROM login_identities WHERE id = ? AND user_id = ? AND password_hash = ?
+                     AND one_time_expires_at IS NULL",
+            )
+            .bind(identity.to_string())
+            .bind(user)
+            .bind(checked)
+            .fetch_optional(tx)
+            .await
+            .map_err(db)?
+            .is_some(),
+            ErrorCode::AuthInvalidCredentials,
+        ),
+        SignedInWith::External {
+            account_key,
+            posix_name,
+            ..
+        } => (
+            sqlx::query(
+                "UPDATE login_identities SET posix_name_proposals = ?
+                 WHERE method = ? AND account_key = ? AND user_id = ?",
+            )
+            .bind(to_json(&posix_name.iter().collect::<Vec<_>>())?)
+            .bind(session.method.as_str())
+            .bind(account_key)
+            .bind(user)
+            .execute(tx)
+            .await
+            .map_err(db)?
+            .rows_affected()
+                == 1,
+            ErrorCode::IdentityUnmapped,
+        ),
+    };
+    done.then_some(()).ok_or_else(|| Error::of(refusal))
 }
 
 impl SignIns for SqliteStore {
@@ -404,20 +470,15 @@ impl SignIns for SqliteStore {
                 .await?
                 .filter(|user| user.disabled_at.is_none())
                 .ok_or_else(|| Error::of(ErrorCode::AuthNotPermitted))?;
-            if let Some((identity, checked)) = new.checked {
-                let same: Option<i64> = sqlx::query_scalar(
-                    "SELECT 1 FROM login_identities
-                     WHERE id = ? AND password_hash = ? AND one_time_expires_at IS NULL",
-                )
-                .bind(identity.to_string())
-                .bind(checked)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db)?;
-                if same.is_none() {
-                    return Err(Error::of(ErrorCode::AuthInvalidCredentials));
-                }
-            }
+            still_linked(&mut tx, &session, &new.with).await?;
+            let (uid, gid) = match new.with {
+                SignedInWith::Password(..) => (None, None),
+                SignedInWith::External {
+                    proposed_uid,
+                    proposed_gid,
+                    ..
+                } => (proposed_uid, proposed_gid),
+            };
             session.roles = BTreeSet::from([Role::User]);
             if user.administrator || new.group_administrator {
                 session.roles.insert(Role::Administrator);
@@ -479,8 +540,8 @@ impl SignIns for SqliteStore {
 
             sqlx::query(
                 "INSERT INTO sign_in_sessions (id, id_hash, user_id, method, created_at, auth_time,
-                     last_active_at, expires_at, groups, roles)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     last_active_at, expires_at, proposed_uid, proposed_gid, groups, roles)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(session.id.to_string())
             .bind(new.id_hash.to_hex())
@@ -490,6 +551,8 @@ impl SignIns for SqliteStore {
             .bind(session.auth_time.millis())
             .bind(session.last_active_at.millis())
             .bind(session.expires_at.millis())
+            .bind(uid)
+            .bind(gid)
             .bind(&groups)
             .bind(to_json(&session.roles)?)
             .execute(&mut *tx)
@@ -504,6 +567,39 @@ impl SignIns for SqliteStore {
                 .map_err(db)?;
             finish(tx, events, now).await?;
             Ok(session)
+        })
+    }
+
+    fn follow_proxy(&self, session: SignInSession, now: Timestamp) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            let groups = to_json(&session.groups)?;
+            let live = sqlx::query(
+                "UPDATE sign_in_sessions
+                 SET groups = ?, auth_time = ?, last_active_at = ?, expires_at = ?
+                 WHERE id = ? AND ended_at IS NULL",
+            )
+            .bind(&groups)
+            .bind(session.auth_time.millis())
+            .bind(session.last_active_at.millis())
+            .bind(session.expires_at.millis())
+            .bind(session.id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            if live.rows_affected() == 1 {
+                sqlx::query(
+                    "UPDATE users SET external_groups = ?1, groups_at = ?2
+                     WHERE id = ?3 AND external_groups <> ?1",
+                )
+                .bind(&groups)
+                .bind(now.millis())
+                .bind(session.user_id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            }
+            tx.commit().await.map_err(db)
         })
     }
 
@@ -702,6 +798,30 @@ impl SignIns for SqliteStore {
         Box::pin(async move {
             let mut writer = self.writer.acquire().await.map_err(db)?;
             add_step(&mut writer, &step).await
+        })
+    }
+
+    fn start_flow(&self, step: FlowStep, most: u32) -> BoxFuture<'_, Result<Option<u64>>> {
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            let now = step.created_at.seconds();
+            let live: Vec<i64> = sqlx::query_scalar(
+                "SELECT expires_at / 1000 FROM flow_steps
+                 WHERE kind = 'oidc' AND source_address = ? AND used_at IS NULL
+                   AND expires_at / 1000 > ? ORDER BY expires_at",
+            )
+            .bind(&step.source_address)
+            .bind(now)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
+            if live.len() >= most as usize {
+                let wait = live.first().map_or(1, |end| end - now);
+                return Ok(Some(u64::try_from(wait).unwrap_or(1).max(1)));
+            }
+            add_step(&mut tx, &step).await?;
+            tx.commit().await.map_err(db)?;
+            Ok(None)
         })
     }
 

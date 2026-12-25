@@ -1,4 +1,5 @@
 use super::*;
+use crate::identity::SignInMethod;
 use std::path::Path;
 
 const SMALL: &str =
@@ -180,10 +181,8 @@ fn text_that_is_not_toml_is_one_error() {
 fn a_part_of_a_later_stage_is_refused_by_name() {
     for (more, stage) in [
         ("[store]\nkind = \"postgres\"", 4),
-        ("[auth]\nmethods = [\"local\", \"oidc\"]", 2),
+        ("[auth]\nmethods = [\"local\", \"pam\"]", 2),
         ("[auth]\nmethods = [\"ldap\"]", 6),
-        ("[auth.oidc]\nissuer = \"https://id.example.com\"", 2),
-        ("[[auth.pam.group_map]]\ngroup = \"x\"", 2),
         ("[telemetry]\notlp_endpoint = \"http://localhost:4317\"", 6),
         ("[sharing]\ndefault_ceiling = \"public\"", 3),
         ("[ssh]\nagent_forwarding = true", 3),
@@ -456,5 +455,190 @@ fn a_duration_stays_in_the_range_of_its_section() {
         assert!(Config::parse(&format!("{SMALL}{}", file("64KiB"))).is_ok());
         let (_, text) = only(&file("65535B"));
         assert!(text.contains("at least \"64KiB\""), "{text}");
+    }
+}
+
+const OIDC: &str = "[auth]\nmethods = [\"local\", \"oidc\"]\n[auth.oidc]\n\
+    issuer = \"https://id.example.com\"\nclient_id = \"studio\"\nclient_secret_file = \"/etc/s\"\n";
+const HEADER: &str =
+    "[auth]\nmethods = [\"header\"]\n[auth.header]\nproxy_secret_file = \"/etc/p\"\n";
+/// A small file whose reverse proxy is trusted.
+const PROXIED: &str = "[server]\nhost = \"studio.example.com\"\ntrusted_proxies = [\"10.0.0.5\"]\n\
+    [content]\ndomain = \"content.example.org\"\n";
+
+#[test]
+fn a_provider_is_read_with_its_rules() {
+    let c = Config::parse(&format!(
+        "{SMALL}{OIDC}allow_groups = [\"staff\"]\nprovision = \"preregistered\"\n\
+         posix_name_from = \"attribute\"\nposix_name_claim = \"uid\"\n\
+         [[auth.oidc.group_map]]\ngroup = \"Admins \"\nrole = \"administrator\"\n\
+         [[identity.mapping]]\nmethod = \"oidc\"\nsubject = \"https://id.example.com|1\"\naccount = \"ada\"\n"
+    ))
+    .unwrap();
+    let oidc = c.auth.oidc.as_ref().unwrap();
+    assert_eq!(
+        oidc.people,
+        External {
+            preregistered: true,
+            allow_groups: vec!["staff".into()],
+            administrator_groups: vec!["Admins ".into()],
+            posix_name_from: NameFrom::Attribute("uid".into()),
+        }
+    );
+    assert_eq!(oidc.scopes, ["openid", "profile"]);
+    assert_eq!(oidc.http_timeout, Duration::secs(10));
+    assert!(c.auth.maps_administrators() && c.auth.header.is_none());
+    assert_eq!(c.identity.mapping[0].method, SignInMethod::Oidc);
+    assert_eq!(
+        c.secret_files(),
+        [("auth.oidc.client_secret_file", Path::new("/etc/s"))]
+    );
+}
+
+/// DL-074: the table of a method that is off keeps the names of its keys, and
+/// nothing else of it counts.
+#[test]
+fn the_table_of_a_method_that_is_off_gives_nothing() {
+    let c = Config::parse(&format!(
+        "{SMALL}[auth.oidc]\nissuer = \"http://id\"\n[[auth.oidc.group_map]]\nrole = \"x\"\n\
+         [auth.saml]\nidp_metadata = \"x\"\n[[auth.pam.group_map]]\ngroup = \"x\"\n"
+    ))
+    .unwrap();
+    assert_eq!((&c.auth.oidc, c.auth.maps_administrators()), (&None, false));
+    let (code, text) = only("[auth.oidc]\nisuer = \"https://id.example.com\"");
+    assert_eq!(code, ErrorCode::ConfigUnknownKey);
+    assert!(text.contains("auth.oidc.issuer"), "{text}");
+}
+
+/// AT-IDEN-04-1, and the other rules for a listed provider.
+#[test]
+fn a_provider_with_a_wrong_key_is_refused_at_its_line() {
+    use ErrorCode::{ConfigBadValue, ConfigMissingKey};
+    let last = |more: &str, code: ErrorCode, key: &str| {
+        let found = errors(&format!("{SMALL}{OIDC}{more}"));
+        assert_eq!(found.len(), 1, "{more}: {found:?}");
+        assert_eq!(found[0].0, code, "{more}");
+        assert!(found[0].1.contains(key), "{more}: {found:?}");
+    };
+    for claim in ["Email", "MAIL", "preferred_username", "sn", "Display_Name"] {
+        last(
+            &format!("posix_name_from = \"attribute\"\nposix_name_claim = \"{claim}\""),
+            ConfigBadValue,
+            "line 12: auth.oidc.posix_name_claim",
+        );
+    }
+    last(
+        "posix_name_from = \"attribute\"",
+        ConfigMissingKey,
+        "posix_name_claim",
+    );
+    last(
+        "posix_name_from = \"login_name\"",
+        ConfigBadValue,
+        "posix_name_from",
+    );
+    for role in ["user", "auditor", "Administrator", ""] {
+        last(
+            &format!("[[auth.oidc.group_map]]\ngroup = \"a\"\nrole = \"{role}\""),
+            ConfigBadValue,
+            "line 13: auth.oidc.group_map[1].role",
+        );
+    }
+    last(
+        "[[auth.oidc.group_map]]\ngroup = \"\"\nrole = \"administrator\"",
+        ConfigBadValue,
+        "auth.oidc.group_map[1].group",
+    );
+    last(
+        "[[auth.oidc.group_map]]\ngroup = \"a\"",
+        ConfigMissingKey,
+        "auth.oidc.group_map[1].role",
+    );
+    for subject in ["1", "|1", "https://id.example.com|"] {
+        last(
+            &format!(
+                "[[identity.mapping]]\nmethod = \"oidc\"\nsubject = \"{subject}\"\naccount = \"a\""
+            ),
+            ConfigBadValue,
+            "identity.mapping[1].subject",
+        );
+    }
+    last(
+        "[[identity.mapping]]\nmethod = \"header\"\nsubject = \"a\"\naccount = \"a\"",
+        ConfigBadValue,
+        "identity.mapping[1].method",
+    );
+    let missing: Vec<_> = errors(&format!(
+        "{SMALL}[auth]\nmethods = [\"oidc\"]\n[auth.oidc]\nmode = \"oauth2\""
+    ))
+    .into_iter()
+    .map(|(code, text)| {
+        assert_eq!(code, ConfigMissingKey);
+        text
+    })
+    .collect();
+    for key in [
+        "authorization_url",
+        "token_url",
+        "userinfo_url",
+        "client_id",
+        "client_secret_file",
+    ] {
+        assert!(
+            missing.iter().any(|t| t.contains(key)),
+            "{key}: {missing:?}"
+        );
+    }
+    assert_eq!(missing.len(), 5);
+    let http = format!("{SMALL}{}", OIDC.replace("https://id", "http://id"));
+    assert!(
+        errors(&http)[0]
+            .1
+            .contains("auth.oidc.issuer has to be a URL with https")
+    );
+}
+
+/// The part of AT-AUTH-05-3 that is the file's.
+#[test]
+fn the_header_method_stands_alone_behind_a_trusted_proxy() {
+    let c = Config::parse(&format!("{PROXIED}{HEADER}")).unwrap();
+    let header = c.auth.header.unwrap();
+    assert_eq!(header.user_header, "X-OpenSeat-Studio-User");
+    for (text, key) in [
+        (format!("{SMALL}{HEADER}"), "server.trusted_proxies"),
+        (
+            format!(
+                "{PROXIED}{}",
+                HEADER.replace("[\"header\"]", "[\"header\", \"local\"]")
+            ),
+            "auth.methods",
+        ),
+        (
+            format!("{PROXIED}{HEADER}user_header = \"X User\""),
+            "user_header",
+        ),
+        (
+            format!("{PROXIED}{HEADER}groups_header = \"x-openseat-studio-user\""),
+            "groups_header",
+        ),
+        (
+            format!("{PROXIED}{HEADER}user_header = \"X-OpenSeat-Studio-Proxy-Secret\""),
+            "user_header",
+        ),
+        (
+            format!("{PROXIED}{HEADER}groups_separator = \"é\""),
+            "groups_separator",
+        ),
+        (
+            format!(
+                "{PROXIED}{HEADER}posix_name_from = \"attribute\"\nposix_name_header = \"MAIL\""
+            ),
+            "posix_name_header",
+        ),
+    ] {
+        let found = errors(&text);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, ErrorCode::ConfigBadValue);
+        assert!(found[0].1.contains(key), "{key}: {found:?}");
     }
 }

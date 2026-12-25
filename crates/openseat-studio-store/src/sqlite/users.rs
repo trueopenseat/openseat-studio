@@ -155,7 +155,7 @@ async fn present(tx: &mut SqliteConnection, id: UserId) -> Result<User> {
 }
 
 /// Refuses a change after which no enabled user holds the role by hand
-/// (SIGN-15). No method of this stage has a group map.
+/// (SIGN-15).
 async fn keep_an_administrator(tx: &mut SqliteConnection) -> Result<()> {
     let left: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM user_roles r JOIN users u ON u.id = r.user_id
@@ -412,10 +412,10 @@ impl Users for SqliteStore {
             }
             let changes = match &change {
                 UserChange::DisplayName(name) => *name != before.display_name,
-                UserChange::Disable => before.disabled_at.is_none(),
+                UserChange::Disable { .. } => before.disabled_at.is_none(),
                 UserChange::Enable => before.disabled_at.is_some(),
                 UserChange::GrantAdministrator => !before.administrator,
-                UserChange::RevokeAdministrator => before.administrator,
+                UserChange::RevokeAdministrator { .. } => before.administrator,
             };
             if !changes {
                 return Ok(before);
@@ -426,7 +426,7 @@ impl Users for SqliteStore {
                     _ => before.display_name.clone(),
                 },
                 disabled_at: match &change {
-                    UserChange::Disable => Some(now),
+                    UserChange::Disable { .. } => Some(now),
                     UserChange::Enable => None,
                     _ => before.disabled_at,
                 },
@@ -442,11 +442,11 @@ impl Users for SqliteStore {
             .await
             .map_err(db)?;
             match change {
-                UserChange::Disable => {
+                UserChange::Disable { mapped } => {
                     end_access(&mut tx, id, &mut events, now).await?;
                     let actor = events.first().map_or(Actor::SYSTEM, |e| e.actor);
                     events.extend(end_sessions_of(&mut tx, id, actor, now).await?);
-                    if before.administrator {
+                    if before.administrator && !mapped {
                         keep_an_administrator(&mut tx).await?;
                     }
                 }
@@ -464,14 +464,14 @@ impl Users for SqliteStore {
                     )
                     .await?;
                 }
-                UserChange::RevokeAdministrator => {
+                UserChange::RevokeAdministrator { mapped } => {
                     sqlx::query("DELETE FROM user_roles WHERE user_id = ? AND role = ?")
                         .bind(id.to_string())
                         .bind(Role::Administrator.as_str())
                         .execute(&mut *tx)
                         .await
                         .map_err(db)?;
-                    if before.disabled_at.is_none() {
+                    if before.disabled_at.is_none() && !mapped {
                         keep_an_administrator(&mut tx).await?;
                     }
                     let cause = events.first().cloned();

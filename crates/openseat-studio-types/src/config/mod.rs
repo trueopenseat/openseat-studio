@@ -7,15 +7,16 @@
 
 mod keys;
 mod reader;
+mod sign_in;
 
 use crate::catalogue::{Limits, Preset, Principal, ResourceProfile};
 use crate::error::{Error, ErrorCode};
-use crate::identity::SignInMethod;
 use crate::launcher::BackendKind;
 use crate::names;
 use crate::session_type::is_defined;
 use crate::units::{Duration, Size};
 use reader::Document;
+pub use sign_in::{Auth, External, Mapping, NameFrom, Oidc, OidcMode, ProxyHeader};
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::MetadataExt;
@@ -147,26 +148,6 @@ pub struct Content {
     pub websocket_recheck_interval: Duration,
 }
 
-/// `[auth]` with `[auth.local]`. This build has the local method only.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(missing_docs)]
-pub struct Auth {
-    pub session_idle: Duration,
-    pub session_max: Duration,
-    pub token_default_life: Duration,
-    pub token_max_life: Duration,
-    pub max_tokens_per_user: u32,
-    pub device_flow: bool,
-    pub device_max_pending: u32,
-    pub throttle_free_failures: u32,
-    pub throttle_max_delay: Duration,
-    pub throttle_address_failures: u32,
-    pub min_password_length: u32,
-    pub hash_slots: u32,
-    /// Whether a local user name is also a host account name.
-    pub login_name_is_account: bool,
-}
-
 /// `[identity]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -175,15 +156,6 @@ pub struct Identity {
     pub allocated_uid_min: u32,
     pub allocated_uid_max: u32,
     pub mapping: Vec<Mapping>,
-}
-
-/// One entry of `[[identity.mapping]]`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(missing_docs)]
-pub struct Mapping {
-    pub method: SignInMethod,
-    pub subject: String,
-    pub account: String,
 }
 
 /// `[agent]`.
@@ -299,15 +271,6 @@ const BACKEND_KINDS: [(&str, u8); 4] = [
     ("external", 6),
 ];
 
-const METHODS: [(&str, u8); 6] = [
-    ("local", 1),
-    ("oidc", 2),
-    ("pam", 2),
-    ("header", 2),
-    ("saml", 6),
-    ("ldap", 6),
-];
-
 impl Config {
     /// Reads a file. Every error names the file or a key and never a secret.
     pub fn load(file: &Path) -> Result<Self, Vec<Error>> {
@@ -336,7 +299,7 @@ impl Config {
             },
             backends: backends(&mut d),
             content: content(&mut d),
-            auth: auth(&mut d),
+            auth: sign_in::auth(&mut d),
             identity: identity(&mut d),
             agent: agent(&mut d),
             lifecycle: lifecycle(&mut d),
@@ -407,7 +370,19 @@ impl Config {
             .tls
             .iter()
             .map(|t| ("content.tls_key_file", t.key_file.as_path()));
-        server.chain(content).collect()
+        let auth = self.auth.oidc.iter().map(|o| {
+            (
+                "auth.oidc.client_secret_file",
+                o.client_secret_file.as_path(),
+            )
+        });
+        let header = self.auth.header.iter().map(|h| {
+            (
+                "auth.header.proxy_secret_file",
+                h.proxy_secret_file.as_path(),
+            )
+        });
+        server.chain(content).chain(auth).chain(header).collect()
     }
 
     /// The settings that weaken a protection, for the warnings of `serve` and
@@ -672,100 +647,16 @@ fn content(d: &mut Document<'_>) -> Content {
     }
 }
 
-/// Judges a word that a later stage may know.
-fn staged(d: &mut Document<'_>, path: &str, word: &str, known: &[(&str, u8)]) {
-    match known.iter().find(|(name, _)| *name == word) {
-        Some((_, 1)) => {}
-        Some((_, stage)) => d.later(path, *stage),
-        None => {
-            let all: Vec<_> = known
-                .iter()
-                .map(|(name, _)| format!("\"{name}\""))
-                .collect();
-            d.wrong(path, &format!("takes {}", all.join(", ")));
-        }
-    }
-}
-
-fn auth(d: &mut Document<'_>) -> Auth {
-    let methods = d.texts("auth.methods");
-    for method in &methods {
-        staged(d, "auth.methods", method, &METHODS);
-    }
-    let unique: HashSet<_> = methods.iter().collect();
-    if methods.is_empty() || unique.len() != methods.len() {
-        d.wrong("auth.methods", "names at least one method, and each once");
-    }
-    let auth = Auth {
-        session_idle: d.span("auth.session_idle"),
-        session_max: d.span("auth.session_max"),
-        token_default_life: d.span("auth.token_default_life"),
-        token_max_life: d.span("auth.token_max_life"),
-        max_tokens_per_user: d.number("auth.max_tokens_per_user"),
-        device_flow: d.flag("auth.device_flow"),
-        device_max_pending: d.number("auth.device_max_pending"),
-        throttle_free_failures: d.number("auth.throttle_free_failures"),
-        throttle_max_delay: d.span("auth.throttle_max_delay"),
-        throttle_address_failures: d.number("auth.throttle_address_failures"),
-        min_password_length: d.number("auth.local.min_password_length"),
-        hash_slots: d.number("auth.local.hash_slots"),
-        login_name_is_account: d.text("auth.local.posix_name_from") == "login_name",
-    };
-    if auth.session_idle.millis() > auth.session_max.millis() {
-        d.wrong("auth.session_idle", "is above auth.session_max");
-    }
-    if auth.token_default_life.millis() > auth.token_max_life.millis() {
-        d.wrong("auth.token_default_life", "is above auth.token_max_life");
-    }
-    auth
-}
-
 /// The uids that subordinate ranges and directory providers give out, where
 /// no allocated uid may stand (SIGN-14).
 const RESERVED_UIDS: (u32, u32) = (100_000, 2_000_199_999);
 
 fn identity(d: &mut Document<'_>) -> Identity {
-    let mut mapping = Vec::new();
-    let mut seen = HashSet::new();
-    for n in 1..=d.count("identity.mapping") {
-        let entry = format!("identity.mapping[{n}]");
-        d.require("identity.mapping[]", &entry);
-        let method = format!("{entry}.method");
-        let word = d.text(&method);
-        if word == "pam" {
-            d.wrong(
-                &method,
-                "cannot be \"pam\": a host account has its own name through PAM",
-            );
-        } else if !word.is_empty() {
-            staged(d, &method, &word, &METHODS);
-        }
-        let (subject, account) = (
-            d.text(&format!("{entry}.subject")),
-            d.text(&format!("{entry}.account")),
-        );
-        if !account.is_empty() && !names::is_account_name(&account) {
-            d.wrong(&format!("{entry}.account"), "is not the name of an account");
-        }
-        if !subject.is_empty() && !seen.insert((word, subject.clone())) {
-            // Which of the two is meant is not for the Studio to choose.
-            d.refuse(
-                ErrorCode::IdentityMappingConflict,
-                &format!("{entry}.subject"),
-                "is mapped twice",
-            );
-        }
-        mapping.push(Mapping {
-            method: SignInMethod::Local,
-            subject,
-            account,
-        });
-    }
     let identity = Identity {
         lookup_timeout: d.span("identity.lookup_timeout"),
         allocated_uid_min: d.number("identity.allocated_uid_min"),
         allocated_uid_max: d.number("identity.allocated_uid_max"),
-        mapping,
+        mapping: sign_in::mapping(d),
     };
     if identity.allocated_uid_min >= identity.allocated_uid_max {
         d.wrong(

@@ -242,6 +242,15 @@ impl<'t> Document<'t> {
         );
     }
 
+    /// Takes back what was said about the values below a table. An unknown key
+    /// stays wrong.
+    pub(super) fn ignore_values(&mut self, prefix: &str) {
+        self.problems.retain(|(_, e)| {
+            let key = e.detail.get("key").and_then(|k| k.as_str());
+            e.code != ErrorCode::ConfigBadValue || !key.is_some_and(|k| k.starts_with(prefix))
+        });
+    }
+
     pub(super) fn finish(mut self) -> Vec<Error> {
         self.problems.sort_by_key(|(line, _)| *line);
         self.problems.into_iter().map(|(_, e)| e).collect()
@@ -354,18 +363,19 @@ fn fits(kind: Kind, value: &Value) -> bool {
         Kind::Texts => texts()
             .flatten()
             .is_some_and(|l| l.iter().all(|t| !t.is_empty())),
-        Kind::Url => text.is_some_and(|t| {
-            let rest = t
-                .strip_prefix("https://")
-                .or_else(|| t.strip_prefix("http://"));
-            rest.is_some_and(|r| {
-                let host = r.split('/').next().unwrap_or_default();
-                !host.is_empty()
-                    && !host.contains('@')
-                    && !t.contains(|c: char| c.is_whitespace() || c.is_control())
-            })
-        }),
+        Kind::Https => text.is_some_and(|t| is_url(t, &["https://"])),
+        Kind::Url => text.is_some_and(|t| is_url(t, &["https://", "http://"])),
     }
+}
+
+fn is_url(text: &str, schemes: &[&str]) -> bool {
+    let rest = schemes.iter().find_map(|s| text.strip_prefix(s));
+    rest.is_some_and(|rest| {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        !host.is_empty()
+            && !host.contains('@')
+            && !text.contains(|c: char| c.is_whitespace() || c.is_control())
+    })
 }
 
 /// A value without its places. A number that TOML allows and 64 bits do not

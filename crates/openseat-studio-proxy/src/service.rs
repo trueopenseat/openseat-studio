@@ -21,6 +21,7 @@ use hyper_util::rt::TokioIo;
 use openseat_studio_store::model::{ContentCookie, ContentQuery, FlowStep, FlowStepKind};
 use openseat_studio_types::agent::{RefusalReason, StreamOpen, StreamTarget};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
+use openseat_studio_types::config::ProxyHeader;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::{RequestId, SessionId, SignInSessionId};
 use openseat_studio_types::names::{CONTENT_COOKIE, REQUEST_ID_HEADER, STATE_COOKIE};
@@ -159,7 +160,11 @@ pub(crate) async fn handle(
         .admitted(&asked.label, target_of(&parts.uri));
 
     let request_id = peer.request_id;
-    request_headers(&mut parts.headers, request_id);
+    // No product may see whom the proxy in front names, and what proves that
+    // it is the proxy.
+    let said_by_proxy = core.parts.config.auth.header.as_ref();
+    let said_by_proxy = said_by_proxy.map(ProxyHeader::names).unwrap_or_default();
+    request_headers(&mut parts.headers, request_id, &said_by_proxy);
     parts.uri = target_of(&parts.uri).parse().map_err(|_| not_here())?;
     parts.version = Version::HTTP_11;
     let kind = Kind::of(&grant.session_type);

@@ -16,6 +16,10 @@ use std::time::Duration;
 /// no key names it.
 const HOME_GRACE: Duration = Duration::from_secs(30 * 24 * 3600);
 
+/// The longest account key that is given by hand, in bytes: more than an
+/// address and a subject need.
+const MAX_KEY: usize = 4096;
+
 /// Who changes a user.
 #[derive(Clone, Debug)]
 pub struct By {
@@ -204,6 +208,11 @@ impl Auth {
 
     async fn make_user(&self, new: NewUser, by: &By) -> Result<Made> {
         let local = new.method == SignInMethod::Local;
+        // The first users are made on the host before anybody can sign in, so
+        // a local one does not need the method.
+        if !local {
+            self.check_external_key(new.method, &new.account_key)?;
+        }
         if !is_user_name(&new.name) || (local && new.account_key != new.name) {
             return Err(Error::new(
                 ErrorCode::RequestInvalid,
@@ -265,20 +274,18 @@ impl Auth {
     pub(crate) async fn add_external_user(
         &self,
         identity: &ExternalIdentity,
-        name: &str,
+        name: String,
         origin: Origin,
     ) -> Result<UserId> {
-        // The method reports the name as it is; one that breaks the rule is
-        // left out and refuses nobody.
-        let shown = display_name(identity.display_name.clone()).unwrap_or_default();
-        let user = self.blank_user(name.to_owned(), shown, false);
+        let user = self.blank_user(name, None, false);
         let id = user.id;
         let row = LoginIdentity {
             id: LoginIdentityId::new(),
             user_id: id,
             method: identity.method,
             account_key: identity.account_key.clone(),
-            posix_name_proposals: identity.posix_name_proposals.clone(),
+            // The sign-in session that follows brings it.
+            posix_name_proposals: Vec::new(),
             password_hash: None,
             one_time_expires_at: None,
         };
@@ -328,8 +335,9 @@ impl Auth {
 
     /// Disables a user. The sign-ins and the tokens end in the same step.
     pub async fn disable_user(&self, user: UserId, by: By) -> Result<User> {
+        let mapped = self.config.auth.maps_administrators();
         let event = (AuditKind::UserDisabled, "disabled");
-        self.change(user, None, UserChange::Disable, event, by)
+        self.change(user, None, UserChange::Disable { mapped }, event, by)
             .await
     }
 
@@ -340,7 +348,8 @@ impl Auth {
     }
 
     /// Gives the administrator role or takes it, and ends the sign-ins of
-    /// the user. The last enabled administrator keeps it.
+    /// the user. The last enabled administrator keeps it, where no
+    /// group gives the role.
     pub async fn set_administrator(
         &self,
         user: UserId,
@@ -350,7 +359,8 @@ impl Auth {
         let (change, reason) = if administrator {
             (UserChange::GrantAdministrator, "added")
         } else {
-            (UserChange::RevokeAdministrator, "removed")
+            let mapped = self.config.auth.maps_administrators();
+            (UserChange::RevokeAdministrator { mapped }, "removed")
         };
         self.change(user, None, change, (AuditKind::RoleAssigned, reason), by)
             .await
@@ -375,6 +385,20 @@ impl Auth {
         }
     }
 
+    /// Whether an account key can be given for a method that is not `local`.
+    fn check_external_key(&self, method: SignInMethod, account_key: &str) -> Result<()> {
+        if !self.config.auth.lists(method) {
+            return Err(crate::external::not_listed());
+        }
+        if !method.is_account_key(account_key) || account_key.len() > MAX_KEY {
+            return Err(Error::new(
+                ErrorCode::RequestInvalid,
+                "The account key does not have the form of its sign-in method.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Links a login identity of a method that is switched on.
     pub async fn link_identity(
         &self,
@@ -385,15 +409,9 @@ impl Auth {
     ) -> Result<LoginIdentity> {
         let result = async {
             self.present(user).await?;
-            // The one method of this build. A second password of one user
-            // would have no name that the person knows.
             if method != SignInMethod::Local {
-                return Err(Error::new(
-                    ErrorCode::RequestInvalid,
-                    "This sign-in method is not switched on.",
-                ));
-            }
-            if !is_user_name(&account_key) {
+                self.check_external_key(method, &account_key)?;
+            } else if !is_user_name(&account_key) {
                 return Err(Error::new(
                     ErrorCode::RequestInvalid,
                     "The account key of the method local is a user name.",

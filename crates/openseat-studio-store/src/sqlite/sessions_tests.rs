@@ -700,7 +700,14 @@ async fn a_user_who_is_disabled_or_deleted_keeps_no_session() {
     let by = |kind| vec![NewAuditEvent::new(kind, boss, Outcome::Success).about(ana.id)];
     let disable = || {
         let events = by(AuditKind::UserDisabled);
-        store.change_user(ana.id, None, UserChange::Disable, None, events, NOW)
+        store.change_user(
+            ana.id,
+            None,
+            UserChange::Disable { mapped: false },
+            None,
+            events,
+            NOW,
+        )
     };
     let delete = || store.delete_user(ana.id, boss, TTL, None, by(AuditKind::UserDeleted), NOW);
     let state = |s: &Session| {
@@ -765,7 +772,14 @@ async fn a_disabled_owner_resumes_nothing() {
         session = go(&store, &session, t, why, kind).await;
     }
     store
-        .change_user(ana, None, UserChange::Disable, None, vec![], NOW)
+        .change_user(
+            ana,
+            None,
+            UserChange::Disable { mapped: false },
+            None,
+            vec![],
+            NOW,
+        )
         .await
         .unwrap();
     assert_eq!(

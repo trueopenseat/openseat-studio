@@ -7,10 +7,10 @@ use openseat_studio_store::Store;
 use openseat_studio_store::model::{IdentityPin, LoginIdentity};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::authz::{Access, Target, authorize};
-use openseat_studio_types::config::{Config, Mapping};
+use openseat_studio_types::config::{Config, Mapping, NameFrom};
 use openseat_studio_types::error::{Error, ErrorCode, Fault, Result};
 use openseat_studio_types::id::{RequestId, UserId};
-use openseat_studio_types::identity::{IdentitySource, LookupAnswer, PosixIdentity, SignInMethod};
+use openseat_studio_types::identity::{IdentitySource, LookupAnswer, PosixIdentity};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::time::Clock;
 use openseat_studio_types::{names, nss};
@@ -247,28 +247,52 @@ impl Accounts {
 const NO_ACCOUNT_HELP: &str = "give the person a host account, add a name service source such \
                                as SSSD, or write an [[identity.mapping]] entry";
 
-/// The account name that the operator's rules give a user, and whether a
-/// mapping gave it.
+/// The account name that the operator's rules give one login identity, and
+/// whether a mapping gave it, or why there is none (SIGN-13).
+fn name_of(
+    config: &Config,
+    login: &LoginIdentity,
+) -> std::result::Result<(String, bool), &'static str> {
+    let entry = config
+        .identity
+        .mapping
+        .iter()
+        .find(|m| m.method == login.method && m.subject == login.account_key);
+    let by_login_name = Ok((login.account_key.clone(), false));
+    let name = match (entry, config.auth.external(login.method)) {
+        (Some(entry), _) => Ok((entry.account.clone(), true)),
+        (None, Some(people)) => match &people.posix_name_from {
+            NameFrom::Mapping => Err("no source"),
+            // What was kept under another claim or header does not count.
+            NameFrom::Attribute(from) => login
+                .posix_name_proposals
+                .iter()
+                .find(|kept| kept.from == *from)
+                .map(|kept| (kept.value.clone(), false))
+                .ok_or("value absent"),
+            NameFrom::LoginName => by_login_name,
+        },
+        (None, None) if config.auth.login_name_is_account => by_login_name,
+        (None, None) => Err("no source"),
+    }?;
+    if names::is_account_name(&name.0) {
+        Ok(name)
+    } else {
+        Err("value fails the pattern")
+    }
+}
+
+/// The one account name of a user, from the identities of the listed methods.
 fn account_name(config: &Config, logins: &[LoginIdentity]) -> Result<(String, bool)> {
     let mut found: Option<(String, bool)> = None;
-    for login in logins {
-        // Local is the one method of this stage.
-        if login.method != SignInMethod::Local {
-            continue;
-        }
-        let entry = config
-            .identity
-            .mapping
-            .iter()
-            .find(|m| m.method == login.method && m.subject == login.account_key);
-        let name = match entry {
-            Some(entry) => (entry.account.clone(), true),
-            None if config.auth.login_name_is_account => (login.account_key.clone(), false),
-            None => continue,
+    for login in logins.iter().filter(|l| config.auth.lists(l.method)) {
+        let name = match name_of(config, login) {
+            Ok(name) => name,
+            Err(why) => {
+                tracing::info!(user = %login.user_id, method = login.method.as_str(), why, "a login identity gives no account name");
+                continue;
+            }
         };
-        if !names::is_account_name(&name.0) {
-            continue;
-        }
         match &found {
             Some((other, _)) if *other != name.0 => {
                 return Err(Error::of(ErrorCode::IdentityMappingConflict));

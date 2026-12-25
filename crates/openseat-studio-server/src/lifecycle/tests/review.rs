@@ -99,7 +99,7 @@ async fn a_crash_after_a_return_does_not_keep_the_session_of_a_disabled_owner() 
         .await;
     let lost = lost.unwrap().unwrap();
     let ana = world.ana.caller.user;
-    let disable = openseat_studio_store::model::UserChange::Disable;
+    let disable = openseat_studio_store::model::UserChange::Disable { mapped: false };
     let store = &world.store;
     let now = world.now();
     store

@@ -1,6 +1,9 @@
 //! A whole server on a port of its own, with the fake launcher.
 #![allow(dead_code)] // Each test file uses a part of it.
 
+pub mod idp;
+pub mod web;
+
 use openseat_studio_auth::identity::{Accounts, ChildLookup};
 use openseat_studio_auth::users::{By, NewUser};
 use openseat_studio_auth::{Browser, Origin, SignIn};
@@ -105,7 +108,12 @@ impl Studio {
 
     /// Starts the server and waits until it listens.
     pub async fn start(change: impl FnOnce(&mut Config)) -> Self {
-        let mut studio = Self::prepare(change).await;
+        Self::prepare(change).await.begin().await
+    }
+
+    /// Starts what was prepared.
+    pub async fn begin(self) -> Self {
+        let mut studio = self;
         let (stop, stopped) = oneshot::channel::<()>();
         let (listening, listens) = oneshot::channel();
         let app = studio.app.clone();

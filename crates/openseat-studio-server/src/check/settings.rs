@@ -10,9 +10,10 @@ use crate::catalogue::products::Installed;
 use crate::catalogue::shares_loopback;
 use crate::keys;
 use openseat_studio_proxy::ladder::Certificate;
-use openseat_studio_types::config::{Config, Tls, check_secret_file};
+use openseat_studio_store::model::Page;
+use openseat_studio_types::config::{Config, OidcMode, Tls, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode};
-use openseat_studio_types::identity::LookupAnswer;
+use openseat_studio_types::identity::{LookupAnswer, SignInMethod};
 use openseat_studio_types::ops;
 use openseat_studio_types::session_type::Signal;
 use openseat_studio_types::time::Timestamp;
@@ -31,7 +32,12 @@ const SOON: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// The shortest time that audit events may be kept.
 const SHORTEST_AUDIT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-pub(super) async fn probes(config: &Config, around: &Surroundings, out: &mut Vec<Probe>) {
+pub(super) async fn probes(
+    config: &Config,
+    around: &Surroundings,
+    external: bool,
+    out: &mut Vec<Probe>,
+) {
     out.push(secrets(config, around.uid));
     out.push(unsafe_settings(config));
     out.push(listener(config));
@@ -43,9 +49,9 @@ pub(super) async fn probes(config: &Config, around: &Surroundings, out: &mut Vec
         Area::Telemetry,
         "telemetry: no collector configured",
     ));
-    sign_in(config, out);
+    sign_in(config, external, out).await;
     out.push(mapping(config, around).await);
-    out.push(first_administrator());
+    out.push(first_administrator(config, around).await);
     out.push(definitions(around));
     out.push(installed(config, around).await);
     out.push(Probe::ok(
@@ -482,21 +488,29 @@ async fn store(config: &Config, around: &Surroundings) -> Probe {
 
 /// The settings of `[auth]` and `[identity]`. Their ranges are judged when the
 /// file is read, so a file that gets here is right.
-fn sign_in(config: &Config, out: &mut Vec<Probe>) {
+async fn sign_in(config: &Config, external: bool, out: &mut Vec<Probe>) {
     let (auth, identity) = (&config.auth, &config.identity);
     let mut ok = |id: &str, line: String| out.push(Probe::ok(id, Area::SignIn, line));
-    // The one method of this version.
-    ok("CHK-SIGN-01", "sign-in methods: local".into());
+    let methods: Vec<_> = auth.methods.iter().map(|m| m.as_str()).collect();
+    ok(
+        "CHK-SIGN-01",
+        format!("sign-in methods: {}", methods.join(", ")),
+    );
+    out.push(provider(config, external).await);
     for (id, name) in [
-        ("CHK-SIGN-02", "OIDC"),
         ("CHK-SIGN-03", "PAM broker"),
         ("CHK-SIGN-04", "PAM service file"),
         ("CHK-SIGN-05", "SAML"),
-        ("CHK-SIGN-06", "header sign-in"),
-        ("CHK-SIGN-07", "LDAP"),
     ] {
-        ok(id, format!("{name}: not configured"));
+        out.push(Probe::ok(
+            id,
+            Area::SignIn,
+            format!("{name}: not configured"),
+        ));
     }
+    out.push(proxy(config));
+    let mut ok = |id: &str, line: String| out.push(Probe::ok(id, Area::SignIn, line));
+    ok("CHK-SIGN-07", "LDAP: not configured".into());
     ok(
         "CHK-SIGN-08",
         format!(
@@ -537,6 +551,106 @@ fn sign_in(config: &Config, out: &mut Vec<Probe>) {
             identity.lookup_timeout, identity.allocated_uid_min, identity.allocated_uid_max
         ),
     );
+}
+
+async fn provider(config: &Config, external: bool) -> Probe {
+    const ID: &str = "CHK-SIGN-02";
+    const FIX: &str = "correct [auth.oidc] by what the provider says of itself";
+    let Some(oidc) = &config.auth.oidc else {
+        return Probe::ok(ID, Area::SignIn, "OIDC: not configured");
+    };
+    if let Err(error) = openseat_studio_auth::client_secret(config) {
+        let fix = "put the client secret that the provider gave into the file";
+        return Probe::refused(ID, Area::SignIn, &error, fix);
+    }
+    let name = match &oidc.mode {
+        OidcMode::Oidc { issuer } => format!("issuer {issuer}"),
+        OidcMode::Oauth2 { token_url, .. } => format!("token URL {token_url}"),
+    };
+    let ok = Probe::ok(ID, Area::SignIn, format!("OIDC: {name} ok"));
+    if !external {
+        return ok;
+    }
+    match openseat_studio_auth::probe_provider(config).await {
+        Ok(Ok(())) => ok,
+        Ok(Err(failed)) => {
+            let line = format!(
+                "OIDC: {name}: {} ({})",
+                failed.why,
+                ErrorCode::IdentityDirectoryUnavailable
+            );
+            if failed.answered {
+                Probe::problem(ID, Area::SignIn, line, FIX)
+            } else {
+                let fix = "see that this host reaches the provider, and run the command again";
+                Probe::not_run(ID, Area::SignIn, line, fix)
+            }
+        }
+        Err(error) => Probe::refused(ID, Area::SignIn, &error, FIX),
+    }
+}
+
+fn proxy(config: &Config) -> Probe {
+    const ID: &str = "CHK-SIGN-06";
+    if config.auth.header.is_none() {
+        return Probe::ok(ID, Area::SignIn, "header sign-in: not configured");
+    }
+    match openseat_studio_auth::proxy_secret(config) {
+        Ok(_) => Probe::ok(
+            ID,
+            Area::SignIn,
+            format!(
+                "header sign-in: {} trusted proxies, secret file ok",
+                config.server.trusted_proxies.len()
+            ),
+        ),
+        Err(error) => {
+            let fix = "write a long random text into the file, and give the same to the proxy";
+            Probe::refused(ID, Area::SignIn, &error, fix)
+        }
+    }
+}
+
+/// The probe that a problem of the file belongs to, by its key.
+fn sign_in_probe(error: &Error) -> Option<&'static str> {
+    let key = error.detail.get("key")?.as_str()?;
+    let (table, name) = key.rsplit_once('.')?;
+    let is_method = table.starts_with("auth.");
+    Some(match key {
+        "auth.methods" if error.message.contains("beside another") => "CHK-SIGN-06",
+        "auth.methods" => "CHK-SIGN-01",
+        // A rule of the method. What is no address is wrong for others too.
+        "server.trusted_proxies" if error.message.contains("\"header\"") => "CHK-SIGN-06",
+        _ if is_method && key.contains(".group_map") => "CHK-SIGN-12",
+        _ if is_method && name.starts_with("posix_name_") => "CHK-SIGN-10",
+        _ if key.starts_with("identity.mapping") => "CHK-SIGN-11",
+        _ if table == "identity" => "CHK-SIGN-10",
+        _ if is_method && error.code == ErrorCode::ConfigMissingKey => "CHK-SIGN-01",
+        _ if table == "auth.oidc" => "CHK-SIGN-02",
+        _ if table == "auth.header" => "CHK-SIGN-06",
+        _ => return None,
+    })
+}
+
+/// The probes of the sign-in that problems of the file belong to. The first
+/// probe of the report has every problem already, and these say what each
+/// one of the sign-in is about.
+pub(super) fn sign_in_problems(errors: &[Error]) -> Vec<Probe> {
+    let mut found: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for error in errors {
+        if let Some(id) = sign_in_probe(error) {
+            found.entry(id).or_default().push(with_code(error));
+        }
+    }
+    let probe = |(id, mut lines): (&str, Vec<String>)| {
+        if id == "CHK-SIGN-01" {
+            lines[0] = format!("sign-in methods: INVALID, {}", lines[0]);
+        }
+        let mut probe = Probe::problem(id, Area::SignIn, "", "correct the key at that line");
+        probe.lines = lines;
+        probe
+    };
+    found.into_iter().map(probe).collect()
 }
 
 async fn mapping(config: &Config, around: &Surroundings) -> Probe {
@@ -607,14 +721,59 @@ async fn mapping(config: &Config, around: &Surroundings) -> Probe {
     probe
 }
 
-/// A local administrator can always be added at the command line, and `local`
-/// is the one method of this version.
-fn first_administrator() -> Probe {
+/// How the first administrator can come in: a local one can always be added
+/// at the command line.
+async fn first_administrator(config: &Config, around: &Surroundings) -> Probe {
+    const ID: &str = "CHK-SIGN-12";
+    let auth = &config.auth;
+    let entries: usize = auth
+        .methods
+        .iter()
+        .filter_map(|method| auth.external(*method))
+        .map(|people| people.administrator_groups.len())
+        .sum();
+    let way = if auth.lists(SignInMethod::Local) {
+        "local user"
+    } else if auth.maps_administrators() {
+        "group map"
+    } else if holds_administrator(around).await {
+        "assignment"
+    } else {
+        return Probe::warning(
+            ID,
+            Area::SignIn,
+            format!(
+                "group maps: {entries} entries ok; first administrator: none can sign in yet, so add one with openseat-studio user add --admin, or map a group"
+            ),
+        );
+    };
     Probe::ok(
-        "CHK-SIGN-12",
+        ID,
         Area::SignIn,
-        "group maps: 0 entries ok; first administrator: local user",
+        format!("group maps: {entries} entries ok; first administrator: {way}"),
     )
+}
+
+/// Whether the store, where it can be read, has an enabled user who was given
+/// the administrator role.
+async fn holds_administrator(around: &Surroundings) -> bool {
+    let Ok(Some(store)) = &around.store else {
+        return false;
+    };
+    let mut after = None;
+    loop {
+        let page = Page { after, limit: 200 };
+        let Ok(users) = store.users(None, Some(false), page).await else {
+            return false;
+        };
+        if users.iter().any(|user| user.administrator) {
+            return true;
+        }
+        let Some(last) = users.last() else {
+            return false;
+        };
+        after = Some(last.name.clone());
+    }
 }
 
 fn definitions(around: &Surroundings) -> Probe {

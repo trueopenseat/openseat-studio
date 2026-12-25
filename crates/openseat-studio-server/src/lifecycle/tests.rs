@@ -20,7 +20,7 @@ use openseat_studio_launch::fake::{FakeHost, FakeLauncher, ListingMode};
 use openseat_studio_launch::{Launcher, LogQuery as LauncherLogs, *};
 use openseat_studio_store::SqliteStore;
 use openseat_studio_store::model::{
-    AuditFilter, LoginIdentity, NewSignIn, SessionObject, SignInSession, User,
+    AuditFilter, LoginIdentity, NewSignIn, SessionObject, SignInSession, SignedInWith, User,
 };
 use openseat_studio_store::repo::{
     AgentCredentials as _, Audit as _, Installation as _, Sessions as _, SignIns as _, Users as _,
@@ -365,9 +365,10 @@ impl World {
             method: SignInMethod::Local,
             account_key: caller.name.clone(),
             posix_name_proposals: Vec::new(),
-            password_hash: None,
+            password_hash: Some("a hash".into()),
             one_time_expires_at: None,
         };
+        let with = SignedInWith::Password(identity.id, "a hash".into());
         let now = self.clock.now();
         self.store
             .create_user(user, identity, None, vec![], now)
@@ -392,7 +393,7 @@ impl World {
             previous: None,
             group_administrator: false,
             most: 20,
-            checked: None,
+            with,
         };
         self.store
             .create_sign_in(sign_in, vec![], now)

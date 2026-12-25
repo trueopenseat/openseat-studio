@@ -65,6 +65,8 @@ pub const ERROR_HEADER: &str = "X-OpenSeat-Studio-Error";
 /// judged as any other and does not count as a use of the sign-in. Whatever
 /// its value is, a sender can only shorten its own sign-in with it.
 pub const UNATTENDED_HEADER: &str = "X-OpenSeat-Studio-Unattended";
+/// The header with the secret that an authenticating proxy shares (SIGN-06).
+pub const PROXY_SECRET_HEADER: &str = "X-OpenSeat-Studio-Proxy-Secret";
 /// The cookie of a sign-in session.
 pub const SESSION_COOKIE: &str = "__Host-openseat_studio_session";
 /// The cookie of a content host.

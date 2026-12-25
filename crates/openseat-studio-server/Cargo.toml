@@ -45,6 +45,9 @@ tokio = { workspace = true, features = ["test-util"] }
 # A test reads the audit log as `check` does, beside the store.
 sqlx.workspace = true
 rcgen.workspace = true
+# The provider of the tests signs tokens.
+jsonwebtoken.workspace = true
+openseat-studio-auth = { workspace = true, features = ["test-support"] }
 # Itself, for what only its tests may say about the host.
 openseat-studio-server = { path = ".", features = ["test-support"] }
 openseat-studio-launch = { workspace = true, features = ["test-support"] }

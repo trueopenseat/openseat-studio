@@ -6,7 +6,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request};
 use common::Studio;
-use openseat_studio_auth::{Browser, By, ExternalRules, NewUser, Origin, SignIn};
+use openseat_studio_auth::{Browser, By, NewUser, Origin, SignIn};
 use openseat_studio_server::{Client, api};
 use openseat_studio_store::model::{AuditFilter, Page};
 use openseat_studio_types::audit::AuditEvent;
@@ -22,6 +22,9 @@ const CLIENT: Client = Client {
     address: std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1)),
     https: true,
 };
+/// Group maps are read with the configuration.
+const ADMINISTRATORS: &str =
+    "[[auth.oidc.group_map]]\ngroup = \"studio-admins\"\nrole = \"administrator\"";
 const PASSWORD: &str = "a good password";
 
 fn origin() -> Origin {
@@ -63,7 +66,11 @@ struct People {
 
 impl People {
     async fn new() -> Self {
-        let studio = Studio::prepare(|c| c.auth.login_name_is_account = true).await;
+        let studio = Studio::prepare(|c| {
+            common::idp::with_provider(c, "https://idp.example.org", ADMINISTRATORS);
+            c.auth.login_name_is_account = true;
+        })
+        .await;
         let app = api::routes().with_state(studio.app.clone());
         Self { studio, app }
     }
@@ -101,26 +108,19 @@ impl People {
         }
     }
 
-    /// Signs `ana` in as a provider with these groups does. The methods that
-    /// ask a provider are not part of this build.
+    /// Signs `ana` in as a provider with these groups does.
     async fn external(&self, groups: &[&str]) -> (UserId, By_) {
         let identity = ExternalIdentity {
             method: SignInMethod::Oidc,
             account_key: "https://idp.example.org|1".to_owned(),
-            display_name: None,
             groups: groups.iter().map(|&g| g.to_owned()).collect(),
-            posix_name_proposals: Vec::new(),
-            proposed_ids: None,
-        };
-        let rules = ExternalRules {
-            preregistered: false,
-            allow_groups: Vec::new(),
-            administrator_groups: vec!["studio-admins".to_owned()],
-            user_name: "ana".to_owned(),
+            posix_name: None,
+            proposed_uid: None,
+            proposed_gid: None,
         };
         let auth = &self.studio.app.auth;
         let done = auth
-            .sign_in_external(identity, &rules, Browser::default(), origin())
+            .sign_in_external(identity, Browser::default(), origin())
             .await
             .unwrap();
         let who = auth.admit_cookie(&done.cookie).await.unwrap();

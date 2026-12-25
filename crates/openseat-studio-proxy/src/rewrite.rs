@@ -132,10 +132,13 @@ fn holds_studio_credential(value: &HeaderValue) -> bool {
 
 /// Turns the fields that a client sent, without those of the connection,
 /// into the fields that the product gets.
-pub(crate) fn request_headers(headers: &mut HeaderMap, request: RequestId) {
+/// `identity` are the names that an authenticating proxy in front uses.
+pub(crate) fn request_headers(headers: &mut HeaderMap, request: RequestId, identity: &[&str]) {
+    let identity: Vec<String> = identity.iter().map(|name| same(name)).collect();
     remove_where(headers, |sent| {
         let name = same(sent);
         name.starts_with(STUDIO)
+            || identity.contains(&name)
             || name.starts_with("x-forwarded-")
             || matches!(
                 name.as_str(),
@@ -376,7 +379,7 @@ mod tests {
     fn sent(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut map = headers(pairs);
         strip_hop_by_hop(&mut map);
-        request_headers(&mut map, RequestId::new());
+        request_headers(&mut map, RequestId::new(), &["Remote-User"]);
         map
     }
 

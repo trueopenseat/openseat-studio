@@ -456,7 +456,7 @@ async fn a_lost_session_of_a_disabled_owner_is_stopped_with_its_return() {
         let lost = change(&session, step, SYSTEM);
         let lost = world.life.write(&session, lost, vec![]).await;
         assert!(lost.unwrap().is_some());
-        let disable = openseat_studio_store::model::UserChange::Disable;
+        let disable = openseat_studio_store::model::UserChange::Disable { mapped: false };
         let (ana, now) = (world.ana.caller.user, world.now());
         world
             .store

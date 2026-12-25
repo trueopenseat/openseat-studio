@@ -179,7 +179,7 @@ async fn the_end_of_a_generation_ends_both_secrets_of_a_rotation() {
             }
             "disable" => {
                 let user = ana.caller.user;
-                let disable = UserChange::Disable;
+                let disable = UserChange::Disable { mapped: false };
                 let now = world.now();
                 let store = &world.store;
                 store

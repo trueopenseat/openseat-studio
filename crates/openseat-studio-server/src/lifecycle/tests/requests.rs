@@ -692,7 +692,14 @@ async fn the_sessions_of_a_disabled_user_are_stopped() {
     let ana = world.ana.caller.user;
     world
         .store
-        .change_user(ana, None, UserChange::Disable, None, vec![], world.now())
+        .change_user(
+            ana,
+            None,
+            UserChange::Disable { mapped: false },
+            None,
+            vec![],
+            world.now(),
+        )
         .await
         .unwrap();
     let stopping = world.session(running.id).await;

@@ -8,7 +8,9 @@ use openseat_studio_types::id::{
     AgentCredentialId, DeviceGrantId, InstanceId, LoginIdentityId, SessionEventId, SessionId,
     SignInSessionId, UserId,
 };
-use openseat_studio_types::identity::{Account, IdentitySource, PosixIdentity, SignInMethod};
+use openseat_studio_types::identity::{
+    Account, IdentitySource, KeptName, PosixIdentity, SignInMethod,
+};
 use openseat_studio_types::launcher::Protection;
 use openseat_studio_types::secret::{AgentSecretKind, ApiTokenId, SecretHash};
 use openseat_studio_types::session::{
@@ -75,7 +77,8 @@ pub struct LoginIdentity {
     pub user_id: UserId,
     pub method: SignInMethod,
     pub account_key: String,
-    pub posix_name_proposals: Vec<String>,
+    /// The names of the last sign-in: one or none.
+    pub posix_name_proposals: Vec<KeptName>,
     /// An Argon2id PHC string, on the local identity only.
     pub password_hash: Option<String>,
     /// Set while the password is a one-time password.
@@ -88,14 +91,21 @@ pub enum UserChange {
     /// Another display name, or none.
     DisplayName(Option<String>),
     /// Ends the sign-in sessions and revokes the tokens too. The last
-    /// administrator stays (`role.last_administrator`).
-    Disable,
+    /// administrator stays (`role.last_administrator`), unless `mapped`: a
+    /// group of a listed method gives the role as well.
+    Disable {
+        /// Whether such a group exists.
+        mapped: bool,
+    },
     /// The reverse of a disable; nothing that it ended comes back.
     Enable,
     /// Gives the administrator role.
     GrantAdministrator,
-    /// Takes it. The last administrator stays.
-    RevokeAdministrator,
+    /// Takes it. The last administrator stays, by the same rule.
+    RevokeAdministrator {
+        /// Whether a group gives the role as well.
+        mapped: bool,
+    },
 }
 
 /// A stored password.
@@ -192,8 +202,26 @@ pub struct NewSignIn {
     pub group_administrator: bool,
     /// The most live sessions of a user.
     pub most: u32,
-    /// The local identity and the password hash that was checked.
-    pub checked: Option<(LoginIdentityId, String)>,
+    /// What the person signed in with.
+    pub with: SignedInWith,
+}
+
+/// What a person signed in with. The transaction of the sign-in session
+/// judges it again, because an administrator can take it away meanwhile.
+#[derive(Clone)]
+pub enum SignedInWith {
+    /// A password of the Studio: the local identity and the hash that was
+    /// checked.
+    Password(LoginIdentityId, String),
+    /// Another method, with the key of the account there and what the method
+    /// proposes for the host account.
+    #[allow(missing_docs)]
+    External {
+        account_key: String,
+        posix_name: Option<KeptName>,
+        proposed_uid: Option<u32>,
+        proposed_gid: Option<u32>,
+    },
 }
 
 /// What became of a new token.
@@ -315,6 +343,8 @@ pub struct FlowStep {
 pub enum FlowStepKind {
     PasswordChange,
     Handoff,
+    /// A sign-in on its way through a provider.
+    Oidc,
 }
 
 /// The host account that a user has on a backend.

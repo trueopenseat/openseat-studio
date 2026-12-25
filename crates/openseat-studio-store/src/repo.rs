@@ -106,11 +106,17 @@ repository! {
 
     /// Browser sign-ins, their counters and their single steps.
     trait SignIns {
+        /// Writes the groups, the times and the end of a live sign-in session
+        /// as they are given, and the groups with the user too. An
+        /// authenticating proxy says both again at every request (SIGN-06).
+        fn follow_proxy(session: SignInSession, now: Timestamp) -> ();
         /// Adds a sign-in session with its roles and groups, and names the
         /// roles in the first event. The session of the same browser ends,
         /// and above `most` live ones the oldest. A user who is disabled is
-        /// `auth.not_permitted`, and a password that was changed since it was
-        /// checked is `auth.invalid_credentials`.
+        /// `auth.not_permitted`, a password that was changed since it was
+        /// checked is `auth.invalid_credentials`, and an account of another
+        /// method that is not linked to the user any more is
+        /// `identity.unmapped`.
         fn create_sign_in(new: NewSignIn, events: Events, now: Timestamp) -> SignInSession;
         /// The sign-in session of a cookie, also an ended one.
         fn sign_in(id_hash: SecretHash) -> Option<(SignInSession, User)>;
@@ -141,13 +147,18 @@ repository! {
         fn clear_failures(kind: ThrottleKind, subject: String) -> ();
         /// Keeps a step.
         fn create_step(step: FlowStep) -> ();
+        /// Keeps the step of a sign-in that goes to a provider. Where the
+        /// address holds `most` live ones, the answer is the seconds until
+        /// the oldest ends, and nothing is kept (SIGN-11).
+        fn start_flow(step: FlowStep, most: u32) -> Option<u64>;
         /// Keeps the step of a forced change, as the only one of its user.
         /// `false` where the password that was checked is not the stored one
         /// any more.
         fn open_password_change(step: FlowStep, identity: LoginIdentityId, checked: String) -> bool;
         /// Reads a step without using it.
         fn step(id_hash: SecretHash) -> Option<FlowStep>;
-        /// Uses a step. Of two requests with one value only one gets it.
+        /// Uses a step. Of two requests with one value only one gets it. A
+        /// sealed verifier in it is erased by this, and only the answer has it.
         fn use_step(id_hash: SecretHash, now: Timestamp) -> Option<FlowStep>;
         /// Replaces the values of a used step.
         fn note_step(id_hash: SecretHash, values: serde_json::Value) -> ();

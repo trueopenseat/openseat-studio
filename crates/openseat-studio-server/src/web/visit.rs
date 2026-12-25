@@ -10,8 +10,9 @@ use axum::extract::{FromRequestParts, Request};
 use axum::response::{IntoResponse, Redirect, Response};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header, request};
 use http_body_util::{BodyExt, Limited};
-use openseat_studio_auth::Admitted;
+use openseat_studio_auth::{Admitted, SignedIn};
 use openseat_studio_types::api::{Me, Problem};
+use openseat_studio_types::config::Config;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::RequestId;
 use openseat_studio_types::names::{SESSION_COOKIE, UNATTENDED_HEADER};
@@ -256,6 +257,12 @@ pub fn set_cookie(response: &mut Response, name: &str, value: &str, max_age: u64
     if let Ok(value) = HeaderValue::from_str(&text) {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
+}
+
+/// Gives the browser the cookie of a sign-in that was just made.
+pub fn set_session_cookie(response: &mut Response, config: &Config, done: &SignedIn) {
+    let life = config.auth.session_max.millis() / 1000;
+    set_cookie(response, SESSION_COOKIE, done.cookie.expose(), life);
 }
 
 /// Clears one.

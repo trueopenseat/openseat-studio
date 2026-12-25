@@ -4,11 +4,11 @@
 
 use super::Site;
 use super::forms::{check_origin, is_form, members};
-use super::html::{Html, Icon, html};
+use super::html::{Html, Icon, encode, html};
 use super::open;
 use super::page::{Here, answer, csrf_matches, framed, plain, problem};
 use super::refusals::duration;
-use super::visit::{Page, Visit, clear_cookie, cookie, see_other, set_cookie};
+use super::visit::{Page, Visit, clear_cookie, cookie, see_other, set_cookie, set_session_cookie};
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
@@ -18,6 +18,7 @@ use openseat_studio_store::model::DeviceGrant;
 use openseat_studio_types::api::{Me, Problem};
 use openseat_studio_types::authz::Scope;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::identity::SignInMethod;
 use openseat_studio_types::names::{ERROR_HEADER, FLOW_COOKIE, SESSION_COOKIE};
 use openseat_studio_types::secret::{Secret, is_base64url};
 use serde_json::{Value, json};
@@ -70,7 +71,7 @@ impl Fields {
 }
 
 impl Visit {
-    fn origin(&self) -> Origin {
+    pub fn origin(&self) -> Origin {
         Origin {
             address: self.client.address,
             request_id: self.request_id,
@@ -88,49 +89,94 @@ async fn sign_in_page(visit: &Visit) -> Page {
     // An address that is not the open page is dropped and not refused: the
     // person can still sign in.
     let next = visit.asked("next")?.and_then(|next| open::kept(&next));
+    let methods = SignInForm::of(visit);
     // A person who is asked to sign in again is signed in, and gets the form.
-    let again = visit.asked("again")?.is_some();
+    // Behind an authenticating proxy each request is a new check.
+    let again = visit.asked("again")?.is_some() && methods.is_any();
     if !again && visit.cookie()?.is_some() && visit.get::<Me>("/api/v1/me").await.is_ok() {
         return Ok(see_other(next.as_deref().unwrap_or("/")));
+    }
+    if !methods.is_any() {
+        let error = Error::of(ErrorCode::AuthSessionExpired);
+        return Ok(refused_with(&error, no_form(&error)));
     }
     let form = SignInForm {
         next: next.as_deref(),
         again,
-        ..SignInForm::default()
+        ..methods
     };
     Ok(answer(StatusCode::OK, form.page()))
 }
 
+/// What stands on the page where an authenticating proxy signs people in and
+/// this request did not come through it.
+fn no_form(error: &Error) -> Html {
+    let body = html!(
+        r#"<h1>Sign in</h1>
+{refused}
+<p>Your organisation signs you in before you reach the Studio. Open the Studio at its usual address. If you see this page there, tell your administrator.</p>"#,
+        refused = refusal(error),
+    );
+    plain("Sign in", &Html::default(), &body)
+}
+
+/// The page with the ways to sign in.
 #[derive(Default)]
-struct SignInForm<'a> {
-    next: Option<&'a str>,
-    again: bool,
-    name: &'a str,
-    refused: Option<&'a Error>,
+pub struct SignInForm<'a> {
+    pub local: bool,
+    pub provider: bool,
+    pub next: Option<&'a str>,
+    pub again: bool,
+    pub name: &'a str,
+    pub refused: Option<&'a Error>,
 }
 
 impl SignInForm<'_> {
-    fn page(&self) -> Html {
+    /// The ways that are on, and nothing said about them yet.
+    pub fn of(visit: &Visit) -> Self {
+        let auth = &visit.site.app.config.auth;
+        Self {
+            local: auth.lists(SignInMethod::Local),
+            provider: auth.lists(SignInMethod::Oidc),
+            ..Self::default()
+        }
+    }
+
+    const fn is_any(&self) -> bool {
+        self.local || self.provider
+    }
+
+    pub fn page(&self) -> Html {
         let body = html!(
             r#"<h1>Sign in</h1>
 {why}{refused}
-<form method="post" action="/auth/sign-in"><input type="hidden" name="method" value="local">{next}
-<div class="field"><label for="name">Name</label><input id="name" name="name" value="{name}" required maxlength="256" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"{on_name}></div>
-{password}
-<div class="actions"><button class="p wide">Sign in</button></div></form>"#,
+{provider}{local}"#,
             why = self.again.then(|| html!(
                 r#"<p class="note">For your protection, what you asked for needs a sign-in of the last five minutes. Sign in again, then repeat it.</p>"#
             )),
             refused = self.refused.map(refusal),
+            provider = self.provider.then(|| html!(
+                r#"<div class="actions"><a class="btn wide{first}" href="/auth/oidc/start{next}">Sign in with your organisation</a></div>"#,
+                first = if self.local { "" } else { " p" },
+                next = self.next.map(|next| format!("?next={}", encode(next))).unwrap_or_default(),
+            )),
+            local = self.local.then(|| self.password_form()),
+        );
+        plain("Sign in", &Html::default(), &body)
+    }
+
+    fn password_form(&self) -> Html {
+        html!(
+            r#"<form method="post" action="/auth/sign-in"><input type="hidden" name="method" value="local">{next}
+<div class="field"><label for="name">Name</label><input id="name" name="name" value="{name}" required maxlength="256" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"{on_name}></div>
+{password}
+<div class="actions"><button class="p wide">Sign in</button></div></form>"#,
             next = self.next.map(|next| html!(
                 r#"<input type="hidden" name="next" value="{next}">"#,
                 next = next
             )),
             name = self.name,
-            on_name = self
-                .name
-                .is_empty()
-                .then(|| Html::fixed(" autofocus")),
+            on_name = self.name.is_empty().then(|| Html::fixed(" autofocus")),
             password = password_field(
                 "password",
                 "Password",
@@ -138,8 +184,7 @@ impl SignInForm<'_> {
                 &Html::default(),
                 !self.name.is_empty(),
             ),
-        );
-        plain("Sign in", &Html::default(), &body)
+        )
     }
 }
 
@@ -171,7 +216,7 @@ fn refusal(error: &Error) -> Html {
 }
 
 /// A form page with the status of the refusal on it.
-fn refused_with(error: &Error, page: Html) -> Response {
+pub fn refused_with(error: &Error, page: Html) -> Response {
     let status = StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::BAD_REQUEST);
     let mut response = answer(status, page);
     let headers = response.headers_mut();
@@ -198,16 +243,21 @@ pub async fn sign_in_post(State(_): State<Site>, visit: Visit, request: Request)
     visit.show(page)
 }
 
+/// Whether the browser may be given a sign-in cookie.
+pub fn over_https(visit: &Visit) -> Result<()> {
+    let config = &visit.site.app.config;
+    if visit.client.https || config.server.allow_insecure_cookies {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorCode::RequestInvalid,
+        "Sign in over HTTPS. This connection is not protected.",
+    ))
+}
+
 async fn signed_in(visit: &Visit, request: Request) -> Page {
     check_origin(visit)?;
-    let config = &visit.site.app.config;
-    if !visit.client.https && !config.server.allow_insecure_cookies {
-        return Err(Error::new(
-            ErrorCode::RequestInvalid,
-            "Sign in over HTTPS. This connection is not protected.",
-        )
-        .into());
-    }
+    over_https(visit)?;
     let fields = Fields::read(
         request,
         &[
@@ -221,7 +271,9 @@ async fn signed_in(visit: &Visit, request: Request) -> Page {
         ],
     )
     .await?;
-    if fields.get("method") != Some("local") {
+    let methods = SignInForm::of(visit);
+    // The other methods are not signed in with by a form.
+    if fields.get("method") != Some("local") || !methods.local {
         return Err(Error::new(
             ErrorCode::RequestInvalid,
             "This Studio does not offer that way to sign in.",
@@ -254,9 +306,9 @@ async fn signed_in(visit: &Visit, request: Request) -> Page {
         Err(error) if typed(error.code) => {
             let form = SignInForm {
                 next: next.as_deref(),
-                again: false,
                 name,
                 refused: Some(&error),
+                ..methods
             };
             Ok(refused_with(&error, form.page()))
         }
@@ -265,11 +317,10 @@ async fn signed_in(visit: &Visit, request: Request) -> Page {
 }
 
 /// The way on after a sign-in.
-fn welcome(visit: &Visit, done: &SignedIn) -> Response {
+pub fn welcome(visit: &Visit, done: &SignedIn) -> Response {
     let next = done.next.as_deref().and_then(open::kept);
     let mut response = see_other(next.as_deref().unwrap_or("/"));
-    let life = visit.site.app.config.auth.session_max.millis() / 1000;
-    set_cookie(&mut response, SESSION_COOKIE, done.cookie.expose(), life);
+    set_session_cookie(&mut response, &visit.site.app.config, done);
     if visit.headers.contains_key(header::COOKIE) {
         clear_cookie(&mut response, FLOW_COOKIE);
     }
@@ -329,7 +380,7 @@ async fn changed(visit: &Visit, fields: &Fields) -> Page {
         Err(error) if error.code == ErrorCode::AuthFlowInvalid => {
             let form = SignInForm {
                 refused: Some(&error),
-                ..SignInForm::default()
+                ..SignInForm::of(visit)
             };
             let mut response = refused_with(&error, form.page());
             clear_cookie(&mut response, FLOW_COOKIE);
@@ -371,7 +422,12 @@ async fn signed_out(visit: &Visit, request: Request) -> Page {
         // The open connections to sessions end with the sign-in.
         app.access_changed(openseat_studio_proxy::Changed::User(me.caller.user));
     }
-    let mut response = see_other("/auth/sign-in");
+    // A proxy holds a sign-in of its own, which only its own address ends.
+    let to = match &app.config.auth.header {
+        Some(header) => header.sign_out_url.as_deref().unwrap_or("/"),
+        None => "/auth/sign-in",
+    };
+    let mut response = see_other(to);
     clear_cookie(&mut response, SESSION_COOKIE);
     Ok(response)
 }

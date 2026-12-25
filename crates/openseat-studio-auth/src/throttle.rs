@@ -41,55 +41,101 @@ pub(crate) fn counted(address: IpAddr) -> String {
     }
 }
 
-/// The refusals of one address, kind and reason in the minute that runs.
+/// Whose refusals are counted together.
+#[derive(Clone, Copy)]
+pub(crate) enum Scope<'a> {
+    /// Those of one reason from one address.
+    Sender { address: &'a str, reason: &'a str },
+    /// All of the header method. Their address is that of the proxy, which
+    /// all people share.
+    Header,
+}
+
+/// The refusals of one scope in the minute that runs.
 struct Minute {
     began: Timestamp,
     written: u32,
     suppressed: u32,
+    /// The reason of the suppressed ones, where they have one in common.
+    reason: Option<String>,
 }
+
+/// The kind of the events, with the address and the reason of a scope.
+type Key = (AuditKind, Option<(String, String)>);
 
 /// The refusals of the running minute.
 #[derive(Default)]
-pub(crate) struct Refusals(Mutex<HashMap<(AuditKind, String, String), Minute>>);
+pub(crate) struct Refusals(Mutex<HashMap<Key, Minute>>);
 
 impl Refusals {
     /// Whether this refusal still gets an event of its own.
-    fn admit(&self, kind: AuditKind, reason: &str, address: &str, now: Timestamp) -> bool {
+    fn admit(&self, event: &NewAuditEvent, scope: Scope<'_>, now: Timestamp) -> bool {
         let mut minutes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let key = (kind, reason.to_owned(), address.to_owned());
-        let minute = minutes.entry(key).or_insert(Minute {
+        let sender = match scope {
+            Scope::Sender { address, reason } => Some((address.to_owned(), reason.to_owned())),
+            Scope::Header => None,
+        };
+        let minute = minutes.entry((event.kind, sender)).or_insert(Minute {
             began: now,
             written: 0,
             suppressed: 0,
+            reason: None,
         });
         if minute.written < EVENTS_A_MINUTE {
             minute.written += 1;
-            true
-        } else {
-            minute.suppressed += 1;
-            false
+            return true;
         }
+        if minute.suppressed == 0 {
+            minute.reason.clone_from(&event.reason);
+        } else if minute.reason != event.reason {
+            minute.reason = None;
+        }
+        minute.suppressed += 1;
+        false
     }
 
     /// Takes the minutes that are over, with the summaries that they need.
     fn over(&self, now: Timestamp) -> Vec<NewAuditEvent> {
         let mut events = Vec::new();
         let mut minutes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        minutes.retain(|(kind, reason, address), minute| {
+        minutes.retain(|(kind, sender), minute| {
             // A clock that was set back ends the minute too.
             if (0..60).contains(&(now.seconds() - minute.began.seconds())) {
                 return true;
             }
             if minute.suppressed > 0 {
                 let mut event = NewAuditEvent::new(*kind, Actor::ANONYMOUS, Outcome::Denied)
-                    .because(reason)
                     .with("suppressed", minute.suppressed);
-                event.source_addr = Some(address.clone());
+                event.reason = minute.reason.take();
+                event.source_addr = sender.as_ref().map(|(address, _)| address.clone());
                 events.push(event);
             }
             false
         });
         events
+    }
+}
+
+/// Warnings that a sender can cause at will: one line in a minute, with how
+/// many it stands for.
+#[derive(Default)]
+pub(crate) struct Warnings(Mutex<HashMap<&'static str, (Timestamp, u64)>>);
+
+impl Warnings {
+    pub(crate) fn count(&self, reason: &'static str, now: Timestamp) {
+        let mut kinds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (told, count) = kinds
+            .entry(reason)
+            .or_insert((Timestamp::from_millis(i64::MIN / 2), 0));
+        *count += 1;
+        if !(0..60).contains(&(now.seconds() - told.seconds())) {
+            tracing::warn!(
+                count = *count,
+                reason,
+                "requests were not taken as they came"
+            );
+            (*told, *count) = (now, 0);
+        }
     }
 }
 
@@ -155,17 +201,34 @@ impl Auth {
 
     /// Writes the event of a refusal. Those that cost the sender nothing are
     /// capped, so that a flood of attempts cannot fill the log: a refusal by a
-    /// delay, and one of a value that was not looked at.
+    /// delay, one of a value that was not looked at, and one of a sign-in that
+    /// nobody began.
     pub(crate) async fn record_refusal(&self, event: NewAuditEvent, origin: Origin) -> Result<()> {
+        const CAPPED: [ErrorCode; 3] = [
+            ErrorCode::AuthRateLimited,
+            ErrorCode::RequestInvalid,
+            ErrorCode::AuthFlowInvalid,
+        ];
+        let address = counted(origin.address);
+        let reason = event.reason.clone().unwrap_or_default();
+        let scope = Scope::Sender {
+            address: &address,
+            reason: &reason,
+        };
+        let scope = CAPPED.iter().any(|c| c.as_str() == reason).then_some(scope);
+        self.record_within(event, scope).await
+    }
+
+    /// Writes the event of a refusal, within the cap of `scope` where there
+    /// is one, and the summaries that are due.
+    pub(crate) async fn record_within(
+        &self,
+        event: NewAuditEvent,
+        scope: Option<Scope<'_>>,
+    ) -> Result<()> {
         let now = self.clock.now();
         let mut events = self.refusals.over(now);
-        let capped = event.reason.as_deref().filter(|reason| {
-            [ErrorCode::AuthRateLimited, ErrorCode::RequestInvalid]
-                .iter()
-                .any(|code| code.as_str() == *reason)
-        });
-        let address = counted(origin.address);
-        if capped.is_none_or(|reason| self.refusals.admit(event.kind, reason, &address, now)) {
+        if scope.is_none_or(|scope| self.refusals.admit(&event, scope, now)) {
             events.push(event);
         }
         if events.is_empty() {

@@ -102,22 +102,32 @@ impl SignInMethod {
     }
 }
 
-/// What a sign-in method says about a person after it accepted them.
+/// What a sign-in method says about a person after it accepted them. No email
+/// address and no name that is shown is in it, because nobody is found by one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalIdentity {
     /// The method.
     pub method: SignInMethod,
     /// The stable key of the account at the method.
     pub account_key: String,
-    /// A display name. It decides nothing.
-    pub display_name: Option<String>,
     /// The groups that the method reports.
     pub groups: Vec<String>,
-    /// The account names that the method may propose. Never made from an
-    /// email address (IDEN-04).
-    pub posix_name_proposals: Vec<String>,
-    /// A uid and gid that the method proposes, for a directory mode.
-    pub proposed_ids: Option<(u32, u32)>,
+    /// The name of a host account that it proposes.
+    pub posix_name: Option<KeptName>,
+    /// A uid that the method proposes, for a directory mode.
+    pub proposed_uid: Option<u32>,
+    /// The gid with it.
+    pub proposed_gid: Option<u32>,
+}
+
+/// The name of a host account as a claim or a header gave it (SIGN-13).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptName {
+    /// The claim or the header. The value counts only while the
+    /// configuration names the same one.
+    pub from: String,
+    /// The value as it came.
+    pub value: String,
 }
 
 /// The answer of `openseat-studio resolve-identity <name>`: one JSON object

@@ -11,6 +11,8 @@ mod html;
 mod launch;
 mod open;
 mod page;
+mod provider;
+mod proxied;
 mod refusals;
 mod sessions;
 mod sign_in;
@@ -19,6 +21,9 @@ mod visit;
 
 #[cfg(test)]
 mod tests;
+
+pub use proxied::sign_in as sign_in_proxied;
+pub use visit::set_session_cookie;
 
 use crate::App;
 use axum::Router;
@@ -60,6 +65,8 @@ pub fn site(app: App, api: Router) -> Router {
             "/auth/sign-in",
             get(sign_in::sign_in).post(sign_in::sign_in_post),
         )
+        .route("/auth/oidc/start", get(provider::start))
+        .route("/auth/oidc/callback", get(provider::callback))
         .route("/auth/sign-out", post(sign_in::sign_out));
     if device_flow {
         router = router

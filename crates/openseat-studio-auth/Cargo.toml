@@ -13,15 +13,27 @@ publish.workspace = true
 openseat-studio-store.workspace = true
 openseat-studio-types = { workspace = true, features = ["nss"] }
 argon2.workspace = true
+base64.workspace = true
+jsonwebtoken.workspace = true
+openseat-secrets.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 openseat-studio-store = { workspace = true, features = ["test-support"] }
 openseat-studio-types = { workspace = true, features = ["test-support"] }
+rcgen.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
+
+[features]
+# A provider with a certificate of a test, for the tests of other crates.
+test-support = []
 
 [lints]
 workspace = true

@@ -1,19 +1,25 @@
-//! Who a person is: the sign-in with a password of the Studio, sign-in
-//! sessions, API tokens, the device flow, and the host account of a user.
+//! Who a person is: the sign-in with a password of the Studio, through a
+//! provider or behind an authenticating proxy, sign-in sessions, API tokens, the device flow, and the host account of a user.
 //!
 //! [`Auth`] is what the server holds. Every method decides against the
 //! current rows of the store.
 
 #![warn(missing_docs)]
 
+mod external;
 pub mod identity;
+mod oidc;
 mod password;
+mod provider;
 mod sign_in;
 mod throttle;
 mod tokens;
 pub mod users;
 
-pub use sign_in::ExternalRules;
+pub use external::{
+    Departure, Methods, Return, client_secret, kept_name, probe_provider, proxy_secret,
+};
+pub use provider::Failed;
 pub use tokens::device_error_word;
 pub use users::{By, Made, NewUser};
 
@@ -130,6 +136,9 @@ pub struct Auth {
     /// One slot computes one password hash at a time.
     slots: Arc<Semaphore>,
     refusals: Arc<throttle::Refusals>,
+    warnings: Arc<throttle::Warnings>,
+    /// What the methods beside `local` need, where the server gave it.
+    methods: Option<Arc<Methods>>,
     #[cfg(test)]
     slots_taken: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -146,6 +155,8 @@ impl Auth {
             clock,
             slots,
             refusals: Arc::default(),
+            warnings: Arc::default(),
+            methods: None,
             #[cfg(test)]
             slots_taken: Arc::default(),
         }

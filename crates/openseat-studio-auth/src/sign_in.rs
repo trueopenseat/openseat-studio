@@ -6,7 +6,7 @@ use crate::users::By;
 use crate::{Admitted, Auth, Browser, Origin, SignIn, SignedIn, password};
 use openseat_studio_store::model::{
     FlowStep, FlowStepKind, LoginIdentity, NewPassword, NewSignIn, PasswordChange, Proof,
-    SignInSession, ThrottleKind, User,
+    SignInSession, SignedInWith, ThrottleKind, User,
 };
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::authz::{Caller, Credential, Role};
@@ -25,32 +25,17 @@ const STEP_LIFE: Duration = Duration::from_secs(600);
 /// `last_active_at` and `last_used_at` are written at most this often.
 pub(crate) const TOUCH_SECS: i64 = 60;
 
-/// What the operator says about the people of a sign-in method that is not
-/// `local`. Their configuration comes with the methods themselves.
-#[derive(Clone, Debug, Default)]
-pub struct ExternalRules {
-    /// Whether an administrator makes every user first.
-    pub preregistered: bool,
-    /// The groups that may sign in. None means everybody.
-    pub allow_groups: Vec<String>,
-    /// The groups that have the administrator role.
-    pub administrator_groups: Vec<String>,
-    /// The name of a user that this sign-in makes.
-    pub user_name: String,
-}
-
 /// Whom a sign-in session is for.
 struct Person {
     user: UserId,
     method: SignInMethod,
     groups: Vec<String>,
     group_administrator: bool,
-    /// The local identity and the hash that was just checked.
-    checked: Option<(LoginIdentityId, String)>,
+    with: SignedInWith,
 }
 
 /// The attempt that a sign-in makes in the audit log.
-fn attempt(actor: Actor, outcome: Outcome, origin: Origin) -> NewAuditEvent {
+pub(crate) fn attempt(actor: Actor, outcome: Outcome, origin: Origin) -> NewAuditEvent {
     origin.of(NewAuditEvent::new(
         AuditKind::SignInSessionCreated,
         actor,
@@ -223,12 +208,14 @@ impl Auth {
                 .then_some(SignIn::ChangePassword { step })
                 .ok_or_else(wrong);
         }
+        let checked = identity.password_hash;
+        let checked = checked.ok_or_else(|| Error::of(ErrorCode::AuthInvalidCredentials))?;
         let person = Person {
             user: user.id,
             method: SignInMethod::Local,
             groups: Vec::new(),
             group_administrator: false,
-            checked: identity.password_hash.map(|h| (identity.id, h)),
+            with: SignedInWith::Password(identity.id, checked),
         };
         self.enter(person, browser, origin).await.map(SignIn::Done)
     }
@@ -263,7 +250,7 @@ impl Auth {
             previous: browser.previous.map(Secret::hash),
             group_administrator: person.group_administrator,
             most: MOST_SIGN_INS,
-            checked: person.checked,
+            with: person.with,
         };
         let session = self.store.create_sign_in(new, vec![event], now).await?;
         Ok(SignedIn {
@@ -344,7 +331,7 @@ impl Auth {
                 method: SignInMethod::Local,
                 groups: Vec::new(),
                 group_administrator: false,
-                checked: Some((identity, hash)),
+                with: SignedInWith::Password(identity, hash),
             };
             let browser = Browser {
                 previous,
@@ -362,58 +349,60 @@ impl Auth {
         result
     }
 
-    /// Signs in whom another method accepted, and makes the user where the
-    /// rules of the method allow it. The methods come with stage 2.
-    pub async fn sign_in_external(
+    /// Makes the sign-in session of a user whom another method accepted.
+    pub(crate) async fn enter_external(
         &self,
+        user: UserId,
         identity: ExternalIdentity,
-        rules: &ExternalRules,
+        group_administrator: bool,
         browser: Browser<'_>,
         origin: Origin,
     ) -> Result<SignedIn> {
-        let known = self
-            .store
-            .user_of_identity(identity.method, identity.account_key.clone())
-            .await?;
-        let in_group = |groups: &[String]| identity.groups.iter().any(|g| groups.contains(g));
-        let mut actor = known
-            .as_ref()
-            .map_or(Actor::ANONYMOUS, |(user, _)| Actor::user(user.id));
-        let result = async {
-            if known.is_none() && rules.preregistered {
-                return Err(Error::of(ErrorCode::IdentityUnmapped));
-            }
-            let allowed = rules.allow_groups.is_empty() || in_group(&rules.allow_groups);
-            let disabled = known.as_ref().is_some_and(|(u, _)| u.disabled_at.is_some());
-            if !allowed || disabled {
-                return Err(Error::of(ErrorCode::AuthNotPermitted));
-            }
-            let user = match &known {
-                Some((user, _)) => user.id,
-                None => {
-                    self.add_external_user(&identity, &rules.user_name, origin)
-                        .await?
-                }
-            };
-            actor = Actor::user(user);
-            let person = Person {
-                user,
-                method: identity.method,
-                groups: identity.groups.clone(),
-                group_administrator: in_group(&rules.administrator_groups),
-                checked: None,
-            };
-            self.enter(person, browser, origin).await
+        let person = Person {
+            user,
+            method: identity.method,
+            groups: identity.groups,
+            group_administrator,
+            with: SignedInWith::External {
+                account_key: identity.account_key,
+                posix_name: identity.posix_name,
+                proposed_uid: identity.proposed_uid,
+                proposed_gid: identity.proposed_gid,
+            },
         };
-        let result = result.await;
-        if let Err(error) = &result {
-            let mut event = attempt(actor, outcome_of(error), origin).because(error.code);
-            if error.code == ErrorCode::IdentityUnmapped {
-                event = event.with("account_key", identity.account_key.clone());
-            }
-            self.record_refusal(event, origin).await?;
+        self.enter(person, browser, origin).await
+    }
+
+    /// Takes over what the authenticating proxy says with a request under a
+    /// live sign-in session: the groups at once, and the time of the check
+    /// once in a minute. The roles stay as they are (SIGN-15).
+    pub(crate) async fn follow_proxy(
+        &self,
+        mut session: SignInSession,
+        groups: Vec<String>,
+    ) -> Result<()> {
+        let now = self.clock.now();
+        let old = |at: Timestamp| now.seconds() - at.seconds() >= TOUCH_SECS;
+        let touch = old(session.auth_time) || old(session.last_active_at);
+        if !touch && session.groups == groups {
+            return Ok(());
         }
-        result
+        session.groups = groups;
+        if touch {
+            session.auth_time = now;
+            session.last_active_at = now;
+            session.expires_at = self.end_of(&session);
+        }
+        self.store.follow_proxy(session, now).await
+    }
+
+    /// The live sign-in session of a cookie with its user.
+    pub(crate) async fn live(&self, cookie: &Secret) -> Result<Option<(SignInSession, User)>> {
+        match self.judged(cookie).await {
+            Ok(found) => Ok(Some(found)),
+            Err(error) if error.code == ErrorCode::AuthSessionExpired => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Who holds a sign-in cookie. It moves the end of the session.
@@ -427,12 +416,14 @@ impl Auth {
         self.holder(cookie, false).await
     }
 
-    async fn holder(&self, cookie: &Secret, active: bool) -> Result<Admitted> {
+    /// The sign-in session of a cookie. One that is over is ended, and the
+    /// answer is `auth.session_expired`.
+    async fn judged(&self, cookie: &Secret) -> Result<(SignInSession, User)> {
         let expired = || Error::of(ErrorCode::AuthSessionExpired);
         if !is_base64url(cookie.expose(), 43) {
             return Err(expired());
         }
-        let (mut session, user) = self
+        let (session, user) = self
             .store
             .sign_in(cookie.hash())
             .await?
@@ -464,6 +455,12 @@ impl Auth {
                 .await?;
             return Err(expired());
         }
+        Ok((session, user))
+    }
+
+    async fn holder(&self, cookie: &Secret, active: bool) -> Result<Admitted> {
+        let (mut session, user) = self.judged(cookie).await?;
+        let now = self.clock.now();
         if active && now.seconds() - session.last_active_at.seconds() >= TOUCH_SECS {
             session.last_active_at = now;
             self.store
