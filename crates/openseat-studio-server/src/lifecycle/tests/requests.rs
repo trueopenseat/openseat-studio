@@ -576,6 +576,61 @@ async fn another_person_changes_nothing_and_an_administrator_is_named() {
     assert_eq!(last.actor.id, Some(world.adm.caller.user));
 }
 
+/// SIGN-08: an administrator whose sign-in or role ended after the request
+/// was admitted ends nothing of another person. The own is not judged twice.
+#[tokio::test]
+async fn an_ended_administrator_ends_no_session_of_another() {
+    let world = World::new().await;
+    let theirs = world.running().await;
+    let mut own = Vec::new();
+    for _ in 0..2 {
+        let start = world.life.start(&world.adm, request(), None, origin());
+        own.push(start.await.unwrap());
+    }
+    let stop = async |session: &Session| {
+        let session = world.session(session.id).await;
+        world.life.stop(&world.adm, session, origin()).await
+    };
+    let delete = async |session: &Session| {
+        let session = world.session(session.id).await;
+        world.life.delete(&world.adm, session, origin()).await
+    };
+    let force = async |session: &Session| {
+        let session = world.session(session.id).await;
+        world.life.force_delete(&world.adm, session, origin()).await
+    };
+    let role = "DELETE FROM user_roles WHERE role = 'administrator';
+         UPDATE sign_in_sessions SET roles = '[]'";
+    let sign_in = "UPDATE sign_in_sessions SET ended_at = 1, end_reason = 'revocation'";
+    let steps = [
+        (role, ErrorCode::AccessDenied),
+        (sign_in, ErrorCode::AuthSessionExpired),
+    ];
+    for (sql, code) in steps {
+        world.store.seed(sql).await.unwrap();
+        assert_eq!(stop(&theirs).await.unwrap_err().code, code);
+        assert_eq!(delete(&theirs).await.unwrap_err().code, code);
+        let kept = world.session(theirs.id).await;
+        assert_eq!(kept.state, SessionState::Running);
+        for kind in [AuditKind::SessionStopped, AuditKind::SessionDeleted] {
+            let events = world.events(kind).await;
+            let last = events.last().unwrap();
+            assert_eq!(last.outcome, Outcome::Denied);
+            assert_eq!(last.reason.as_deref(), Some(code.as_str()));
+        }
+    }
+    delete(&own[0]).await.unwrap();
+
+    // A forced delete needs the role, also for the own session.
+    delete(&own[1]).await.unwrap();
+    let failed = "UPDATE sessions SET intent_attempts = 1 WHERE state = 'deleting'";
+    world.store.seed(failed).await.unwrap();
+    let refused = force(&own[1]).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::AuthSessionExpired);
+    let kept = world.session(own[1].id).await;
+    assert_eq!(kept.state, SessionState::Deleting);
+}
+
 /// SOPS-01: a start that is repeated with its key starts nothing more.
 #[tokio::test]
 async fn a_repeated_start_gives_the_first_session() {

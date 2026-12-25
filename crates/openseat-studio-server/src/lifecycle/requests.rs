@@ -12,7 +12,6 @@ use openseat_studio_store::model::{
 };
 use openseat_studio_types::api::{ForceDeleted, SessionView, StartSession};
 use openseat_studio_types::audit::{Actor, ActorKind, AuditKind, NewAuditEvent, Outcome};
-use openseat_studio_types::authz::Caller;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::Handle;
 use openseat_studio_types::id::{RequestId, SessionEventId, SessionId, UserId};
@@ -36,15 +35,19 @@ struct Asker {
     administrator: bool,
     /// The request and the address that it came from.
     request: Option<(RequestId, Option<String>)>,
+    /// What the store judges again where an administrator acts.
+    proof: Option<Proof>,
 }
 
 impl Asker {
-    fn person(caller: &Caller, from: Origin) -> Self {
-        Self {
+    fn person(who: &Admitted, from: Origin) -> Result<Self> {
+        let caller = &who.caller;
+        Ok(Self {
             actor: Actor::user(caller.user),
             administrator: caller.administrator,
             request: Some((from.request_id, Some(from.address.to_string()))),
-        }
+            proof: Some(who.proof(true)?),
+        })
     }
 
     /// The part in which the asker acts on this session. An administrator is
@@ -145,7 +148,7 @@ impl Lifecycle {
             // The same request was faster. This one started nothing.
             return Ok(session);
         }
-        let event = Asker::person(&who.caller, from)
+        let event = Asker::person(who, from)?
             .event(AuditKind::SessionLaunched, outcome_of(&error))
             .because(error.code)
             .with("generation", 1);
@@ -244,7 +247,7 @@ impl Lifecycle {
             kept,
             by: Some(who.proof(false)?),
         };
-        let event = Asker::person(caller, from)
+        let event = Asker::person(who, from)?
             .event(AuditKind::SessionLaunched, Outcome::Success)
             .about(session.id)
             .with("generation", 1);
@@ -404,7 +407,7 @@ impl Lifecycle {
 
     /// Records a resume, which only the owner may ask for (SOPS-04).
     pub async fn resume(&self, who: &Admitted, session: Session, from: Origin) -> Result<Session> {
-        let asker = Asker::person(&who.caller, from);
+        let asker = Asker::person(who, from)?;
         let by = Some(who.proof(false)?);
         self.resume_as(asker, (&who.caller).into(), session, from.request_id, by)
             .await
@@ -520,8 +523,7 @@ impl Lifecycle {
 
     /// Records a stop, by the owner or an administrator (SOPS-03).
     pub async fn stop(&self, who: &Admitted, session: Session, from: Origin) -> Result<Session> {
-        self.stop_as(&Asker::person(&who.caller, from), session)
-            .await
+        self.stop_as(&Asker::person(who, from)?, session).await
     }
 
     async fn stop_as(&self, asker: &Asker, session: Session) -> Result<Session> {
@@ -548,7 +550,7 @@ impl Lifecycle {
     /// Records a deletion, by the owner or an administrator (SOPS-06). The
     /// home stays.
     pub async fn delete(&self, who: &Admitted, session: Session, from: Origin) -> Result<()> {
-        let asker = Asker::person(&who.caller, from);
+        let asker = Asker::person(who, from)?;
         let kind = AuditKind::SessionDeleted;
         self.decide(&asker, kind, session, |session| {
             let actor = asker.part(session.spec.owner)?;
@@ -573,7 +575,7 @@ impl Lifecycle {
         session: Session,
         from: Origin,
     ) -> Result<ForceDeleted> {
-        let asker = Asker::person(&who.caller, from);
+        let asker = Asker::person(who, from)?;
         let kind = AuditKind::SessionDeleted;
         let id = session.id;
         let leftover: Vec<String> = self
@@ -631,10 +633,15 @@ impl Lifecycle {
     ) -> Result<Session> {
         let mut tries = 0;
         let error = loop {
-            let (change, event) = match plan(&session) {
+            let (mut change, event) = match plan(&session) {
                 Ok(planned) => planned,
                 Err(error) => break error,
             };
+            // What people end of their own is not judged a second time
+            // (SIGN-08).
+            if change.actor.kind == LifecycleActor::Administrator {
+                change.by.clone_from(&asker.proof);
+            }
             match self.write(&session, change, vec![event]).await {
                 Ok(Some(session)) => {
                     self.nudge(session.id);
@@ -678,6 +685,7 @@ impl Resume for Lifecycle {
                 actor: Actor::user(owner.id),
                 administrator: owner.administrator,
                 request: Some((request, None)),
+                proof: None,
             };
             let who = Person {
                 name: &owner.name,
