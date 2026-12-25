@@ -1,0 +1,23 @@
+
+=== image of 300 MiB in 6000 files
+  build: 152017 ms (db36bb1ae7b50342ca182ee498f20e712e176a537b77531c9b1a761f7696f92a)
+  storage: 390 MiB
+  keep-id, first: 34465 ms ()
+  storage: 779 MiB
+  keep-id, second: 3939 ms ()
+  keep-id:uid=33, first: 40821 ms ()
+  storage: 1167 MiB
+  keep-id:uid=33, second: 4503 ms ()
+  default mapping: 3880 ms ()
+
+=== first one killed after 3 s, then done again
+/bin/sh: 1: cannot create /one: Permission denied
+subprocess exited with status 2
+subprocess exited with status 2
+Error: building at STEP "RUN head -c 300M /dev/urandom >/one": exit status 2
+  killed: 1789 ms (Error: big: image not known)
+  storage: 85 MiB
+  again: 2298 ms (Error: big: image not known)
+  second: 1616 ms (Error: big: image not known)
+  storage: 85 MiB
+  storage: 85 MiB

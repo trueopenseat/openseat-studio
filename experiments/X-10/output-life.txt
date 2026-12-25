@@ -1,0 +1,70 @@
+
+=== restart of the server, new socket file
+  runs after 5 s
+  server: peer pid 21563 uid 1000 gid 1004 hello
+  server: peer pid 21563 uid 1000 gid 1004 hello
+  same process: yes
+  log: agent started, pid 1
+  log: connected
+  log: connection ended
+  log: connect: Connection refused (os error 111)
+  log: connected
+
+=== server killed and away for 10 s, daemon-reexec
+  server: peer pid 21563 uid 1000 gid 1004 hello
+  unit: success 0 active running | container: running exit=0 oom=false
+
+=== query units beside the container
+openseat-studio-s-bbbbbbbbbbbbbbbb-g30 Up 42 seconds
+
+real	0m1.857s
+user	0m0.395s
+sys	0m0.259s
+  pause process in /user.slice/user-1000.slice/user@1000.service/user.slice/podman-pause-62cb4960.scope
+
+=== podman stop from a query unit
+openseat-studio-s-bbbbbbbbbbbbbbbb-g30
+
+real	0m8.021s
+user	0m0.447s
+sys	0m0.258s
+  unit: exit-code 137 failed failed | container: exited exit=137 oom=false
+  cgroup of the unit: ls: cannot access '/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g30.service': No such file or directory
+connect: Connection refused (os error 111)
+connected
+
+=== systemctl stop of the launch unit alone
+  runs after 3 s
+
+real	0m35.320s
+user	0m0.113s
+sys	0m0.076s
+  unit: timeout 9 failed failed | container: running exit=0 oom=false
+
+=== the same two stops of a program that ends by itself at SIGTERM
+  runs after 5 s
+
+real	0m1.076s
+user	0m0.104s
+sys	0m0.057s
+  unit: success 0 inactive dead | container: stopped exit=3 oom=false
+  runs after 4 s
+openseat-studio-s-bbbbbbbbbbbbbbbb-g30
+
+real	0m2.562s
+user	0m0.411s
+sys	0m0.258s
+  unit: exit-code 3 failed failed | container: exited exit=3 oom=false
+
+=== SIGKILL of the client only
+  runs after 3 s
+  unit: signal 9 deactivating stop-sigterm | container: running exit=0 oom=false
+  product alive: yes
+
+=== SIGKILL of conmon
+  runs after 3 s
+  unit: success 0 active running | container: running exit=0 oom=false
+  product alive: yes
+
+=== the agent ends with 7
+  unit: exit-code 7 failed failed | container: exited exit=7 oom=false
