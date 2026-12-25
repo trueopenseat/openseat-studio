@@ -1,6 +1,6 @@
-//! The installation, its lease and the cleanup.
+//! The installation and its lease.
 
-use super::{MIGRATIONS, SqliteStore, db, later};
+use super::{MIGRATIONS, SqliteStore, db};
 use crate::model::{Lease, Retention, StoreFacts};
 use crate::repo::{Installation, unavailable};
 use openseat_studio_types::Timestamp;
@@ -98,8 +98,7 @@ impl Installation for SqliteStore {
         retention: Retention,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<Vec<(String, u64)>>> {
-        let _ = (retention, now);
-        later("Installation::clean_up")
+        Box::pin(self.run_cleanup(retention, now))
     }
 }
 

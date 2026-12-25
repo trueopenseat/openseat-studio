@@ -6,6 +6,7 @@ use crate::model::{
     SessionObject, StartupLog, Step,
 };
 use crate::repo::{Events, Sessions, unavailable};
+use openseat_studio_types::audit::{Actor, ActorKind, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::id::{SessionEventId, SessionId, UserId};
@@ -338,6 +339,174 @@ fn step_aside(session: &mut Session, change: &SessionChange) -> Result<()> {
     Ok(())
 }
 
+/// Makes one change inside a transaction. `None` where the version is another
+/// one; then nothing is written.
+async fn change_in(
+    tx: &mut SqliteConnection,
+    change: SessionChange,
+    now: Timestamp,
+) -> Result<Option<Session>> {
+    let row = QueryBuilder::new(SESSION)
+        .push("id = ")
+        .push_bind(change.id.to_string())
+        .push(" AND row_version = ")
+        .push_bind(change.row_version)
+        .build()
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+    let Some(row) = row else { return Ok(None) };
+    let mut session = session_of(&row)?;
+    let (state, code) = (session.state, session.reason.code);
+    let resumed = matches!(change.step, Step::Transition(Transition::T15, _));
+    if let Step::Transition(t, reason) = change.step.clone() {
+        transition(&mut *tx, &mut session, t, reason, &change, now).await?;
+    } else {
+        step_aside(&mut session, &change)?;
+    }
+    if let Some(object) = change.object.as_ref().filter(|_| !resumed) {
+        update_object(&mut *tx, session.id, object, now).await?;
+    }
+    if change.revoke_agent || resumed {
+        sqlx::query(
+            "UPDATE agent_credentials SET revoked_at = ?
+                 WHERE session_id = ? AND revoked_at IS NULL",
+        )
+        .bind(now.millis())
+        .bind(session.id.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    }
+    if let Some(cause) = &change.end_content_access {
+        sqlx::query(
+            "UPDATE content_cookies SET revoked_at = ?, revoked_cause = ?
+                 WHERE session_id = ? AND revoked_at IS NULL",
+        )
+        .bind(now.millis())
+        .bind(cause)
+        .bind(session.id.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    }
+    session.row_version += 1;
+    sqlx::query(
+        "UPDATE sessions SET state = ?, state_reason = ?, generation = ?, intent = ?,
+                 intent_at = ?, intent_actor = ?, intent_attempts = ?, intent_last_error = ?,
+                 state_changed_at = ?, row_version = ?
+             WHERE id = ?",
+    )
+    .bind(session.state.as_str())
+    .bind(json(&session.reason)?)
+    .bind(session.generation)
+    .bind(session.intent.as_str())
+    .bind(session.intent_at.map(Timestamp::millis))
+    .bind(maybe_json(session.intent_actor.as_ref())?)
+    .bind(session.intent_attempts)
+    .bind(maybe_json(session.intent_last_error.as_ref())?)
+    .bind(session.state_changed_at.millis())
+    .bind(session.row_version)
+    .bind(session.id.to_string())
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    if state != session.state || code != session.reason.code {
+        let event = SessionEvent {
+            id: change.event_id,
+            session_id: session.id,
+            at: now,
+            from_state: Some(state),
+            to_state: session.state,
+            reason: session.reason.code,
+            actor: change.actor,
+            generation: session.generation,
+        };
+        insert_event(&mut *tx, &event).await?;
+    }
+    Ok(Some(session))
+}
+
+/// Asks for the end of every session of a user who is disabled or deleted
+/// (DL-308), inside the transaction of that change: what starts, runs or
+/// failed is stopped as by an administrator, and what waits is deleted. The
+/// rest goes on. The caller writes the events that it returns.
+///
+/// It asks for no lease, because a command on the server host does this
+/// beside the server; the server's own changes see another `row_version`.
+#[allow(dead_code)] // The queries of users call it.
+pub(super) async fn end_sessions_of(
+    tx: &mut SqliteConnection,
+    user: UserId,
+    actor: Actor,
+    now: Timestamp,
+) -> Result<Events> {
+    let rows = QueryBuilder::new(SESSION)
+        .push("state IN ('pending', 'starting', 'running', 'failed') AND owner_id = ")
+        .push_bind(user.to_string())
+        .build()
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+    let mut events = Vec::new();
+    for row in &rows {
+        let session = session_of(row)?;
+        let (t, code, kind) = match session.state {
+            SessionState::Pending => (
+                Transition::T16,
+                Reason::DeleteRequested,
+                AuditKind::SessionDeleted,
+            ),
+            state => (
+                Transition::for_stop(state)?,
+                Reason::StopRequestedByAdministrator,
+                AuditKind::SessionStopped,
+            ),
+        };
+        let mut event = NewAuditEvent::new(kind, actor, Outcome::Success).about(session.id);
+        if kind == AuditKind::SessionStopped {
+            event = event
+                .with("generation", session.generation)
+                .with("reason", code.as_str());
+        }
+        if actor.kind == ActorKind::Anonymous {
+            event = event.with("via", "command");
+        } else if actor.id != Some(user) {
+            event = event.with("owner", user.to_string());
+        }
+        let change = SessionChange {
+            id: session.id,
+            row_version: session.row_version,
+            step: Step::Transition(
+                t,
+                StateReason {
+                    code,
+                    detail: code.sentence().to_owned(),
+                },
+            ),
+            actor: EventActor {
+                kind: LifecycleActor::Administrator,
+                id: actor.id,
+            },
+            event_id: SessionEventId::new(),
+            intent: None,
+            object: None,
+            end_content_access: Some(
+                if t == Transition::T16 {
+                    "delete"
+                } else {
+                    "stop"
+                }
+                .into(),
+            ),
+            revoke_agent: t == Transition::T16,
+        };
+        change_in(tx, change, now).await?;
+        events.push(event);
+    }
+    Ok(events)
+}
+
 impl SqliteStore {
     async fn one_session(&self, by: &'static str, value: String) -> Result<Option<Session>> {
         QueryBuilder::new(SESSION)
@@ -360,86 +529,11 @@ impl SqliteStore {
         now: Timestamp,
     ) -> Result<Option<Session>> {
         let mut tx = self.begin_under_lease().await?;
-        let row = QueryBuilder::new(SESSION)
-            .push("id = ")
-            .push_bind(change.id.to_string())
-            .push(" AND row_version = ")
-            .push_bind(change.row_version)
-            .build()
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db)?;
-        let Some(row) = row else { return Ok(None) };
-        let mut session = session_of(&row)?;
-        let (state, code) = (session.state, session.reason.code);
-        let resumed = matches!(change.step, Step::Transition(Transition::T15, _));
-        if let Step::Transition(t, reason) = change.step.clone() {
-            transition(&mut tx, &mut session, t, reason, &change, now).await?;
-        } else {
-            step_aside(&mut session, &change)?;
+        let session = change_in(&mut tx, change, now).await?;
+        if session.is_some() {
+            finish(tx, events, now).await?;
         }
-        if let Some(object) = change.object.as_ref().filter(|_| !resumed) {
-            update_object(&mut tx, session.id, object, now).await?;
-        }
-        if change.revoke_agent || resumed {
-            sqlx::query(
-                "UPDATE agent_credentials SET revoked_at = ?
-                 WHERE session_id = ? AND revoked_at IS NULL",
-            )
-            .bind(now.millis())
-            .bind(session.id.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        }
-        if let Some(cause) = &change.end_content_access {
-            sqlx::query(
-                "UPDATE content_cookies SET revoked_at = ?, revoked_cause = ?
-                 WHERE session_id = ? AND revoked_at IS NULL",
-            )
-            .bind(now.millis())
-            .bind(cause)
-            .bind(session.id.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        }
-        session.row_version += 1;
-        sqlx::query(
-            "UPDATE sessions SET state = ?, state_reason = ?, generation = ?, intent = ?,
-                 intent_at = ?, intent_actor = ?, intent_attempts = ?, intent_last_error = ?,
-                 state_changed_at = ?, row_version = ?
-             WHERE id = ?",
-        )
-        .bind(session.state.as_str())
-        .bind(json(&session.reason)?)
-        .bind(session.generation)
-        .bind(session.intent.as_str())
-        .bind(session.intent_at.map(Timestamp::millis))
-        .bind(maybe_json(session.intent_actor.as_ref())?)
-        .bind(session.intent_attempts)
-        .bind(maybe_json(session.intent_last_error.as_ref())?)
-        .bind(session.state_changed_at.millis())
-        .bind(session.row_version)
-        .bind(session.id.to_string())
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-        if state != session.state || code != session.reason.code {
-            let event = SessionEvent {
-                id: change.event_id,
-                session_id: session.id,
-                at: now,
-                from_state: Some(state),
-                to_state: session.state,
-                reason: session.reason.code,
-                actor: change.actor,
-                generation: session.generation,
-            };
-            insert_event(&mut tx, &event).await?;
-        }
-        finish(tx, events, now).await?;
-        Ok(Some(session))
+        Ok(session)
     }
 
     async fn create(&self, new: NewSession, events: Events, now: Timestamp) -> Result<()> {

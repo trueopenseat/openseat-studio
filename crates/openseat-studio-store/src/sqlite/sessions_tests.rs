@@ -581,3 +581,60 @@ async fn findings_change_with_their_events() {
     assert_eq!(count(&store, "SELECT COUNT(*) FROM audit_events").await, 1);
     store.close().await;
 }
+
+/// DL-308: what a disabled or deleted user has is stopped or deleted with the
+/// change itself, also by a command that holds no lease.
+#[tokio::test]
+async fn the_sessions_of_a_user_end_with_the_user() {
+    use LifecycleActor as A;
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let owner = UserId::new();
+    let pending = created(&store, owner).await;
+    let mut starting = created(&store, owner).await;
+    starting = go(
+        &store,
+        &starting,
+        Transition::T2,
+        Reason::CreatingSession,
+        A::System,
+    )
+    .await;
+    let other = created(&store, UserId::new()).await;
+    let mut done = created(&store, owner).await;
+    done = go(
+        &store,
+        &done,
+        Transition::T16,
+        Reason::DeleteRequested,
+        A::User,
+    )
+    .await;
+
+    let mut tx = store.begin().await.unwrap();
+    let events = end_sessions_of(&mut tx, owner, Actor::ANONYMOUS, NOW)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|e| e.detail["via"] == "command"));
+    finish(tx, events, NOW).await.unwrap();
+
+    let now = |s: &Session| {
+        let id = s.id;
+        let store = &store;
+        async move { store.session(id).await.unwrap().unwrap() }
+    };
+    assert_eq!(now(&pending).await.state, SessionState::Deleting);
+    let stopping = now(&starting).await;
+    assert_eq!(
+        (stopping.state, stopping.reason.code, stopping.intent),
+        (
+            SessionState::Stopping,
+            Reason::StopRequestedByAdministrator,
+            Intent::Stop
+        )
+    );
+    assert_eq!(now(&other).await, other);
+    assert_eq!(now(&done).await, done);
+    store.close().await;
+}

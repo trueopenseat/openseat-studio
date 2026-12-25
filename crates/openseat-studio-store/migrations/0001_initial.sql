@@ -292,6 +292,7 @@ CREATE TABLE audit_events (
     source_addr TEXT,
     detail TEXT NOT NULL
 );
+CREATE INDEX audit_events_time ON audit_events (created_at);
 
 -- Events are added and never changed, but for the cleanup of the retention.
 CREATE TRIGGER audit_events_no_update BEFORE UPDATE ON audit_events

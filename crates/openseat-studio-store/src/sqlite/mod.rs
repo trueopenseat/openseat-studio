@@ -6,6 +6,7 @@
 
 mod agent_credentials;
 mod audit;
+mod cleanup;
 mod content_cookies;
 mod idempotency;
 mod installation;
@@ -121,6 +122,82 @@ impl SqliteStore {
         }
     }
 
+    /// Opens the file for `check` and the dry run: it reads, takes no lock,
+    /// and leaves no file beside it. A write fails.
+    pub async fn open_for_check(path: &Path) -> Result<Self> {
+        Self::open_existing(options_for_check(path)?, 1).await
+    }
+
+    /// Opens the file for a command on the server host, which may run beside
+    /// the server (DL-305). It never makes the file, never changes the schema
+    /// and takes no lease, so the changes that need one are refused.
+    pub async fn open_beside(path: &Path, busy_timeout: Duration) -> Result<Self> {
+        if !path.is_file() {
+            return Err(start_first());
+        }
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true)
+            .busy_timeout(busy_timeout);
+        // The second connection serves a read beside an open change.
+        let store = Self::open_existing(options, 2).await?;
+        let judged = async {
+            let row = sqlx::query("SELECT version, min_binary_version FROM schema_version")
+                .fetch_one(&store.writer)
+                .await
+                .map_err(db)?;
+            let found: i64 = row.try_get("version").map_err(db)?;
+            let oldest: String = row.try_get("min_binary_version").map_err(db)?;
+            match found.cmp(&MIGRATIONS.last().map_or(0, |m| m.version)) {
+                std::cmp::Ordering::Less => Err(start_first()),
+                std::cmp::Ordering::Equal => Ok(()),
+                std::cmp::Ordering::Greater => newer_is_served(found, &oldest),
+            }
+        };
+        match judged.await {
+            Ok(()) => Ok(store),
+            Err(error) => {
+                store.close().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// One pool that serves as the writer and as the readers.
+    async fn open_existing(options: SqliteConnectOptions, connections: u32) -> Result<Self> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(connections)
+            .connect_with(options)
+            .await
+            .map_err(db)?;
+        // A file that no server has finished to make has no installation.
+        let id: std::result::Result<String, _> =
+            sqlx::query_scalar("SELECT installation_id FROM meta")
+                .fetch_one(&pool)
+                .await;
+        let installation = match id {
+            Ok(id) => InstallationId::parse(&id).map_err(unavailable),
+            Err(error) => {
+                tracing::warn!(%error, "the store has no installation");
+                Err(start_first())
+            }
+        };
+        match installation {
+            Ok(installation) => Ok(Self {
+                writer: pool.clone(),
+                readers: pool,
+                lock: Arc::new(Mutex::new(None)),
+                installation,
+                epoch: Arc::new(AtomicI64::new(0)),
+            }),
+            Err(error) => {
+                close_pool(&pool).await;
+                Err(error)
+            }
+        }
+    }
+
     /// Closes every connection and then gives the lock up.
     pub async fn close(&self) {
         close_pool(&self.readers).await;
@@ -228,6 +305,25 @@ async fn close_pool(pool: &SqlitePool) {
     pool.close().await;
 }
 
+fn start_first() -> Error {
+    Error::new(
+        ErrorCode::StoreUnavailable,
+        "There is no store of this version yet. Start the server first.",
+    )
+}
+
+/// Whether this program may serve a store that is newer than itself
+/// (DATA-03).
+fn newer_is_served(found: i64, oldest: &str) -> Result<()> {
+    if version(PROGRAM) < version(oldest) {
+        return Err(Error::of(ErrorCode::StoreSchemaNewer)
+            .with("store_version", found)
+            .with("min_binary_version", oldest)
+            .with("binary_version", PROGRAM));
+    }
+    Ok(())
+}
+
 /// `1.2.3` as numbers. A version of another form is the lowest.
 fn version(text: &str) -> (u64, u64, u64) {
     let mut parts = text.split(['.', '-', '+']).map(|p| p.parse().unwrap_or(0));
@@ -262,12 +358,7 @@ async fn migrate(writer: &SqlitePool, now: Timestamp) -> Result<InstallationId> 
         let oldest: String = row
             .map_or(Ok(String::new()), |r| r.try_get("min_binary_version"))
             .map_err(db)?;
-        if version(PROGRAM) < version(&oldest) {
-            return Err(Error::of(ErrorCode::StoreSchemaNewer)
-                .with("store_version", from)
-                .with("min_binary_version", oldest)
-                .with("binary_version", PROGRAM));
-        }
+        newer_is_served(from, &oldest)?;
         tracing::warn!(
             store = from,
             program = known,

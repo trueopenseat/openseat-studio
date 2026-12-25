@@ -43,8 +43,9 @@ repository! {
         fn renew_lease(lease: Lease, ttl: std::time::Duration, now: Timestamp) -> bool;
         /// Ends the lease at an orderly stop.
         fn release_lease(lease: Lease, now: Timestamp) -> ();
-        /// Deletes what its retention has let go (DATA-06). Gives the number
-        /// of rows by table.
+        /// Ends the sign-in sessions past their limit and deletes what its
+        /// retention has let go, in small transactions (DATA-06). Gives the
+        /// number of rows by table.
         fn clean_up(retention: Retention, now: Timestamp) -> Vec<(String, u64)>;
     }
 

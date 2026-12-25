@@ -450,6 +450,9 @@ pub struct AuditFilter {
 pub struct Retention {
     /// `None` while the hold is on.
     pub audit: Option<std::time::Duration>,
+    /// The absolute limit of a sign-in session. It decides the reason word of
+    /// one that is ended here.
+    pub session_max: std::time::Duration,
     pub session_tombstone: std::time::Duration,
     pub sign_in_session: std::time::Duration,
     pub token: std::time::Duration,

@@ -1,0 +1,243 @@
+use super::super::tests::{Dir, TTL};
+use super::*;
+use crate::repo::{Audit, Installation};
+use openseat_studio_types::error::ErrorCode;
+use openseat_studio_types::id::InstanceId;
+
+const DAY: Duration = Duration::from_secs(86_400);
+/// Day 100 of the clock.
+const NOW: Timestamp = Timestamp::from_millis(100 * 86_400_000);
+
+const KEEP: Retention = Retention {
+    audit: Some(Duration::from_secs(50 * 86_400)),
+    session_max: Duration::from_secs(7 * 86_400),
+    session_tombstone: Duration::from_secs(7 * 86_400),
+    sign_in_session: Duration::from_secs(30 * 86_400),
+    token: Duration::from_secs(30 * 86_400),
+    deleted_user_name: Duration::from_secs(20 * 86_400),
+};
+
+async fn leased(dir: &Dir) -> SqliteStore {
+    let store = dir.open().await.unwrap();
+    store
+        .take_lease(InstanceId::new(), TTL, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+}
+
+async fn texts(store: &SqliteStore, sql: &'static str) -> Vec<String> {
+    sqlx::query_scalar(sql)
+        .fetch_all(&store.readers)
+        .await
+        .unwrap()
+}
+
+/// SIGN-08: the reason word says which limit passed.
+#[tokio::test]
+async fn sign_ins_past_their_limit_are_ended_and_later_deleted() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    store
+        .seed(
+            "INSERT INTO sign_in_sessions (id, id_hash, user_id, method, created_at, auth_time,
+                 last_active_at, expires_at, ended_at, end_reason, groups, roles)
+             SELECT column1, column1, 'u', 'local', column2 * 86400000, 0, 0, column3 * 86400000,
+                 column4 * 86400000, NULL, '[]', '[]'
+             FROM (VALUES ('absolute', 90, 97, NULL), ('idle', 99, 100, NULL),
+                          ('live', 99, 101, NULL), ('old', 60, 67, 70), ('kept', 60, 67, 71))",
+        )
+        .await
+        .unwrap();
+    let done = store.clean_up(KEEP, NOW).await.unwrap();
+    assert_eq!(
+        done,
+        [
+            ("sign_in_sessions_ended".to_owned(), 2),
+            ("sign_in_sessions".to_owned(), 1)
+        ]
+    );
+    let left = "SELECT id || ' ' || COALESCE(end_reason, '-') FROM sign_in_sessions ORDER BY id";
+    assert_eq!(
+        texts(&store, left).await,
+        ["absolute absolute", "idle idle", "kept -", "live -"]
+    );
+    let events = "SELECT kind || ' ' || actor_kind || ' ' || subject_id || ' ' || reason
+                  FROM audit_events ORDER BY subject_id";
+    assert_eq!(
+        texts(&store, events).await,
+        [
+            "sign_in_session.ended system absolute absolute",
+            "sign_in_session.ended system idle idle"
+        ]
+    );
+    assert!(store.clean_up(KEEP, NOW).await.unwrap().is_empty());
+    store.close().await;
+}
+
+#[tokio::test]
+async fn short_lived_rows_go_when_their_time_has_passed() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    store
+        .seed(
+            "INSERT INTO api_tokens (id, user_id, label, scopes, secret_hash, created_at, expires_at, revoked_at)
+             SELECT column1, 'u', '', '[]', '', 0, column2 * 86400000, column3 * 86400000
+             FROM (VALUES ('expired', 70, NULL), ('revoked', 200, 70), ('recent', 71, NULL), ('live', 200, NULL));
+             INSERT INTO device_grants (id, device_code_hash, scopes, label, source_address, state,
+                 created_at, expires_at, poll_interval)
+             SELECT column1, column1, '[]', '', '', 'pending', 0, column2 * 86400000, 5
+             FROM (VALUES ('gone', 100), ('live', 101));
+             INSERT INTO idempotency_keys (principal_id, operation, key, request_digest, answer, expires_at)
+             VALUES ('u', 'o', 'gone', '', '{}', 100 * 86400000), ('u', 'o', 'live', '', '{}', 101 * 86400000);
+             INSERT INTO flow_steps (id_hash, kind, source_address, created_at, expires_at, \"values\")
+             VALUES ('gone', 'handoff', '', 0, 100 * 86400000 - 600000, '{}'),
+                    ('counted', 'handoff', '', 0, 100 * 86400000 - 599999, '{}');
+             INSERT INTO sign_in_throttle (kind, subject, failures)
+             VALUES ('pair', 'gone', '[1, 2]'), ('pair', 'empty', '[]'),
+                    ('pair', 'live', '[1, ' || (100 * 86400000 - 1000) || ']');
+             INSERT INTO deleted_users (user_id, name, deleted_at, deleting_actor_kind,
+                 home_cleanup_state, home_cleanup_deadline, home_cleanup)
+             VALUES ('old', 'ada', 80 * 86400000, 'user', '', 0, '[]'),
+                    ('new', 'bob', 81 * 86400000, 'user', '', 0, '[]');",
+        )
+        .await
+        .unwrap();
+    store.clean_up(KEEP, NOW).await.unwrap();
+    for (sql, left) in [
+        (
+            "SELECT id FROM api_tokens ORDER BY id",
+            vec!["live", "recent"],
+        ),
+        ("SELECT id FROM device_grants", vec!["live"]),
+        ("SELECT key FROM idempotency_keys", vec!["live"]),
+        ("SELECT id_hash FROM flow_steps", vec!["counted"]),
+        ("SELECT subject FROM sign_in_throttle", vec!["live"]),
+        (
+            "SELECT user_id || ' ' || COALESCE(name, '-') FROM deleted_users ORDER BY user_id",
+            vec!["new bob", "old -"],
+        ),
+    ] {
+        assert_eq!(texts(&store, sql).await, left, "{sql}");
+    }
+    store.close().await;
+}
+
+#[tokio::test]
+async fn a_tombstone_goes_with_every_row_that_names_it() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    store
+        .seed(
+            "INSERT INTO sessions (id, owner_id, spec, backend, handle, state, state_reason,
+                 generation, intent, intent_attempts, created_at, state_changed_at, row_version)
+             SELECT column1, 'u', '{}', 'local', column1, column2, '{}', 1, 'none', 0, 0,
+                 column3 * 86400000, 1
+             FROM (VALUES ('gone', 'deleted', 93), ('recent', 'deleted', 94), ('stopped', 'stopped', 1));
+             INSERT INTO session_objects (session_id, generation, backend, object_name, needs, status, created_at)
+             SELECT id, 1, 'local', id, '[]', 'removed', 0 FROM sessions;
+             INSERT INTO session_events (id, session_id, at, to_state, reason, actor_kind, generation)
+             SELECT id, id, 0, 'pending', 'queued', 'user', 1 FROM sessions;
+             INSERT INTO agent_credentials (id, session_id, generation, kind, secret_hash, lookup, expires_at)
+             SELECT id, id, 1, 'launch', x'00', x'00', 0 FROM sessions;
+             INSERT INTO content_cookies (id_hash, user_id, session_id, generation, host_form,
+                 sign_in_session_id, created_at, expires_at)
+             SELECT id, 'u', id, 1, 'session', 's', 0, 200 * 86400000 FROM sessions;
+             INSERT INTO session_startup_log (session_id, generation, tail, truncated, updated_at)
+             SELECT id, 1, '[]', 0, 0 FROM sessions;",
+        )
+        .await
+        .unwrap();
+    store.clean_up(KEEP, NOW).await.unwrap();
+    for sql in [
+        "SELECT id FROM sessions ORDER BY 1",
+        "SELECT session_id FROM session_objects ORDER BY 1",
+        "SELECT session_id FROM session_events ORDER BY 1",
+        "SELECT session_id FROM agent_credentials ORDER BY 1",
+        "SELECT session_id FROM content_cookies ORDER BY 1",
+        "SELECT session_id FROM session_startup_log ORDER BY 1",
+    ] {
+        assert_eq!(texts(&store, sql).await, ["recent", "stopped"], "{sql}");
+    }
+    store.close().await;
+}
+
+/// AUDT-04: old events go, names go earlier, and the hold keeps both.
+#[tokio::test]
+async fn the_audit_log_records_its_own_shortening() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let named = |kind, member: &str| {
+        vec![
+            NewAuditEvent::new(kind, Actor::SYSTEM, Outcome::Success)
+                .with(member, "ada")
+                .with("uid", 7),
+        ]
+    };
+    let day = |n: u32| Timestamp::from_millis(0).plus(DAY * n);
+    for (kind, member, at) in [
+        (AuditKind::IdentityPinned, "name", 49),
+        (AuditKind::IdentityPinned, "name", 60),
+        (AuditKind::SignInSessionCreated, "account_key", 61),
+        (AuditKind::IdentityPinned, "name", 90),
+    ] {
+        store.record(named(kind, member), day(at)).await.unwrap();
+    }
+    let hold = Retention {
+        audit: None,
+        ..KEEP
+    };
+    assert!(store.clean_up(hold, NOW).await.unwrap().is_empty());
+
+    let done = store.clean_up(KEEP, NOW).await.unwrap();
+    assert_eq!(
+        done,
+        [
+            ("audit_events".to_owned(), 1),
+            ("audit_names".to_owned(), 2)
+        ]
+    );
+    let rows = texts(
+        &store,
+        "SELECT seq || ' ' || detail FROM audit_events ORDER BY seq",
+    )
+    .await;
+    assert_eq!(rows.len(), 4);
+    assert!(rows[0].starts_with("2 ") && rows[0].contains("\"name\":null"));
+    assert!(rows[0].contains("\"uid\":7"));
+    assert!(rows[1].contains("\"account_key\":null") && !rows[1].contains("\"name\""));
+    assert!(rows[2].contains("\"name\":\"ada\""));
+    assert!(rows[3].contains("\"purged_count\":1") && rows[3].contains("purged_before"));
+    // The mark is gone with the transaction.
+    assert!(store.seed("DELETE FROM audit_events").await.is_err());
+    assert!(store.clean_up(KEEP, NOW).await.unwrap().is_empty());
+    store.close().await;
+}
+
+#[tokio::test]
+async fn more_rows_than_one_batch_all_go() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    store
+        .seed(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500)
+             INSERT INTO idempotency_keys (principal_id, operation, key, request_digest, answer, expires_at)
+             SELECT 'u', 'o', i, '', '{}', 1 FROM n",
+        )
+        .await
+        .unwrap();
+    let done = store.clean_up(KEEP, NOW).await.unwrap();
+    assert_eq!(done, [("idempotency_keys".to_owned(), 2500)]);
+    store.close().await;
+}
+
+/// DATA-06: the cleanup is a task of the instance that holds the lease.
+#[tokio::test]
+async fn an_instance_without_the_lease_cleans_nothing() {
+    let dir = Dir::new();
+    let store = dir.open().await.unwrap();
+    let error = store.clean_up(KEEP, NOW).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::StoreLeaseHeld);
+    store.close().await;
+}

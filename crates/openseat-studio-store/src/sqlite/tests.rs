@@ -183,3 +183,56 @@ async fn check_leaves_no_file_behind() {
     pool.close().await;
     assert_eq!(names(), before);
 }
+
+/// DL-305: a command of the host works beside the server and never makes or
+/// changes a store.
+#[tokio::test]
+async fn a_host_command_opens_a_store_that_a_server_made() {
+    let dir = Dir::new();
+    let wait = Duration::from_secs(5);
+    let error = SqliteStore::open_beside(&dir.file(), wait)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, ErrorCode::StoreUnavailable);
+    assert!(!dir.file().exists());
+
+    let server = dir.open().await.unwrap();
+    server
+        .take_lease(InstanceId::new(), TTL, NOW)
+        .await
+        .unwrap();
+    let command = SqliteStore::open_beside(&dir.file(), wait).await.unwrap();
+    assert_eq!(
+        command.installation_id().await.unwrap(),
+        server.installation_id().await.unwrap()
+    );
+    command.record(vec![event()], NOW).await.unwrap();
+    server.record(vec![event()], NOW).await.unwrap();
+    assert!(command.begin_under_lease().await.is_err());
+    command.close().await;
+    let check = SqliteStore::open_for_check(&dir.file()).await.unwrap();
+    assert!(check.facts().await.unwrap().lease.is_some());
+    assert!(check.record(vec![event()], NOW).await.is_err());
+    check.close().await;
+
+    for (sql, code) in [
+        ("UPDATE schema_version SET version = 99", None),
+        (
+            "UPDATE schema_version SET min_binary_version = '99.0.0'",
+            Some(ErrorCode::StoreSchemaNewer),
+        ),
+        (
+            "UPDATE schema_version SET version = 0",
+            Some(ErrorCode::StoreUnavailable),
+        ),
+    ] {
+        server.seed(sql).await.unwrap();
+        let opened = SqliteStore::open_beside(&dir.file(), wait).await;
+        assert_eq!(opened.as_ref().err().map(|e| e.code), code, "{sql}");
+        if let Ok(store) = opened {
+            store.close().await;
+        }
+    }
+    server.close().await;
+}
