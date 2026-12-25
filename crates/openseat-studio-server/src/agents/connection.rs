@@ -194,11 +194,11 @@ pub(super) async fn run(
     drop(claim);
 }
 
-struct Connection<'a> {
-    shared: &'a Arc<Shared>,
+pub(super) struct Connection<'a> {
+    pub(super) shared: &'a Arc<Shared>,
     events: &'a dyn Events,
     peer: Peer,
-    session: Session,
+    pub(super) session: Session,
     /// The newest secret that the agent is known to hold, or was just given
     /// in `welcome`. The connection ends when it is revoked.
     current: AgentCredential,
@@ -284,7 +284,7 @@ impl Connection<'_> {
         }
     }
 
-    fn now(&self) -> Timestamp {
+    pub(super) fn now(&self) -> Timestamp {
         self.shared.clock.now()
     }
 
@@ -381,6 +381,7 @@ impl Connection<'_> {
             // The systemd backend is the only one of this stage, and its
             // sessions share the network of the host.
             shared_loopback: true,
+            ssh: self.ssh_rules().await?,
         };
         self.write(&ServerFrame::Welcome(Box::new(welcome))).await?;
         let streams = usize::try_from(config.max_streams).unwrap_or(usize::MAX);
@@ -452,11 +453,15 @@ impl Connection<'_> {
                 self.is_new(seq.seq);
                 self.write(&ServerFrame::HeartbeatAck(seq)).await?;
             }
-            Some(report) if report.seq().is_some_and(|seq| self.is_new(seq)) => {
-                self.events
-                    .reported(self.session.id, self.session.generation, bounded(report))
-                    .await?;
-            }
+            Some(report) if report.seq().is_some_and(|seq| self.is_new(seq)) => match report {
+                AgentFrame::SshHostKey(key) => self.ssh_host_key(&key.public_key)?,
+                AgentFrame::SshEvent(event) => self.ssh_event(event).await?,
+                report => {
+                    self.events
+                        .reported(self.session.id, self.session.generation, bounded(report))
+                        .await?;
+                }
+            },
             Some(_) => {}
         }
         self.rotate_when_due().await

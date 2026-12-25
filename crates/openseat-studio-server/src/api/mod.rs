@@ -10,6 +10,7 @@ pub mod description;
 mod ports;
 pub mod request;
 mod sessions;
+mod ssh;
 mod standing;
 mod users;
 
@@ -109,6 +110,7 @@ pub fn routes() -> Router<App> {
         }
     }
     router
+        .route(ssh::STREAM, on(MethodFilter::GET, ssh::stream))
         .method_not_allowed_fallback(nothing_here)
         .route("/api", any(nothing_here))
         .route("/api/{*rest}", any(nothing_here))
@@ -176,6 +178,11 @@ async fn serve(
         _ => operation.success,
     };
     let answer = async {
+        if operation.id == "ssh.connect" {
+            let body = request::read_body(body, request::MAX_BODY).await;
+            let call = Call::new(operation, request_id, None, path, head, body);
+            return ssh::connect(&app, call).await;
+        }
         let mut who = None;
         if operation.access != Access::Public {
             who = Some(admit(&app, &head.headers, origin(&head.extensions)?).await?);
@@ -199,6 +206,9 @@ async fn serve(
         // refused change costs only that judgement.
         if let Some(changed) = changed {
             app.access_changed(changed);
+        } else if operation.id == "token.revoke" {
+            // No connection of a browser stands on a token.
+            app.rights.send_replace(());
         }
         answer
     };

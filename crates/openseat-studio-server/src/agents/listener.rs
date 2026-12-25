@@ -132,7 +132,8 @@ pub(super) async fn serve(shared: &Arc<Shared>, events: &Arc<dyn Events>) -> Res
             }
             _ = tick.tick() => {
                 let now = shared.clock.now();
-                let over = lock(&shared.refusals).ended(now);
+                let mut over = lock(&shared.refusals).ended(now);
+                over.extend(lock(&shared.ssh_refusals).ended(now));
                 admission::record(shared, over, now).await;
             }
             () = asked_to_end(&mut ending) => break,
@@ -141,7 +142,8 @@ pub(super) async fn serve(shared: &Arc<Shared>, events: &Arc<dyn Events>) -> Res
     drop(socket);
     let all = async { while connections.join_next().await.is_some() {} };
     let _ = tokio::time::timeout(END_WAIT, all).await;
-    let rest = lock(&shared.refusals).all();
+    let mut rest = lock(&shared.refusals).all();
+    rest.extend(lock(&shared.ssh_refusals).all());
     admission::record(shared, rest, shared.clock.now()).await;
     Ok(())
 }
@@ -252,37 +254,47 @@ async fn answer(
     }) {
         return Err(Error::of(ErrorCode::AgentVersionUnsupported));
     }
-    let key = one(headers, header::SEC_WEBSOCKET_KEY);
+    let response = switching(request.version(), headers, AGENT_SUBPROTOCOL)?;
+    let bearer = one(headers, header::AUTHORIZATION)
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(Secret::new);
+    let agent = admission::admit(shared, bearer.as_ref(), peer).await?;
+    Ok(Some((agent, response)))
+}
+
+/// The head that upgrades to a WebSocket with this subprotocol, where the
+/// request asks for a WebSocket.
+pub(crate) fn switching(
+    version: http::Version,
+    asked: &HeaderMap,
+    protocol: &'static str,
+) -> Result<Response<Body>> {
     let upgrade = |word: &str| word.eq_ignore_ascii_case("upgrade");
     let websocket = |word: &str| word.eq_ignore_ascii_case("websocket");
     let (Some(key), true) = (
-        key,
-        request.version() == http::Version::HTTP_11
-            && lists(headers, header::CONNECTION, upgrade)
-            && lists(headers, header::UPGRADE, websocket)
-            && one(headers, header::SEC_WEBSOCKET_VERSION) == Some("13"),
+        one(asked, header::SEC_WEBSOCKET_KEY),
+        version == http::Version::HTTP_11
+            && lists(asked, header::CONNECTION, upgrade)
+            && lists(asked, header::UPGRADE, websocket)
+            && one(asked, header::SEC_WEBSOCKET_VERSION) == Some("13"),
     ) else {
         return Err(Error::new(
             ErrorCode::RequestInvalid,
             "This is not a WebSocket handshake.",
         ));
     };
-    let bearer = one(headers, header::AUTHORIZATION)
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .map(Secret::new);
-    let agent = admission::admit(shared, bearer.as_ref(), peer).await?;
-    let mut response = status(StatusCode::SWITCHING_PROTOCOLS);
     let accept = HeaderValue::from_str(&derive_accept_key(key.as_bytes()))
         .map_err(|_| Error::of(ErrorCode::InternalUnexpected))?;
+    let mut response = status(StatusCode::SWITCHING_PROTOCOLS);
     let headers = response.headers_mut();
     headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
     headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
     headers.insert(header::SEC_WEBSOCKET_ACCEPT, accept);
     headers.insert(
         header::SEC_WEBSOCKET_PROTOCOL,
-        HeaderValue::from_static(AGENT_SUBPROTOCOL),
+        HeaderValue::from_static(protocol),
     );
-    Ok(Some((agent, response)))
+    Ok(response)
 }
 
 fn status(status: StatusCode) -> Response<Body> {
@@ -305,7 +317,7 @@ fn refused(error: &Error, request_id: RequestId) -> Response<Body> {
 }
 
 /// The value of a header that stands once.
-fn one(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+pub(crate) fn one(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     match (values.next(), values.next()) {
         (Some(value), None) => value.to_str().ok(),
@@ -314,7 +326,11 @@ fn one(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
 }
 
 /// Whether a member of a list header is wanted.
-fn lists(headers: &HeaderMap, name: header::HeaderName, wanted: impl Fn(&str) -> bool) -> bool {
+pub(crate) fn lists(
+    headers: &HeaderMap,
+    name: header::HeaderName,
+    wanted: impl Fn(&str) -> bool,
+) -> bool {
     headers
         .get_all(name)
         .iter()

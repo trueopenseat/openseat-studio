@@ -204,7 +204,7 @@ fn a_part_of_a_later_stage_is_refused_by_name() {
 
 #[test]
 fn the_ssh_section_is_read_and_has_ranges() {
-    let read = |more: &str| Config::parse(&format!("{BASE}{more}")).unwrap();
+    let read = |more: &str| Config::parse(&format!("{SMALL}{more}")).unwrap();
     let ssh = read("").ssh;
     assert!(ssh.enabled && ssh.allow_direct_tcpip && !ssh.agent_forwarding);
     assert_eq!(ssh.max_connections_per_session, 8);

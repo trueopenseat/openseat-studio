@@ -1,11 +1,13 @@
 //! The agent that runs in every session as the person, and the channel that
 //! joins it to the server.
 //!
-//! [`channel`] is for both ends. The rest is the agent itself and needs the
+//! [`channel`] is for both ends, and [`carry`] takes the bytes of SSH from the
+//! command line to the server. The rest is the agent itself and needs the
 //! feature `session`.
 
 #![warn(missing_docs)]
 
+pub mod carry;
 pub mod channel;
 
 #[cfg(feature = "session")]

@@ -78,7 +78,7 @@ impl Standing {
 
     /// Whether the right still stands. A store that does not answer is asked
     /// once more, and then it is a no.
-    async fn stands(&self) -> bool {
+    pub(super) async fn stands(&self) -> bool {
         for pause in [None, Some(RETRY)] {
             if let Some(pause) = pause {
                 sleep(pause).await;
@@ -92,6 +92,14 @@ impl Standing {
             }
         }
         false
+    }
+
+    /// Waits until a right may have ended, at most so long.
+    pub(super) async fn may_have_changed(&mut self, at_most: Duration) {
+        tokio::select! {
+            () = sleep(at_most) => {}
+            _ = self.changed.changed() => {}
+        }
     }
 
     /// Waits until the answer must end before its last line.
@@ -109,10 +117,7 @@ impl Standing {
     async fn ended(mut self, judging: Arc<AtomicBool>) {
         let interval = self.app.config.content.websocket_recheck_interval.std();
         loop {
-            tokio::select! {
-                () = sleep(interval) => {}
-                _ = self.changed.changed() => {}
-            }
+            self.may_have_changed(interval).await;
             judging.store(true, Ordering::Relaxed);
             if !self.stands().await {
                 return;

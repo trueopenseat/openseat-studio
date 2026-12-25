@@ -346,6 +346,8 @@ pub enum FlowStepKind {
     Handoff,
     /// A sign-in on its way through a provider.
     Oidc,
+    /// The way for the bytes of one SSH connection.
+    SshStream,
 }
 
 /// The host account that a user has on a backend.

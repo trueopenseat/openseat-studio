@@ -356,6 +356,7 @@ async fn add_step(tx: &mut SqliteConnection, step: &FlowStep) -> Result<()> {
         FlowStepKind::PasswordChange => "password_change",
         FlowStepKind::Handoff => "handoff",
         FlowStepKind::Oidc => "oidc",
+        FlowStepKind::SshStream => "ssh_stream",
     })
     .bind(step.user_id.map(|id| id.to_string()))
     .bind(&step.source_address)

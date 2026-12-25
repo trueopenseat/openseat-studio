@@ -6,8 +6,9 @@
 
 mod admission;
 mod connection;
-mod listener;
+pub(crate) mod listener;
 mod refusals;
+mod ssh;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -16,7 +17,7 @@ use openseat_studio_agent::channel::{self, ChannelStream, Mux};
 use openseat_studio_proxy::{ByteStream, Channels};
 use openseat_studio_store::Store;
 use openseat_studio_types::agent::{AgentFrame, RefusalReason, StopOrder, StreamOpen};
-use openseat_studio_types::audit::NewAuditEvent;
+use openseat_studio_types::audit::{AuditKind, NewAuditEvent};
 use openseat_studio_types::config::Config;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::SessionId;
@@ -24,6 +25,8 @@ use openseat_studio_types::launcher::{BoxFuture, Plan};
 use openseat_studio_types::session::Session;
 use openseat_studio_types::time::{Clock, Timestamp};
 use refusals::Refusals;
+use ssh::Lines;
+pub(crate) use ssh::{Line, SshStream};
 use std::collections::HashMap;
 use std::io;
 use std::pin::Pin;
@@ -78,7 +81,8 @@ struct Shared {
     /// The highest number of a report of each agent process. It outlives
     /// the connection, because an agent goes on counting.
     seen: Mutex<HashMap<SessionId, Seen>>,
-    refusals: Mutex<Refusals>,
+    refusals: Mutex<Refusals<u32>>,
+    ssh_refusals: Mutex<Refusals<Option<String>>>,
     /// Whether [`Agents::shut_down`] was called.
     ending: watch::Sender<bool>,
 }
@@ -88,6 +92,7 @@ struct Entry {
     orders: mpsc::UnboundedSender<Order>,
     /// Set while streams can be opened: from `welcome` to the end.
     open: Option<Open>,
+    ssh: Lines,
 }
 
 #[derive(Clone)]
@@ -132,6 +137,7 @@ impl Claim {
             generation,
             orders: sender,
             open: None,
+            ssh: Lines::default(),
         };
         entries.insert(session, entry);
         Ok(Self {
@@ -166,7 +172,8 @@ impl Agents {
                 clock,
                 entries: Mutex::default(),
                 seen: Mutex::default(),
-                refusals: Mutex::default(),
+                refusals: Mutex::new(Refusals::new(AuditKind::AgentRefused)),
+                ssh_refusals: Mutex::new(Refusals::new(AuditKind::SshRefused)),
                 ending: watch::Sender::new(false),
             }),
         }
@@ -212,6 +219,7 @@ impl Agents {
                 mux: Mux::start(io, channel::Role::Studio, 1).0,
                 streams: Arc::new(Semaphore::new(1)),
             }),
+            ssh: Lines::default(),
         };
         lock(&self.shared.entries).insert(session, entry);
     }

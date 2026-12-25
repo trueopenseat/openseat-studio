@@ -2,6 +2,7 @@
 
 use super::{Claim, Shared, lock};
 use openseat_studio_store::model::AgentCredential;
+use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::RequestId;
 use openseat_studio_types::secret::{AgentSecretKind, Secret, SecretHash};
@@ -129,22 +130,23 @@ pub(super) async fn refuse(
     peer: Peer,
 ) -> Error {
     let now = shared.clock.now();
-    let events = lock(&shared.refusals).note(peer.uid, row.session_id, code, peer.request_id, now);
+    let event = NewAuditEvent::new(AuditKind::AgentRefused, Actor::ANONYMOUS, Outcome::Denied)
+        .about(row.session_id)
+        .because(code)
+        .from_request(peer.request_id, None)
+        .with("refusal", code.as_str().trim_start_matches("agent."));
+    let events = lock(&shared.refusals).note(peer.uid, event, now);
     record(shared, events, now).await;
     tracing::info!(session = %row.session_id, uid = peer.uid, %code, "an agent was refused");
     Error::of(code)
 }
 
-pub(super) async fn record(
-    shared: &Shared,
-    events: Vec<openseat_studio_types::audit::NewAuditEvent>,
-    now: Timestamp,
-) {
+pub(super) async fn record(shared: &Shared, events: Vec<NewAuditEvent>, now: Timestamp) {
     if events.is_empty() {
         return;
     }
-    // The agent stays refused where the event cannot be written.
+    // What was refused stays refused where the event cannot be written.
     if let Err(error) = shared.store.record(events, now).await {
-        tracing::error!(%error, "the refusal of an agent is not in the audit log");
+        tracing::error!(%error, "what an agent or a connection did is not in the audit log");
     }
 }
