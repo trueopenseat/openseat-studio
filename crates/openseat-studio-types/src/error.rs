@@ -72,7 +72,7 @@ codes! {
     AgentLaunchTokenInvalid => "agent.launch_token_invalid", Some(401), Caller, "The launch token is not accepted.";
     AgentNotConnected => "agent.not_connected", Some(503), Environment, "The session's agent is not connected.";
     AgentProtocolError => "agent.protocol_error", None, Caller, "The agent connection broke the protocol and was closed.";
-    AgentStreamRefused => "agent.stream_refused", None, Caller, "The agent did not open the stream.";
+    AgentStreamRefused => "agent.stream_refused", Some(502), Caller, "The agent did not open the stream.";
     AgentVersionUnsupported => "agent.version_unsupported", Some(426), Caller, "The agent speaks no protocol version that this server supports.";
     AgentWrongSession => "agent.wrong_session", Some(403), Caller, "The agent does not belong to the session it named.";
     ApiVersionUnsupported => "api.version_unsupported", Some(404), Caller, "This API version does not exist or is no longer supported.";
