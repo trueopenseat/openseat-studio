@@ -20,12 +20,14 @@ use openseat_studio_types::agent::{AgentFrame, MAX_SSH_USER, SshEvent, SshHappen
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::id::RequestId;
 use openseat_studio_types::secret::random;
-use program::{Program, finish, pump_in, pump_out};
+use program::{Program, copy_in, finish, pump_in, pump_out};
 use russh::keys::PrivateKey;
 use russh::keys::ssh_key::certificate::Certificate;
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Session};
-use russh::{Channel, ChannelId, ChannelOpenFailure, Disconnect, MethodKind, MethodSet, Sig, SshId};
+use russh::{
+    Channel, ChannelId, ChannelOpenFailure, Disconnect, MethodKind, MethodSet, Sig, SshId,
+};
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -240,7 +242,11 @@ pub(crate) async fn serve(
         _ = &mut wait => None,
         () = sleep_until(deadline) => return late(),
     };
-    let user = if ended.is_none() { rules.user.as_str() } else { "" };
+    let user = if ended.is_none() {
+        rules.user.as_str()
+    } else {
+        ""
+    };
     let ended = match ended {
         Some(ended) => ended,
         None => {
@@ -690,14 +696,15 @@ impl Handler for Server {
                 }
             };
             reply.accept().await;
-            let (read, write) = channel.split();
+            let (mut read, write) = channel.split();
             let (from, to) = local.into_split();
-            // Each direction ends by itself, as in TCP.
+            // Each direction ends by itself, as in TCP. The client may leave
+            // the close to this side, so nothing waits for it.
             let output = async {
                 pump_out(from, &write, None, &activity).await;
                 let _ = write.eof().await;
             };
-            tokio::join!(pump_in(read, to), output);
+            tokio::join!(copy_in(&mut read, to), output);
             channels.lock().remove(&id);
             let _ = write.close().await;
         });

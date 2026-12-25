@@ -57,10 +57,7 @@ impl Destination {
             return Ok(vec![address]);
         }
         if host.eq_ignore_ascii_case("localhost") {
-            return Ok(vec![
-                Ipv4Addr::LOCALHOST.into(),
-                Ipv6Addr::LOCALHOST.into(),
-            ]);
+            return Ok(vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]);
         }
         let found = tokio::net::lookup_host((host, port)).await?;
         Ok(found.map(|a| a.ip()).collect())

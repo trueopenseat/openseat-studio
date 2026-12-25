@@ -12,8 +12,7 @@ use crate::{bootstrap, files, processes, ssh, streams};
 use openseat_studio_types::agent::{
     self, AgentFrame, AgentLogSource, AgentLogStream, Close, Credential, Dial, ExitReport, Hello,
     LogReport, MAX_LOG_FRAME, MAX_STREAMS, ReadyReport, Seq, ServerFrame, SshHostKey, StopOrder,
-    Welcome,
-    close,
+    Welcome, close,
 };
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::launcher::Plan;

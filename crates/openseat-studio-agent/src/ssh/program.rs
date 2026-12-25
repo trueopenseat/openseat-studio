@@ -25,9 +25,8 @@ use tokio::time::timeout;
 /// How long the terminal may be silent after the end of its shell.
 const LAST_OUTPUT: Duration = Duration::from_millis(200);
 
-/// Carries what the client sends to its end. It returns when the client has
-/// closed the channel.
-pub(super) async fn pump_in(mut read: ChannelReadHalf, mut to: impl AsyncWrite + Unpin) {
+/// Carries what the client sends, to its end or to that of the reader.
+pub(super) async fn copy_in(read: &mut ChannelReadHalf, mut to: impl AsyncWrite + Unpin) {
     while let Some(message) = read.wait().await {
         match message {
             ChannelMsg::Data { data } => {
@@ -40,7 +39,11 @@ pub(super) async fn pump_in(mut read: ChannelReadHalf, mut to: impl AsyncWrite +
         }
     }
     let _ = to.shutdown().await;
-    drop(to);
+}
+
+/// The same for a program. It returns when the client has closed the channel.
+pub(super) async fn pump_in(mut read: ChannelReadHalf, to: impl AsyncWrite + Unpin) {
+    copy_in(&mut read, to).await;
     // A reader that is gone must not stop the rest of the connection.
     while read.wait().await.is_some() {}
 }
@@ -69,7 +72,9 @@ pub(super) async fn pump_out(
 /// Tells how the program ended and closes the channel. `None` is a part of
 /// the agent itself that ended well.
 pub(super) async fn finish(write: &ChannelWriteHalf<Msg>, ended: Option<(Exit, &Handle)>) {
-    let signal = ended.as_ref().and_then(|(e, h)| Some((e.signal.as_deref()?, h)));
+    let signal = ended
+        .as_ref()
+        .and_then(|(e, h)| Some((e.signal.as_deref()?, h)));
     if let Some((name, handle)) = signal {
         let name = match name {
             "SIGHUP" => Sig::HUP,
