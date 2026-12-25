@@ -13,7 +13,12 @@ publish.workspace = true
 default = ["server"]
 # The server and the commands of its host. The package for laptops is built
 # without it (STK-07).
-server = ["dep:openseat-studio-auth", "dep:openseat-studio-server"]
+server = [
+    "dep:openseat-studio-auth",
+    "dep:openseat-studio-server",
+    "dep:openseat-studio-store",
+    "dep:rustix",
+]
 
 [[bin]]
 name = "openseat-studio"
@@ -30,6 +35,8 @@ tokio.workspace = true
 toml.workspace = true
 openseat-studio-auth = { workspace = true, optional = true }
 openseat-studio-server = { workspace = true, optional = true }
+openseat-studio-store = { workspace = true, optional = true }
+rustix = { workspace = true, features = ["thread"], optional = true }
 
 [dev-dependencies]
 uuid.workspace = true

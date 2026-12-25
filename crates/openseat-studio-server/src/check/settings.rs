@@ -4,16 +4,18 @@
 
 use super::Surroundings;
 use super::report::{Area, Probe, with_code};
+use crate::api::description;
 use crate::catalogue::products::Installed;
 use openseat_studio_proxy::ladder::Certificate;
 use openseat_studio_types::config::{Config, Tls, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::identity::LookupAnswer;
+use openseat_studio_types::ops;
 use openseat_studio_types::time::Timestamp;
 use rustix::fs::Access;
 use rustls::pki_types::PrivateKeyDer;
 use rustls::pki_types::pem::PemObject;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -57,6 +59,7 @@ pub(super) async fn probes(config: &Config, around: &Surroundings, out: &mut Vec
     ));
     out.push(schema(around).await);
     out.push(retention(config));
+    out.push(surfaces(&description::document()));
 }
 
 fn secrets(config: &Config, uid: u32) -> Probe {
@@ -730,6 +733,58 @@ pub(super) fn number(version: &str) -> (u64, u64, u64) {
         .map(|p| p.parse().unwrap_or(0));
     let mut next = || parts.next().unwrap_or(0);
     (next(), next(), next())
+}
+
+/// Holds the tables of this program against each other. The document is an
+/// argument, so that a test can give a wrong one.
+pub(super) fn surfaces(document: &serde_json::Value) -> Probe {
+    const ID: &str = "CHK-OPS-06";
+    let mut wrong = Vec::new();
+    let mut known = BTreeSet::new();
+    for operation in ops::current() {
+        for (index, (method, path)) in operation.routes.iter().enumerate() {
+            let method = method.as_str().to_lowercase();
+            let id = &document["paths"][path][&method]["operationId"];
+            let own = match index {
+                0 => operation.id.to_owned(),
+                _ => format!("{}.remove", operation.id),
+            };
+            if *id != own {
+                wrong.push(format!("the description lacks the operation {own}"));
+            }
+            known.insert((*path, method));
+        }
+    }
+    for (path, methods) in document["paths"].as_object().into_iter().flatten() {
+        for method in methods.as_object().into_iter().flatten().map(|m| m.0) {
+            if !known.contains(&(path.as_str(), method.clone())) {
+                wrong.push(format!("no operation has the route {method} {path}"));
+            }
+        }
+    }
+    for code in ErrorCode::ALL {
+        let entry = code.entry();
+        if entry.likely_cause.is_empty() || entry.operator_action.is_empty() {
+            wrong.push(format!("the error {code} has no entry"));
+        }
+    }
+    if wrong.is_empty() {
+        return Probe::ok(
+            ID,
+            Area::Operations,
+            "surfaces: operation rows, OpenAPI description and error entries agree",
+        );
+    }
+    Probe::problem(
+        ID,
+        Area::Operations,
+        format!(
+            "surfaces: {} ({})",
+            wrong.join(", "),
+            ErrorCode::InternalUnexpected
+        ),
+        "install the package openseat-studio again; if that does not help, report the row that is named",
+    )
 }
 
 fn retention(config: &Config) -> Probe {

@@ -277,7 +277,7 @@ pub(super) const KEYS: &[Key] = &[
     key("agent.launch_token_ttl", 1, Span(1, LONGEST), Is(r#""15m""#)),
     key("agent.log_ring_bytes", 1, Bytes(65536), Is(r#""4MiB""#)),
     key("agent.max_message", 1, Bytes(65536), Is(r#""4MiB""#)),
-    key("agent.max_streams", 1, Int(1, 65536), Is(r#"256"#)),
+    key("agent.max_streams", 1, Int(1, 4096), Is(r#"256"#)),
     key("agent.ports_interval", 1, Span(1000, LONGEST), Is(r#""5s""#)),
     key("agent.reconnect_grace", 1, Span(1, LONGEST), Is(r#""120s""#)),
     key("agent.unix_socket", 1, File, Is(r#""/run/openseat-studio/agent/agent.sock""#)),

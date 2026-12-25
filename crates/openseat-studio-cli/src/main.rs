@@ -1,5 +1,7 @@
 //! `openseat-studio` (part 72).
 
+#[cfg(feature = "server")]
+mod as_server;
 mod client;
 #[cfg(feature = "server")]
 mod host;
@@ -79,6 +81,17 @@ async fn run(args: Args) -> Result<()> {
 fn main() -> ExitCode {
     let args = Args::parse();
     let as_json = args.options.json();
+    #[cfg(feature = "server")]
+    if let Command::Host(host::Command::Check {
+        file,
+        probe_external,
+        ..
+    }) = &args.command
+        && let Err(failure) = as_server::go_on(&file.config, *probe_external, as_json)
+    {
+        failure.print(as_json);
+        return ExitCode::from(failure.status());
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

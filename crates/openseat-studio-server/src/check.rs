@@ -15,6 +15,7 @@ pub use host::WrongPeer;
 pub use report::Report;
 
 use crate::catalogue::Catalogue;
+use crate::lifecycle::{DryRun, dry_run};
 use openseat_studio_auth::identity::{ChildLookup, Lookup};
 use openseat_studio_launch::Backends;
 use openseat_studio_launch::systemd::HelperClient;
@@ -22,14 +23,16 @@ use openseat_studio_proxy::ladder::SuffixList;
 use openseat_studio_store::repo::Installation;
 use openseat_studio_store::{SqliteStore, Store};
 use openseat_studio_types::config::Config;
-use openseat_studio_types::error::{Error, Result};
+use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::helper::Ping;
 use openseat_studio_types::id::InstallationId;
-use openseat_studio_types::identity::{LookupAnswer, PosixIdentity};
+use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::names::{HELPER_SOCKET, PRODUCT};
 use openseat_studio_types::time::{Clock, SystemClock};
 use report::{Area, Probe, with_code};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// What to check.
 #[derive(Clone, Debug)]
@@ -73,10 +76,6 @@ pub async fn run(options: Options) -> Report {
         program: std::env::current_exe().unwrap_or_default(),
         timeout: config.identity.lookup_timeout.std(),
     });
-    let server = match lookup.lookup(PRODUCT.to_owned()).await {
-        Ok(LookupAnswer::Found(account)) => Some(account),
-        _ => None,
-    };
     let opened = open_store(&config).await;
     // Without a store there is no installation yet, and so no object of it.
     let installation = match &opened {
@@ -88,7 +87,7 @@ pub async fn run(options: Options) -> Report {
         helper_socket: HELPER_SOCKET.into(),
         helper_owner: 0,
         wrong_peer: options.wrong_peer,
-        server,
+        server: server_account(),
         backends: Backends::from_config(
             &config,
             installation.unwrap_or_else(InstallationId::new),
@@ -110,6 +109,73 @@ pub async fn run(options: Options) -> Report {
         store.close().await;
     }
     report
+}
+
+/// `openseat-studio reconcile --dry-run`: what the next pass would do. It
+/// changes nothing and may run beside the server.
+pub async fn reconcile(file: &Path, only: Option<&str>) -> Result<DryRun, Vec<Error>> {
+    let config = Config::load(file)?;
+    if let Some(name) = only
+        && !config.backends.iter().any(|b| b.name == name)
+    {
+        let what = "The configuration has no backend of this name.";
+        return Err(vec![Error::new(ErrorCode::ConfigBadValue, what)]);
+    }
+    let Some(store) = open_store(&config).await.map_err(|e| vec![e])? else {
+        let what = "There is no store yet: start the server first.";
+        return Err(vec![Error::new(ErrorCode::StoreUnavailable, what)]);
+    };
+    let run = async {
+        let installation = store.installation_id().await?;
+        let backends = Backends::from_config(&config, installation, HELPER_SOCKET.into());
+        dry_run(&config, &store, &SystemClock, &backends, only).await
+    };
+    let run = run.await.map_err(|e| vec![e]);
+    store.close().await;
+    run
+}
+
+/// The account that the package has made for the server. A package makes it in
+/// the files of the host, so no name service is asked, which could hang.
+#[must_use]
+pub fn server_account() -> Option<PosixIdentity> {
+    let read = |file: &str| std::fs::read_to_string(file).ok();
+    account_in(&read("/etc/passwd")?, &read("/etc/group")?)
+}
+
+fn account_in(passwd: &str, group: &str) -> Option<PosixIdentity> {
+    let fields = |line: &str| line.split(':').map(str::to_owned).collect::<Vec<_>>();
+    let account = passwd
+        .lines()
+        .map(fields)
+        .find(|f| f.len() == 7 && f[0] == PRODUCT)?;
+    let groups = group.lines().map(fields).filter(|f| f.len() == 4);
+    Some(PosixIdentity {
+        uid: account[2].parse().ok()?,
+        gid: account[3].parse().ok()?,
+        groups: groups
+            .filter(|f| f[3].split(',').any(|m| m == PRODUCT))
+            .filter_map(|f| f[2].parse().ok())
+            .collect(),
+        name: PRODUCT.to_owned(),
+        home: account[5].clone().into(),
+        shell: account[6].clone().into(),
+    })
+}
+
+/// Asks the helper as root, which it has to refuse. `None` where it gave no
+/// answer.
+pub async fn wrong_peer() -> Option<WrongPeer> {
+    let end = Instant::now() + Duration::from_secs(2);
+    let helper = HelperClient::new(HELPER_SOCKET.into());
+    match helper
+        .call(Ping {}, end, ErrorCode::LauncherUnavailable)
+        .await
+    {
+        Ok(_) => Some(WrongPeer::Answered),
+        Err(e) if e.code == ErrorCode::AccessDenied => Some(WrongPeer::Refused),
+        Err(_) => None,
+    }
 }
 
 async fn open_store(config: &Config) -> Result<Option<SqliteStore>> {

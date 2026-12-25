@@ -4,9 +4,9 @@
 mod files;
 mod http;
 mod login;
-mod show;
+pub mod show;
 
-use crate::output::{Failure, Form, Result, can_ask, confirm, say};
+use crate::output::{Failure, Form, Result, can_ask, confirm, say, say_json};
 use files::{Credentials, token_of_env};
 use http::{Client, Request};
 use openseat_studio_types::api::{LogSource, MAX_LIMIT, SessionView, StartSession};
@@ -777,8 +777,12 @@ fn explain(code: &str, options: &Options) -> Result<()> {
             "There is no error of this code. A code looks like session.limit_reached.",
         )
     })?;
-    let _ = (options.form_of_read(), known, show::entry);
-    Err(Error::unfinished("The texts of the error catalogue").into())
+    let entry = known.entry();
+    match options.form_of_read() {
+        Form::Json => say_json(&entry)?,
+        Form::Human => say(&show::entry(&entry)),
+    }
+    Ok(())
 }
 
 async fn admin(command: Admin, options: &Options) -> Result<()> {

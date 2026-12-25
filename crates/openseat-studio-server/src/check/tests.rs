@@ -6,6 +6,7 @@ use crate::catalogue::products::Products;
 use openseat_studio_launch::fake::FakeHost;
 use openseat_studio_launch::{Established, ProbeOutcome, ProbeReason, ProbeResult, Protection};
 use openseat_studio_types::helper::{HostFacts, Operation, Pong, Request, encode_reply};
+use openseat_studio_types::identity::LookupAnswer;
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::time::FakeClock;
 use openseat_studio_types::time::Timestamp;
@@ -16,8 +17,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const LIST: &str = "com\norg\nexample-listed.org\n";
 const OPEN_CONTENT: &str = "domain = \"content.example.org\"\n";
-/// The probe that waits for the dry pass of the lifecycle.
-const UNFINISHED: &str = "CHK-LIFE-05";
 
 /// The names that the name service of the test knows.
 struct Names;
@@ -181,7 +180,7 @@ impl Report {
         self.probe(id).outcome
     }
 
-    /// The ids of what is not good, without the one that is not written yet.
+    /// The ids of what is not good.
     fn to_fix(&self) -> Vec<&str> {
         let bad = self.probes.iter().filter(|p| p.counts_as_problem());
         bad.map(|p| p.id.as_str())
@@ -211,6 +210,8 @@ async fn a_good_host_has_nothing_to_fix() {
         "websocket intervals: ping 25s, recheck 60s",
         "host systemd: version 255.4",
         "directory ",
+        "backend local: reconcile dry run: 0 adopt, 0 mark lost, 0 garbage-collect, 0 orphan, 0 foreign",
+        "surfaces: operation rows, OpenAPI description and error entries agree",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
@@ -335,7 +336,6 @@ async fn a_protection_that_is_not_shown_is_no_pass() {
 /// A backend that gives no answer or half of one is never reported as good.
 #[tokio::test]
 async fn silence_of_a_backend_is_a_problem() {
-    use openseat_studio_types::error::ErrorCode;
     let host = Host::new().await;
     let report = examine(&host.config(OPEN_CONTENT, ""), &host.around, true).await;
     assert_eq!(report.outcome("CHK-LIFE-04"), ProbeOutcome::NotAttempted);
@@ -780,4 +780,53 @@ async fn the_socket_of_the_helper_is_private() {
     std::fs::remove_file(&socket).unwrap();
     let report = host.report(OPEN_CONTENT, "").await;
     assert_eq!(report.to_fix().len(), 8);
+}
+
+#[test]
+fn the_account_of_the_server_is_read_from_the_files_of_the_host() {
+    let passwd = "root:x:0:0::/root:/bin/sh\nopenseat-studio-x:x:1:1::/:/x\nopenseat-studio:x:990:980::/var/lib/x:/usr/sbin/nologin\n";
+    let group =
+        "openseat-studio:x:980:\nvideo:x:44:ana,openseat-studio\nadm:x:4:openseat-studio-x\n";
+    let account = account_in(passwd, group).unwrap();
+    assert_eq!((account.uid, account.gid), (990, 980));
+    assert_eq!(account.groups, [44]);
+    for broken in ["", "openseat-studio:x:a:980::/:/x", "openseat-studio:x:990"] {
+        assert_eq!(account_in(broken, group), None);
+    }
+}
+
+/// CHK-OPS-06: a row without a route and a route without a row are named.
+#[test]
+fn the_surfaces_are_held_against_each_other() {
+    let document = crate::api::description::document();
+    assert_eq!(settings::surfaces(&document).outcome, ProbeOutcome::Ok);
+    let mut wrong = document;
+    let paths = wrong["paths"].as_object_mut().unwrap();
+    paths.remove("/api/v1/sessions").unwrap();
+    paths.insert("/api/v1/other".into(), json!({"get": {"operationId": "x"}}));
+    let probe = settings::surfaces(&wrong);
+    assert_eq!(probe.outcome, ProbeOutcome::Problem);
+    for word in ["session.start", "session.list", "get /api/v1/other"] {
+        assert!(probe.lines[0].contains(word), "{:?}", probe.lines);
+    }
+}
+
+/// CHK-LIFE-05: what the next pass finds is told, and a backend that cannot
+/// list is no clean one.
+#[tokio::test]
+async fn the_dry_run_is_part_of_the_report() {
+    let mut host = Host::new().await;
+    let config = host.config(OPEN_CONTENT, "");
+    let wait = std::time::Duration::from_secs(1);
+    let store = SqliteStore::open(&config.store.path, wait, host.around.clock.now())
+        .await
+        .unwrap();
+    host.around.store = Ok(Some(Arc::new(store.clone())));
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.outcome("CHK-LIFE-05"), ProbeOutcome::Ok);
+    host.fake.fail("list", ErrorCode::LauncherUnavailable, None);
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.to_fix(), ["CHK-LIFE-05"]);
+    assert!(store.findings().await.unwrap().is_empty(), "it writes nothing");
+    store.close().await;
 }

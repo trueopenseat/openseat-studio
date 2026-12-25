@@ -1,19 +1,33 @@
 //! The commands of the server host (CLI-06). They run as the Studio user
 //! and no request over the network reaches them.
 
-use crate::output::{Failure, Form, Result, confirm, say, say_json};
+use crate::client::show;
+use crate::output::{Failure, Form, Result, clean, confirm, opt, say, say_json, table};
+use openseat_studio_auth::{Auth, By, NewUser};
+use openseat_studio_server::lifecycle::DryRun;
 use openseat_studio_server::{check, serve};
+use openseat_studio_store::model::{IdentityPin, LoginIdentity};
+use openseat_studio_store::repo::{Pins, Users};
+use openseat_studio_store::{SqliteStore, Store};
+use openseat_studio_types::api::{LoginIdentityView, OneTimePassword, PinView, UserView};
+use openseat_studio_types::authz::Role;
+use openseat_studio_types::config::Config;
 use openseat_studio_types::error::{Error, ErrorCode};
-use openseat_studio_types::id::LoginIdentityId;
+use openseat_studio_types::id::{LoginIdentityId, UserId};
 use openseat_studio_types::identity::SignInMethod;
 use openseat_studio_types::names::{CONFIG_ENV, CONFIG_FILE};
+use openseat_studio_types::secret::Secret;
+use openseat_studio_types::time::{SystemClock, Timestamp};
+use std::collections::BTreeSet;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(clap::Args)]
 pub struct ConfigFile {
     /// The configuration file.
     #[arg(long, env = CONFIG_ENV, default_value = CONFIG_FILE)]
-    config: PathBuf,
+    pub config: PathBuf,
 }
 
 #[derive(clap::Subcommand)]
@@ -30,6 +44,9 @@ pub enum Command {
         /// Also run the probes that need the canary accounts or ask other hosts.
         #[arg(long)]
         probe_external: bool,
+        /// What the helper did when root asked. `check` gives it to itself.
+        #[arg(long, hide = true, value_parser = root_was)]
+        root_was: Option<check::WrongPeer>,
     },
     /// Say what the next pass over the backends would do. [reconcile.dry_run]
     Reconcile {
@@ -76,6 +93,12 @@ pub enum User {
     Add {
         /// The name of the new user.
         name: String,
+        /// How the user signs in. Without it, with a password of the Studio.
+        #[arg(long, value_parser = method, requires = "subject")]
+        method: Option<SignInMethod>,
+        /// Who the user is for that method.
+        #[arg(long, requires = "method")]
+        subject: Option<String>,
         /// Make the user an administrator.
         #[arg(long)]
         admin: bool,
@@ -175,6 +198,14 @@ fn method(text: &str) -> std::result::Result<SignInMethod, String> {
     serde_json::from_value(text.into()).map_err(|_| "not a sign-in method".to_owned())
 }
 
+fn root_was(word: &str) -> std::result::Result<check::WrongPeer, String> {
+    match word {
+        "refused" => Ok(check::WrongPeer::Refused),
+        "answered" => Ok(check::WrongPeer::Answered),
+        _ => Err("refused or answered".to_owned()),
+    }
+}
+
 /// Runs a command.
 pub async fn run(command: Command, json: bool) -> Result<()> {
     let form = if json { Form::Json } else { Form::Human };
@@ -185,11 +216,12 @@ pub async fn run(command: Command, json: bool) -> Result<()> {
         Command::Check {
             file,
             probe_external,
+            root_was,
         } => {
             let report = check::run(check::Options {
                 config: file.config,
                 probe_external,
-                wrong_peer: None,
+                wrong_peer: root_was,
             })
             .await;
             match form {
@@ -202,7 +234,15 @@ pub async fn run(command: Command, json: bool) -> Result<()> {
                 Err(Failure::Reported)
             }
         }
-        Command::Reconcile { .. } => Err(Error::unfinished("The command reconcile").into()),
+        Command::Reconcile { file, backend, .. } => {
+            let run = check::reconcile(&file.config, backend.as_deref()).await;
+            let run = run.map_err(Failure::Local)?;
+            match form {
+                Form::Json => say_json(&run)?,
+                Form::Human => say(&dry_run(&run)),
+            }
+            Ok(())
+        }
         Command::Identity(Identity::ClearPin { .. }) => {
             Err(Error::unfinished("The command identity clear-pin").into())
         }
@@ -217,13 +257,248 @@ pub async fn run(command: Command, json: bool) -> Result<()> {
     }
 }
 
-/// Runs the part of the command `user` that changes something.
-pub async fn user(command: User, _json: bool) -> Result<()> {
-    if let User::Disable { user, yes, .. } = &command {
-        confirm(&format!("Disable the user {user}"), &[user], *yes)?;
+/// A dry run for a person.
+fn dry_run(run: &DryRun) -> String {
+    let mut parts = Vec::new();
+    for backend in &run.backends {
+        let mut text = format!("backend {}, at {}", clean(&backend.backend), run.taken_at);
+        if let Some(note) = &backend.note {
+            text.push_str(&format!("\n{}", clean(note)));
+        }
+        if backend.listing_complete {
+            text.push_str(&format!(
+                "\n{} findings, {} objects of another installation",
+                backend.findings.len(),
+                backend.counts.foreign
+            ));
+        }
+        if !backend.findings.is_empty() {
+            let rows: Vec<Vec<String>> = backend
+                .findings
+                .iter()
+                .map(|f| {
+                    vec![
+                        show::word(&f.class),
+                        opt(f.session),
+                        opt(f.object.as_ref()),
+                        f.action.to_owned(),
+                        f.why.clone(),
+                    ]
+                })
+                .collect();
+            let headers = ["CLASS", "SESSION", "OBJECT", "ACTION", "WHY"];
+            text.push_str(&format!("\n{}", table(&headers, &rows)));
+        }
+        parts.push(text);
     }
-    if let User::Delete { user, yes, .. } = &command {
-        confirm(&format!("Delete the user {user}"), &[user], *yes)?;
+    parts.join("\n\n")
+}
+
+/// The store of this host, beside a server that may run.
+struct Studio {
+    auth: Auth,
+    store: SqliteStore,
+}
+
+impl Studio {
+    async fn open(file: &ConfigFile) -> Result<Self> {
+        let config = Config::load(&file.config).map_err(Failure::Local)?;
+        // Files of another owner beside the store would shut out the server.
+        let path = &config.store.path;
+        if let Ok(owner) = std::fs::metadata(path).map(|m| m.uid())
+            && owner != rustix::process::geteuid().as_raw()
+        {
+            return Err(Failure::usage(format!(
+                "run this command as the account that owns {} (uid {owner}), which is that of the server",
+                path.display()
+            )));
+        }
+        let store = SqliteStore::open_beside(path, config.store.busy_timeout.std()).await?;
+        let shared: Arc<dyn Store> = Arc::new(store.clone());
+        Ok(Self {
+            auth: Auth::new(Arc::new(config), shared, Arc::new(SystemClock)),
+            store,
+        })
     }
-    Err(Error::unfinished("The commands that change a user").into())
+
+    /// A user in the form of the API.
+    async fn view(&self, user: UserId) -> Result<UserView> {
+        let user = self.auth.present(user).await?;
+        let identities = self.store.login_identities(user.id).await?;
+        let pins = self.store.pins(user.id).await?;
+        let mut roles = BTreeSet::from([Role::User]);
+        if user.administrator {
+            roles.insert(Role::Administrator);
+        }
+        let identity = |i: LoginIdentity| LoginIdentityView {
+            id: i.id,
+            method: i.method,
+            account_key: i.account_key,
+        };
+        let pin = |p: IdentityPin| PinView {
+            backend: p.backend,
+            uid: p.account.uid,
+            gid: p.account.gid,
+            name: p.account.name,
+            source: p.source,
+            pinned_at: p.pinned_at,
+        };
+        Ok(UserView {
+            id: user.id,
+            name: user.name,
+            display_name: user.display_name,
+            disabled_at: user.disabled_at,
+            roles,
+            created_at: user.created_at,
+            login_identities: identities.into_iter().map(identity).collect(),
+            identity_pins: pins.into_iter().map(pin).collect(),
+        })
+    }
+
+    async fn show(&self, user: UserId, form: Form) -> Result<()> {
+        let view = self.view(user).await?;
+        match form {
+            Form::Json => say_json(&view)?,
+            Form::Human => say(&show::user(&view)),
+        }
+        Ok(())
+    }
+
+    /// Prints a one-time password, the only time that anybody can read it.
+    async fn show_once(
+        &self,
+        user: UserId,
+        (password, ends): (Secret, Timestamp),
+        form: Form,
+    ) -> Result<()> {
+        let user = self.view(user).await?;
+        match form {
+            Form::Json => say_json(&OneTimePassword {
+                user,
+                one_time_password: password,
+                one_time_expires_at: ends,
+            })?,
+            Form::Human => say(&format!(
+                "{}\none-time password, shown only now and valid until {ends}: {}",
+                show::user(&user),
+                password.expose()
+            )),
+        }
+        Ok(())
+    }
+}
+
+/// Runs the part of the command `user` that changes something. The events of
+/// it say that a command made the change.
+pub async fn user(command: User, json: bool) -> Result<()> {
+    let form = if json { Form::Json } else { Form::Human };
+    let file = match &command {
+        User::Add { file, .. }
+        | User::Disable { file, .. }
+        | User::Enable { file, .. }
+        | User::Link { file, .. }
+        | User::Unlink { file, .. }
+        | User::SetDisplayName { file, .. }
+        | User::Role { file, .. }
+        | User::EndSessions { file, .. }
+        | User::ResetPassword { file, .. }
+        | User::Delete { file, .. } => file,
+    };
+    match &command {
+        User::Disable { user, yes, .. } => {
+            confirm(&format!("Disable the user {user}"), &[user], *yes)?;
+        }
+        User::Delete { user, yes, .. } => {
+            confirm(&format!("Delete the user {user}"), &[user], *yes)?;
+        }
+        _ => {}
+    }
+    let studio = Studio::open(file).await?;
+    let done = change(&studio, command, form).await;
+    studio.store.close().await;
+    done
+}
+
+/// An answer that has no body in the API: a line for a person, and nothing
+/// for a program.
+fn done(form: Form, text: &str) {
+    if form == Form::Human {
+        say(&clean(text));
+    }
+}
+
+async fn change(studio: &Studio, command: User, form: Form) -> Result<()> {
+    let auth = &studio.auth;
+    let by = By::command();
+    let find = async |name: &str| auth.user_named(name).await.map(|u| u.id);
+    match command {
+        User::Add {
+            name,
+            method,
+            subject,
+            admin,
+            ..
+        } => {
+            let mut new = NewUser::local(&name);
+            new.administrator = admin;
+            if let (Some(method), Some(subject)) = (method, subject) {
+                new.method = method;
+                new.account_key = subject;
+            }
+            let made = auth.create_user(new, by).await?;
+            match made.one_time {
+                Some(password) => studio.show_once(made.user.id, password, form).await,
+                None => studio.show(made.user.id, form).await,
+            }
+        }
+        User::Disable { user, .. } => {
+            let user = auth.disable_user(find(&user).await?, by).await?;
+            studio.show(user.id, form).await
+        }
+        User::Enable { user, .. } => {
+            let user = auth.enable_user(find(&user).await?, by).await?;
+            studio.show(user.id, form).await
+        }
+        User::Link {
+            user,
+            method,
+            subject,
+            ..
+        } => {
+            let user = find(&user).await?;
+            auth.link_identity(user, method, subject, by).await?;
+            studio.show(user, form).await
+        }
+        User::Unlink { user, identity, .. } => {
+            auth.unlink_identity(find(&user).await?, identity, by)
+                .await?;
+            done(form, &format!("{user} no longer signs in with {identity}"));
+            Ok(())
+        }
+        User::SetDisplayName { user, text, .. } => {
+            let user = find(&user).await?;
+            auth.set_display_name(user, Some(text), None, by).await?;
+            studio.show(user, form).await
+        }
+        User::Role { user, add, .. } => {
+            let user = find(&user).await?;
+            auth.set_administrator(user, add.is_some(), by).await?;
+            studio.show(user, form).await
+        }
+        User::EndSessions { user, .. } => {
+            let ended = auth.end_sign_ins(find(&user).await?, by).await?;
+            done(form, &format!("ended {ended} sign-ins of {user}"));
+            Ok(())
+        }
+        User::ResetPassword { user, .. } => {
+            let user = find(&user).await?;
+            let password = auth.reset_password(user, by).await?;
+            studio.show_once(user, password, form).await
+        }
+        User::Delete { user, .. } => {
+            auth.delete_user(find(&user).await?, by).await?;
+            done(form, &format!("deleted {user}"));
+            Ok(())
+        }
+    }
 }

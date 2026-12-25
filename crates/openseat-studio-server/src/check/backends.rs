@@ -2,6 +2,7 @@
 
 use super::Surroundings;
 use super::report::{Area, BackendReport, Probe, is_not_shown, with_code};
+use crate::lifecycle::{Counts, dry_run};
 use openseat_studio_launch::DynLauncher;
 use openseat_studio_types::config::{Backend, Config};
 use openseat_studio_types::error::{Error, ErrorCode};
@@ -58,7 +59,7 @@ pub(super) async fn probes(
             .about(name),
         });
         out.extend(external);
-        out.push(reconcile(name));
+        out.push(reconcile(config, around, name).await);
         report.capabilities = answer.ok();
         reports.push(report);
     }
@@ -218,15 +219,62 @@ fn protections(name: &str, answer: &Capabilities) -> Probe {
     probe.about(name)
 }
 
-/// The dry pass belongs to the lifecycle, which does not have it yet. Until
-/// then the probe says so, and never that all is well.
-fn reconcile(name: &str) -> Probe {
-    Probe::not_run(
-        RECONCILE,
-        Area::Backends,
-        format!("backend {name}: this program cannot make a dry run of reconciliation yet"),
-        "use a finished version of the program",
-    )
+/// What the next pass over the backend would do.
+async fn reconcile(config: &Config, around: &Surroundings, name: &str) -> Probe {
+    let line = |c: Counts| {
+        format!(
+            "backend {name}: reconcile dry run: {} adopt, {} mark lost, {} garbage-collect, {} orphan, {} foreign",
+            c.adopt + c.adopt_then_fail,
+            c.mark_lost,
+            c.garbage_collect,
+            c.orphan,
+            c.foreign
+        )
+    };
+    let not_run = |why: String, fix: String| {
+        Probe::not_run(
+            RECONCILE,
+            Area::Backends,
+            format!("backend {name}: no reconcile dry run: {why}"),
+            fix,
+        )
+        .about(name)
+    };
+    let store = match &around.store {
+        Ok(Some(store)) => store,
+        // An installation that is not there yet has no objects.
+        Ok(None) => {
+            return Probe::ok(RECONCILE, Area::Backends, line(Counts::default())).about(name);
+        }
+        Err(error) => return not_run(with_code(error), "see CHK-CFG-07".to_owned()),
+    };
+    let clock = around.clock.as_ref();
+    let run = dry_run(config, store.as_ref(), clock, &around.backends, Some(name)).await;
+    let run = match run.map(|r| r.backends.into_iter().next()) {
+        Ok(Some(run)) => run,
+        Ok(None) => return not_run("the backend is not there".into(), format!("see {REACHABLE}")),
+        Err(error) => return not_run(with_code(&error), "see CHK-CFG-07".to_owned()),
+    };
+    if !run.listing_complete {
+        let note = run.note.unwrap_or_default();
+        return Probe::problem(
+            RECONCILE,
+            Area::Backends,
+            format!("backend {name}: reconcile dry run: {note}"),
+            format!("see {REACHABLE}, and run the command again"),
+        )
+        .about(name);
+    }
+    let line = line(run.counts);
+    if run.counts.orphan + run.counts.mark_lost > 0 {
+        Probe::warning(
+            RECONCILE,
+            Area::Backends,
+            format!("{line}; see openseat-studio reconcile --dry-run"),
+        )
+    } else {
+        Probe::ok(RECONCILE, Area::Backends, line)
+    }
     .about(name)
 }
 
