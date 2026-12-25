@@ -396,6 +396,19 @@ mod tests {
             .collect()
     }
 
+    /// SIGN-06: a session never gets the headers by which the proxy in front
+    /// names a person, in any spelling that a product could read as theirs.
+    #[test]
+    fn the_headers_of_an_authenticating_proxy_stay_here() {
+        let got = sent(&[
+            ("remote-user", "ana"),
+            ("Remote_User", "ana"),
+            ("remote-user-agent", "kept"),
+        ]);
+        assert!(!got.contains_key("remote-user") && !got.contains_key("remote_user"));
+        assert_eq!(all(&got, "remote-user-agent"), ["kept"]);
+    }
+
     #[test]
     fn a_product_clears_only_what_is_its_own() {
         for (sent, kept) in [

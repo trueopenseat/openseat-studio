@@ -833,6 +833,70 @@ async fn the_accounts_of_a_mapping_have_to_be_there() {
     }
 }
 
+/// Writes a file as a secret has to be.
+fn secret(host: &Host, name: &str, content: &str) -> String {
+    let path = host.dir.join(name);
+    std::fs::write(&path, content).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+    path.display().to_string()
+}
+
+/// The probes of the methods that a provider or a proxy answers for. Nothing
+/// listens at the issuer.
+#[tokio::test]
+async fn the_methods_of_others_have_their_probes() {
+    let host = Host::new().await;
+    let good = secret(&host, "good", "0123456789abcdef0123456789abcdef");
+    let short = secret(&host, "short", "short");
+    let provider = |file: &str, more: &str| {
+        format!(
+            "[auth]\nmethods = [\"oidc\"]\n[auth.oidc]\nissuer = \"https://localhost:1\"\n\
+             client_id = \"studio\"\nclient_secret_file = \"{file}\"\n{more}"
+        )
+    };
+    let config = host.config(OPEN_CONTENT, &provider(&good, ""));
+    let report = examine(&config, &host.around, false).await;
+    assert_eq!(report.message("CHK-SIGN-01"), "sign-in methods: oidc");
+    assert_eq!(
+        report.message("CHK-SIGN-02"),
+        "OIDC: issuer https://localhost:1 ok"
+    );
+    assert!(report.external_not_run.contains(&"CHK-SIGN-02"));
+    assert_eq!(report.outcome("CHK-SIGN-12"), ProbeOutcome::Warning);
+    let told = report.message("CHK-SIGN-12");
+    assert!(told.contains("openseat-studio user add --admin"), "{told}");
+
+    let report = examine(&config, &host.around, true).await;
+    assert_eq!(report.outcome("CHK-SIGN-02"), ProbeOutcome::NotAttempted);
+    let told = report.message("CHK-SIGN-02");
+    assert!(told.contains("identity.directory_unavailable"), "{told}");
+    assert!(!report.external_not_run.contains(&"CHK-SIGN-02"));
+
+    let map = "[[auth.oidc.group_map]]\ngroup = \"admins\"\nrole = \"administrator\"\n";
+    let missing = host.dir.join("missing").display().to_string();
+    let report = host.report(OPEN_CONTENT, &provider(&missing, map)).await;
+    assert_eq!(report.outcome("CHK-SIGN-02"), ProbeOutcome::Problem);
+    assert_eq!(
+        report.message("CHK-SIGN-12"),
+        "group maps: 1 entries ok; first administrator: group map"
+    );
+
+    let proxy = |file: &str| {
+        format!("[auth]\nmethods = [\"header\"]\n[auth.header]\nproxy_secret_file = \"{file}\"\n")
+    };
+    for (file, outcome, word) in [
+        (&good, ProbeOutcome::Ok, "1 trusted proxies, secret file ok"),
+        (&short, ProbeOutcome::Problem, "config.bad_value"),
+    ] {
+        let server = "trusted_proxies = [\"127.0.0.1\"]";
+        let config = config_text(&host.dir, server, OPEN_CONTENT, &proxy(file));
+        let report = examine(&Arc::new(config), &host.around, false).await;
+        assert_eq!(report.outcome("CHK-SIGN-06"), outcome, "{word}");
+        let told = report.message("CHK-SIGN-06");
+        assert!(told.contains(word), "{told}");
+    }
+}
+
 /// Every fact of the helper that is not good, and every one that is not there,
 /// ends the probe that reads it, and no other.
 #[tokio::test]

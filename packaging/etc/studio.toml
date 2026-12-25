@@ -120,6 +120,39 @@
 # "login_name" takes the name of a local user as the name of the host account.
 #posix_name_from = "mapping"
 
+# Sign-in at a provider: methods = ["local", "oidc"]. Register the address
+# https://<server.host>/auth/oidc/callback there.
+#[auth.oidc]
+#issuer = "https://idp.example.org"
+#client_id = "openseat-studio"
+#client_secret_file = "/etc/openseat-studio/oidc-client-secret"
+#scopes = ["openid", "profile"]
+#groups_claim = "groups"
+# An empty list admits everybody whom the provider signs in.
+#allow_groups = []
+# "preregistered" admits only people whom an administrator added.
+#provision = "on_first_sign_in"
+# "attribute" takes the name of the host account from the claim that
+# posix_name_claim names. An e-mail address is never one.
+#posix_name_from = "mapping"
+#http_timeout = "10s"
+# The people of this group are administrators.
+#[[auth.oidc.group_map]]
+#group = "studio-admins"
+#role = "administrator"
+
+# Sign-in by a proxy in front that knows who somebody is. It is the only
+# method then: methods = ["header"], with the address of the proxy in
+# server.trusted_proxies. The proxy has to send the content of the secret file
+# as X-OpenSeat-Studio-Proxy-Secret, and has to remove all of these headers
+# from what a browser sends.
+#[auth.header]
+#proxy_secret_file = "/etc/openseat-studio/proxy-secret"
+#user_header = "X-OpenSeat-Studio-User"
+#groups_header = "X-OpenSeat-Studio-Groups"
+#groups_separator = ","
+#provision = "on_first_sign_in"
+
 #[identity]
 #lookup_timeout = "5s"
 #allocated_uid_min = 2100000000

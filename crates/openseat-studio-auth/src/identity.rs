@@ -326,6 +326,7 @@ mod tests {
     use openseat_studio_types::Timestamp;
     use openseat_studio_types::authz::{Caller, Credential, Scope};
     use openseat_studio_types::id::{LoginIdentityId, SignInSessionId};
+    use openseat_studio_types::identity::SignInMethod;
     use openseat_studio_types::secret::Secret;
     use openseat_studio_types::time::FakeClock;
     use sqlx::ConnectOptions;

@@ -65,6 +65,10 @@ fn the_shown_values_are_the_defaults() {
             ![
                 "auth",
                 "auth.local",
+                // Nothing reads the table of a method that is not listed.
+                "auth.oidc",
+                "[auth.oidc.group_map]",
+                "auth.header",
                 "identity",
                 "lifecycle",
                 "agent",
@@ -79,6 +83,22 @@ fn the_shown_values_are_the_defaults() {
         .collect();
     assert!(less.len() < whole.len() / 2);
     assert_eq!(of(&whole), of(&less));
+
+    for (method, own) in [("oidc", 3), ("header", 1)] {
+        let table = whole.split(&format!("[auth.{method}]\n")).nth(1).unwrap();
+        let keys: Vec<_> = table.lines().take_while(|l| !l.starts_with('[')).collect();
+        let listed = |keys: &[&str]| {
+            of(&format!(
+                "[server]\nhost = \"studio.example.org\"\ntrusted_proxies = [\"10.0.0.5\"]\n\
+                 [content]\ndomain = \"sessions.example.net\"\n\
+                 [auth]\nmethods = [\"{method}\"]\n[auth.{method}]\n{}\n",
+                keys.join("\n")
+            ))
+        };
+        assert!(keys.len() > own);
+        // The first keys are the operator's own.
+        assert_eq!(listed(&keys), listed(&keys[..own]), "{method}");
+    }
 
     let shown = pamd::Config::parse(&activated(&packaged("etc/pamd.toml"))).unwrap();
     assert_eq!(shown, pamd::Config::default());

@@ -882,3 +882,57 @@ fn check_as_root_goes_on_as_the_server() {
         text(&output.stderr)
     );
 }
+
+/// AT-AUTH-05-3, AT-IDEN-04-1, AT-ACCS-01-5: a sign-in that breaks a rule is
+/// told by its probe with the line, and the server does not start with it.
+#[test]
+fn a_sign_in_that_breaks_a_rule_stops_the_start() {
+    let host = Host::new();
+    let provider = |more: &str| {
+        format!(
+            "[auth]\nmethods = [\"local\", \"oidc\"]\n[auth.oidc]\n\
+             issuer = \"https://idp.example.org\"\nclient_id = \"studio\"\n\
+             client_secret_file = \"/nowhere\"\n{more}"
+        )
+    };
+    let claim = |name: &str| {
+        provider(&format!(
+            "posix_name_from = \"attribute\"\nposix_name_claim = \"{name}\"\n"
+        ))
+    };
+    let map = |group: &str, role: &str| {
+        provider(&format!(
+            "[[auth.oidc.group_map]]\ngroup = \"{group}\"\nrole = \"{role}\"\n"
+        ))
+    };
+    let header = "[auth]\nmethods = [\"header\", \"local\"]\n[auth.header]\n\
+                  proxy_secret_file = \"/nowhere\"\n";
+    for (more, id, key) in [
+        (header.to_owned(), "CHK-SIGN-06", "auth.methods"),
+        (claim("Email"), "CHK-SIGN-10", "posix_name_claim"),
+        (claim("MAIL"), "CHK-SIGN-10", "posix_name_claim"),
+        (map("admins", "auditor"), "CHK-SIGN-12", "role"),
+        (map("", "administrator"), "CHK-SIGN-12", "group"),
+    ] {
+        host.configure(&more);
+        let check = host.run(&["check", "--json"]);
+        assert_eq!(status(&check), 1, "{more}");
+        let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+        let probes = report["probes"].as_array().unwrap();
+        let probe = probes.iter().find(|p| p["id"] == id).unwrap();
+        assert_eq!(probe["outcome"], "problem");
+        let told = probe["message"].as_str().unwrap();
+        for word in ["config.bad_value", key, "line "] {
+            assert!(told.contains(word), "{word}: {told}");
+        }
+        let serve = host.run(&["serve"]);
+        assert_eq!(status(&serve), 1);
+        let told = text(&serve.stderr) + &text(&serve.stdout);
+        assert!(
+            told.contains("config.bad_value") && told.contains(key),
+            "{told}"
+        );
+        // It got nowhere near a port.
+        assert!(!host.dir.join("data/serve.lock").exists());
+    }
+}

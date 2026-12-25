@@ -7,7 +7,7 @@ mod common;
 
 use common::idp::{Idp, Instead, Signature, with_oauth2, with_provider};
 use common::web::Web;
-use common::{Studio, browser};
+use common::{Person, Studio, browser};
 use openseat_studio_auth::{By, NewUser};
 use openseat_studio_types::audit::{AuditEvent, Outcome};
 use openseat_studio_types::config::Config;
@@ -121,12 +121,12 @@ async fn at_auth_02_2_a_callback_needs_the_flow_of_its_browser() {
     let idp = Idp::start().await;
     let studio = studio(&idp, "").await;
     let mut other = Web::new(&studio);
-    let stolen = other.to_provider(&idp, ana()).await;
+    let stolen = other.go_to_provider(&idp, ana()).await;
     let mut web = Web::new(&studio);
     // With no flow cookie, then with that of another flow.
     for own in [false, true] {
         if own {
-            web.to_provider(&idp, ana()).await;
+            web.go_to_provider(&idp, ana()).await;
         }
         let answer = web.get(&stolen).await;
         assert_eq!(answer.refusal(), (400, "auth.flow_invalid"));
@@ -135,7 +135,7 @@ async fn at_auth_02_2_a_callback_needs_the_flow_of_its_browser() {
     }
     assert_eq!(idp.asked("/token"), 0);
     // A second time, with the cookie of the first.
-    let back = web.to_provider(&idp, ana()).await;
+    let back = web.go_to_provider(&idp, ana()).await;
     let flow = web.jar[FLOW_COOKIE].clone();
     assert_eq!(web.get(&back).await.status, 303);
     web.jar.clear();
@@ -162,7 +162,7 @@ async fn a_flow_works_once_and_for_ten_minutes() {
     let studio = studio(&idp, "").await;
     let mut web = Web::new(&studio);
     for wrong in ["none", "twice", "other", "late"] {
-        let good = web.to_provider(&idp, ana()).await;
+        let good = web.go_to_provider(&idp, ana()).await;
         let (code, state) = good.split_once("&state=").unwrap();
         let bad = match wrong {
             "none" => code.to_owned(),
@@ -265,8 +265,8 @@ async fn a_swapped_code_is_refused() {
     let idp = Idp::start().await;
     let studio = studio(&idp, "").await;
     let (mut thief, mut web) = (Web::new(&studio), Web::new(&studio));
-    let theirs = thief.to_provider(&idp, json!({ "sub": "thief" })).await;
-    let mine = web.to_provider(&idp, ana()).await;
+    let theirs = thief.go_to_provider(&idp, json!({ "sub": "thief" })).await;
+    let mine = web.go_to_provider(&idp, ana()).await;
     let (code, _) = theirs.split_once("&state=").unwrap();
     let (_, state) = mine.split_once("&state=").unwrap();
     let answer = web.get(&format!("{code}&state={state}")).await;
@@ -487,7 +487,7 @@ async fn an_address_that_fails_or_floods_has_to_wait() {
         assert_eq!(answer.refusal(), (400, "auth.flow_invalid"));
     }
     // Nothing is looked at during the delay, so the flow is still good.
-    let back = web.to_provider(&idp, ana()).await;
+    let back = web.go_to_provider(&idp, ana()).await;
     let answer = web.get(&back).await;
     assert_eq!(answer.refusal(), (429, "auth.rate_limited"));
     let wait: u64 = answer.headers["retry-after"]
@@ -716,13 +716,16 @@ async fn at_iden_04_5_an_unknown_subject_is_refused_under_preregistered() {
 
 /// Asks for a session as this person: the status and the code.
 async fn launch(studio: &Studio, web: &Web<'_>) -> (u16, String) {
+    launch_of(studio, &web.person().await).await
+}
+
+async fn launch_of(studio: &Studio, who: &Person) -> (u16, String) {
     let body = json!({
         "session_type": "terminal",
         "environment": { "kind": "preset", "name": "team" },
         "resource_profile": "small",
     });
-    let who = web.person().await;
-    let ask = browser(&who, "POST", "/api/v1/sessions").with(body);
+    let ask = browser(who, "POST", "/api/v1/sessions").with(body);
     let answer = studio.ask(ask).await;
     let code = match answer.status {
         202 => String::new(),
@@ -806,9 +809,17 @@ async fn at_iden_03_a_mapping_gives_the_account() {
     let after = studio.app.store.user(mapped).await.unwrap().unwrap().name;
     assert_eq!(after, name);
 
-    // A local identity beside it gives another name.
+    // AT-IDEN-03-6 with `local` in the place of `header`, which allows no
+    // method beside it: equal names are one, and different names are none.
     let auth = &studio.app.auth;
-    auth.link_identity(mapped, SignInMethod::Local, "ana".into(), By::command())
+    let local = SignInMethod::Local;
+    let same = auth.link_identity(mapped, local, "analyst1".into(), By::command());
+    let same = same.await.unwrap();
+    assert_eq!(launch(&studio, &web).await.0, 202);
+    auth.unlink_identity(mapped, same.id, By::command())
+        .await
+        .unwrap();
+    auth.link_identity(mapped, local, "ana".into(), By::command())
         .await
         .unwrap();
     let conflict = (403, "identity.mapping_conflict".to_owned());
@@ -816,5 +827,50 @@ async fn at_iden_03_a_mapping_gives_the_account() {
     let accounts = &studio.app.accounts;
     let refused = accounts.resolve(mapped, "host", RequestId::new()).await;
     assert_eq!(refused.unwrap_err().code.as_str(), conflict.1);
+    studio.stop().await;
+}
+
+/// AT-IDEN-08-7: two names, or none, are told before a pin that differs.
+#[tokio::test]
+async fn at_iden_08_7_the_first_refusal_of_the_order_is_the_answer() {
+    let idp = Idp::start().await;
+    let entry = |subject: &str, account: &str| {
+        format!(
+            "[[identity.mapping]]\nmethod = \"oidc\"\nsubject = \"{}|{subject}\"\n\
+             account = \"{account}\"\n",
+            idp.issuer()
+        )
+    };
+    let entries = entry("s-1", "analyst1") + &entry("s-2", "ghost");
+    let studio = Studio::with_methods(Some(&idp), |c: &mut Config| {
+        with_provider(c, idp.issuer(), &entries);
+        c.auth.login_name_is_account = true;
+    })
+    .await;
+    let first = studio.person("ana", false).await;
+    for (name, uid) in [("ana", 1001), ("analyst1", 1500), ("ghost", 1003)] {
+        studio.account(name, Some(uid));
+    }
+    assert_eq!(launch_of(&studio, &first).await.0, 202);
+    let mut second = Web::new(&studio);
+    second.sign_in(&idp, json!({ "sub": "s-2" })).await;
+    assert_eq!(launch(&studio, &second).await.0, 202);
+
+    studio.account("ana", Some(1002));
+    let changed = (403, "identity.changed".to_owned());
+    assert_eq!(launch_of(&studio, &first).await, changed);
+    let key = format!("{}|s-1", idp.issuer());
+    let auth = &studio.app.auth;
+    auth.link_identity(first.id, SignInMethod::Oidc, key, By::command())
+        .await
+        .unwrap();
+    studio.account("ghost", None);
+    let conflict = (403, "identity.mapping_conflict".to_owned());
+    assert_eq!(launch_of(&studio, &first).await, conflict);
+    let gone = (403, "identity.no_account".to_owned());
+    assert_eq!(launch(&studio, &second).await, gone);
+    let pins = studio.events(&["identity.pinned"]).await;
+    let uids: Vec<_> = pins.iter().map(|e| e.detail["uid"].clone()).collect();
+    assert_eq!(uids, [1001, 1003]);
     studio.stop().await;
 }

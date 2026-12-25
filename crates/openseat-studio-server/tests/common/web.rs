@@ -89,7 +89,7 @@ impl<'a> Web<'a> {
 
     /// Goes to the provider, where this person signs in, and gives the
     /// address of the way back.
-    pub async fn to_provider(&mut self, idp: &Idp, person: Value) -> String {
+    pub async fn go_to_provider(&mut self, idp: &Idp, person: Value) -> String {
         let start = self.get("/auth/oidc/start").await;
         assert_eq!(start.status, 303, "{}", start.text);
         idp.authorize(start.location(), person)
@@ -97,7 +97,7 @@ impl<'a> Web<'a> {
 
     /// A whole sign-in at the provider: the answer of the callback.
     pub async fn sign_in(&mut self, idp: &Idp, person: Value) -> Reply {
-        let back = self.to_provider(idp, person).await;
+        let back = self.go_to_provider(idp, person).await;
         self.get(&back).await
     }
 
@@ -147,20 +147,24 @@ impl Studio {
     /// the certificate of `idp`.
     pub async fn with_methods(idp: Option<&Idp>, change: impl FnOnce(&mut Config)) -> Self {
         let mut studio = Self::prepare(change).await;
-        let config = studio.app.config.clone();
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&config.server.keys_dir)
-            .unwrap();
-        let keys = openseat_secrets::Keys::load_or_create(&config.server.keys_dir).unwrap();
-        let methods = match idp {
-            Some(idp) => {
-                idp.follow(studio.time.clone());
-                Methods::trusting(&config, keys.sealer(), &idp.pem)
-            }
-            None => Methods::open(&config, keys.sealer()),
-        };
-        studio.app.auth = studio.app.auth.clone().with_methods(methods.unwrap());
+        if let Some(idp) = idp {
+            idp.follow(studio.time.clone());
+        }
+        studio.trust(idp.map_or("", |idp| &idp.pem));
         studio.begin().await
+    }
+
+    /// Opens the methods of the configuration, with this certificate among
+    /// those that a provider may have.
+    pub fn trust(&mut self, pem: &str) {
+        let config = &self.app.config;
+        let keys = &config.server.keys_dir;
+        std::fs::DirBuilder::new().mode(0o700).create(keys).unwrap();
+        let keys = openseat_secrets::Keys::load_or_create(keys).unwrap();
+        let methods = match pem {
+            "" => Methods::open(config, keys.sealer()),
+            pem => Methods::trusting(config, keys.sealer(), pem),
+        };
+        self.app.auth = self.app.auth.clone().with_methods(methods.unwrap());
     }
 }

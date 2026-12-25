@@ -901,7 +901,12 @@ impl SignIns for SqliteStore {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{Dir, NOW};
     use super::*;
+    use crate::repo::Users;
+    use openseat_studio_types::identity::{KeptName, SignInMethod};
+    use openseat_studio_types::secret::Secret;
+    use std::time::Duration;
 
     const PAIR: ThrottleRule = ThrottleRule::Delay {
         free: 5,
@@ -953,5 +958,122 @@ mod tests {
     #[test]
     fn a_clock_that_was_set_back_adds_no_wait() {
         assert_eq!(PAIR.wait(&[at(10_000); 5], at(0)), 1);
+    }
+
+    const USER: &str = "01900000-0000-7000-8000-000000000001";
+
+    async fn with_user(dir: &Dir) -> SqliteStore {
+        let store = dir.open().await.unwrap();
+        let sql = format!(
+            "INSERT INTO users (id, name, created_at, row_version) VALUES ('{USER}', 'ana', 0, 1);
+             INSERT INTO login_identities (id, user_id, method, account_key)
+             VALUES ('01900000-0000-7000-8000-000000000002', '{USER}', 'oidc', 'i|s-1');"
+        );
+        store.seed(Box::leak(sql.into_boxed_str())).await.unwrap();
+        store
+    }
+
+    fn external(account_key: &str, posix_name: Option<&str>) -> NewSignIn {
+        let kept = |value: &str| KeptName {
+            from: "unix_name".into(),
+            value: value.into(),
+        };
+        NewSignIn {
+            session: SignInSession {
+                id: SignInSessionId::new(),
+                user_id: UserId::parse(USER).unwrap(),
+                method: SignInMethod::Oidc,
+                created_at: NOW,
+                auth_time: NOW,
+                last_active_at: NOW,
+                expires_at: NOW.plus(Duration::from_secs(3600)),
+                ended_at: None,
+                end_reason: None,
+                groups: vec!["staff".into()],
+                roles: BTreeSet::new(),
+            },
+            id_hash: Secret::random().unwrap().hash(),
+            previous: None,
+            group_administrator: false,
+            most: 20,
+            with: SignedInWith::External {
+                account_key: account_key.into(),
+                posix_name: posix_name.map(kept),
+                proposed_uid: None,
+                proposed_gid: None,
+            },
+        }
+    }
+
+    /// SIGN-16: an administrator can unlink the account while its person is
+    /// at the provider.
+    #[tokio::test]
+    async fn an_account_that_was_unlinked_meanwhile_does_not_sign_in() {
+        let dir = Dir::new();
+        let store = with_user(&dir).await;
+        let user = UserId::parse(USER).unwrap();
+        for name in [Some("ana"), None] {
+            store
+                .create_sign_in(external("i|s-1", name), vec![], NOW)
+                .await
+                .unwrap();
+            let kept = &store.login_identities(user).await.unwrap()[0].posix_name_proposals;
+            assert_eq!(kept.first().map(|k| k.value.as_str()), name);
+            assert!(kept.len() < 2);
+        }
+        store.seed("DELETE FROM login_identities").await.unwrap();
+        let refused = store.create_sign_in(external("i|s-1", None), vec![], NOW);
+        assert_eq!(refused.await.unwrap_err().code, ErrorCode::IdentityUnmapped);
+        let page = Page {
+            after: None,
+            limit: 20,
+        };
+        assert_eq!(store.sign_ins(user, NOW, page).await.unwrap().len(), 2);
+    }
+
+    /// The verifier of a flow is gone from the row as soon as it was used.
+    #[tokio::test]
+    async fn a_used_flow_keeps_no_verifier() {
+        let dir = Dir::new();
+        let store = with_user(&dir).await;
+        let id_hash = Secret::random().unwrap().hash();
+        let step = FlowStep {
+            id_hash,
+            kind: FlowStepKind::Oidc,
+            user_id: None,
+            source_address: "192.0.2.1".into(),
+            created_at: NOW,
+            expires_at: NOW.plus(Duration::from_secs(600)),
+            used_at: None,
+            values: serde_json::json!({ VERIFIER: "sealed", "state": "s" }),
+        };
+        assert_eq!(store.start_flow(step, 1).await.unwrap(), None);
+        let used = store.use_step(id_hash, NOW).await.unwrap().unwrap();
+        assert_eq!(used.values[VERIFIER], "sealed");
+        let left: String = sqlx::query_scalar("SELECT \"values\" FROM flow_steps")
+            .fetch_one(&store.writer)
+            .await
+            .unwrap();
+        assert_eq!(left, "{\"state\":\"s\"}");
+        assert!(store.use_step(id_hash, NOW).await.unwrap().is_none());
+    }
+
+    /// An ended session takes nothing from the proxy any more, and neither
+    /// does its user.
+    #[tokio::test]
+    async fn an_ended_sign_in_follows_no_proxy() {
+        let dir = Dir::new();
+        let store = with_user(&dir).await;
+        let mut session = store
+            .create_sign_in(external("i|s-1", None), vec![], NOW)
+            .await
+            .unwrap();
+        let user = session.user_id;
+        let ended = store.end_sign_in(user, session.id, "revocation".into(), vec![], NOW);
+        assert_eq!(ended.await.unwrap(), Some(true));
+        session.groups = vec!["other".into()];
+        store.follow_proxy(session, NOW).await.unwrap();
+        let user = store.user(user).await.unwrap().unwrap();
+        assert_eq!(user.external_groups, ["staff"]);
     }
 }
