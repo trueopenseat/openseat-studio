@@ -1,13 +1,137 @@
 //! API tokens and device grants.
 
-use super::{SqliteStore, later};
-use crate::model::{ApiTokenRow, DeviceGrant, Page, User};
-use crate::repo::{Events, Tokens};
+use super::sign_ins::{consequence, signed_in_as_administrator};
+use super::users::{get, is_taken, json, must_time, time, to_json, user_by_id, word};
+use super::{SqliteStore, db, finish};
+use crate::model::{ApiTokenRow, DeviceGrant, DeviceGrantState, Page, TokenAdded, User};
+use crate::repo::{Events, Tokens, unavailable};
 use openseat_studio_types::Timestamp;
-use openseat_studio_types::error::Result;
+use openseat_studio_types::audit::{AuditKind, NewAuditEvent};
+use openseat_studio_types::authz::Scope;
+use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::{DeviceGrantId, UserId};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::{ApiTokenId, SecretHash};
+use sqlx::sqlite::{SqliteConnection, SqliteRow};
+
+fn hash(row: &SqliteRow, name: &str) -> Result<SecretHash> {
+    SecretHash::from_hex(get(row, name)?).ok_or_else(|| unavailable("a stored hash is not a hash"))
+}
+
+fn token(row: &SqliteRow) -> Result<ApiTokenRow> {
+    Ok(ApiTokenRow {
+        id: ApiTokenId::parse(get(row, "id")?).map_err(unavailable)?,
+        user_id: UserId::parse(get(row, "user_id")?).map_err(unavailable)?,
+        label: get(row, "label")?,
+        scopes: json(row, "scopes")?,
+        secret_hash: hash(row, "secret_hash")?,
+        created_at: must_time(row, "created_at")?,
+        expires_at: must_time(row, "expires_at")?,
+        last_used_at: time(row, "last_used_at")?,
+        revoked_at: time(row, "revoked_at")?,
+    })
+}
+
+fn grant(row: &SqliteRow) -> Result<DeviceGrant> {
+    let approver: Option<&str> = get(row, "approver_id")?;
+    Ok(DeviceGrant {
+        id: DeviceGrantId::parse(get(row, "id")?).map_err(unavailable)?,
+        device_code_hash: hash(row, "device_code_hash")?,
+        user_code: get(row, "user_code")?,
+        scopes: json(row, "scopes")?,
+        label: get(row, "label")?,
+        source_address: get(row, "source_address")?,
+        state: word(row, "state")?,
+        approver_id: approver
+            .map(UserId::parse)
+            .transpose()
+            .map_err(unavailable)?,
+        created_at: must_time(row, "created_at")?,
+        expires_at: must_time(row, "expires_at")?,
+        poll_interval_secs: get(row, "poll_interval")?,
+        last_poll_at: time(row, "last_poll_at")?,
+    })
+}
+
+async fn count_live(reader: &mut SqliteConnection, user: UserId, now: Timestamp) -> Result<u32> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM api_tokens
+         WHERE user_id = ? AND revoked_at IS NULL AND expires_at / 1000 > ?",
+    )
+    .bind(user.to_string())
+    .bind(now.seconds())
+    .fetch_one(reader)
+    .await
+    .map_err(db)
+}
+
+/// Revokes the live tokens of a user, with one event for each.
+pub(super) async fn revoke_live_tokens(
+    tx: &mut SqliteConnection,
+    user: UserId,
+    reason: &str,
+    cause: Option<&NewAuditEvent>,
+    events: &mut Events,
+    now: Timestamp,
+) -> Result<()> {
+    let revoked: Vec<String> = sqlx::query_scalar(
+        "UPDATE api_tokens SET revoked_at = ?1
+         WHERE user_id = ?2 AND revoked_at IS NULL AND expires_at / 1000 > ?3 RETURNING id",
+    )
+    .bind(now.millis())
+    .bind(user.to_string())
+    .bind(now.seconds())
+    .fetch_all(tx)
+    .await
+    .map_err(db)?;
+    events.extend(revoked.into_iter().map(|id| {
+        consequence(AuditKind::TokenRevoked, cause)
+            .about(id)
+            .because(reason)
+    }));
+    Ok(())
+}
+
+/// Adds a token under the rules that need the transaction: the owner is
+/// enabled and may hold the scopes, and has less than `most` live tokens.
+async fn add_token(
+    tx: &mut SqliteConnection,
+    token: &ApiTokenRow,
+    most: u32,
+    now: Timestamp,
+) -> Result<TokenAdded> {
+    let owner = user_by_id(&mut *tx, token.user_id).await?;
+    let Some(owner) = owner.filter(|user| user.disabled_at.is_none()) else {
+        return Ok(TokenAdded::OwnerRefused);
+    };
+    if token.scopes.contains(&Scope::Admin)
+        && !owner.administrator
+        && !signed_in_as_administrator(&mut *tx, owner.id, now).await?
+    {
+        return Ok(TokenAdded::OwnerRefused);
+    }
+    if count_live(&mut *tx, token.user_id, now).await? >= most {
+        return Ok(TokenAdded::CapReached);
+    }
+    let added = sqlx::query(
+        "INSERT INTO api_tokens (id, user_id, label, scopes, secret_hash, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(token.id.as_str())
+    .bind(token.user_id.to_string())
+    .bind(&token.label)
+    .bind(to_json(&token.scopes)?)
+    .bind(token.secret_hash.to_hex())
+    .bind(token.created_at.millis())
+    .bind(token.expires_at.millis())
+    .execute(tx)
+    .await;
+    match added {
+        Ok(_) => Ok(TokenAdded::Added),
+        Err(e) if is_taken(&e) => Ok(TokenAdded::IdTaken),
+        Err(e) => Err(db(e)),
+    }
+}
 
 impl Tokens for SqliteStore {
     fn create_token(
@@ -16,18 +140,60 @@ impl Tokens for SqliteStore {
         most: u32,
         events: Events,
         now: Timestamp,
-    ) -> BoxFuture<'_, Result<()>> {
-        let _ = (token, most, events, now);
-        later("Tokens::create_token")
+    ) -> BoxFuture<'_, Result<TokenAdded>> {
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            let added = add_token(&mut tx, &token, most, now).await?;
+            if added == TokenAdded::Added {
+                finish(tx, events, now).await?;
+            }
+            Ok(added)
+        })
     }
-    fn token(&self, id: ApiTokenId) -> BoxFuture<'_, Result<Option<(ApiTokenRow, User)>>> {
-        let _ = (id,);
-        later("Tokens::token")
+
+    fn token(
+        &self,
+        id: ApiTokenId,
+        now: Timestamp,
+    ) -> BoxFuture<'_, Result<Option<(ApiTokenRow, User, bool)>>> {
+        Box::pin(async move {
+            let mut reader = self.readers.begin().await.map_err(db)?;
+            let row = sqlx::query("SELECT * FROM api_tokens WHERE id = ?")
+                .bind(id.as_str())
+                .fetch_optional(&mut *reader)
+                .await
+                .map_err(db)?;
+            let Some(token) = row.as_ref().map(token).transpose()? else {
+                return Ok(None);
+            };
+            let Some(owner) = user_by_id(&mut reader, token.user_id).await? else {
+                return Ok(None);
+            };
+            let administrator = owner.administrator
+                || signed_in_as_administrator(&mut reader, owner.id, now).await?;
+            Ok(Some((token, owner, administrator)))
+        })
     }
+
+    fn live_tokens(&self, user: UserId, now: Timestamp) -> BoxFuture<'_, Result<u32>> {
+        Box::pin(async move {
+            let mut reader = self.readers.acquire().await.map_err(db)?;
+            count_live(&mut reader, user, now).await
+        })
+    }
+
     fn touch_token(&self, id: ApiTokenId, at: Timestamp) -> BoxFuture<'_, Result<()>> {
-        let _ = (id, at);
-        later("Tokens::touch_token")
+        Box::pin(async move {
+            sqlx::query("UPDATE api_tokens SET last_used_at = ? WHERE id = ?")
+                .bind(at.millis())
+                .bind(id.as_str())
+                .execute(&self.writer)
+                .await
+                .map(drop)
+                .map_err(db)
+        })
     }
+
     fn revoke_token(
         &self,
         user: UserId,
@@ -35,42 +201,209 @@ impl Tokens for SqliteStore {
         events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<bool>> {
-        let _ = (user, id, events, now);
-        later("Tokens::revoke_token")
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            let done = sqlx::query(
+                "UPDATE api_tokens SET revoked_at = ?
+                 WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+            )
+            .bind(now.millis())
+            .bind(id.as_str())
+            .bind(user.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            if done.rows_affected() == 0 {
+                return Ok(false);
+            }
+            finish(tx, events, now).await?;
+            Ok(true)
+        })
     }
+
     fn tokens(
         &self,
         user: UserId,
         page: Page<ApiTokenId>,
     ) -> BoxFuture<'_, Result<Vec<ApiTokenRow>>> {
-        let _ = (user, page);
-        later("Tokens::tokens")
+        Box::pin(async move {
+            let mut reader = self.readers.begin().await.map_err(db)?;
+            let after = page.after.as_ref().map(ApiTokenId::as_str);
+            let since: Option<i64> = match after {
+                None => None,
+                // The token of a cursor can be cleaned up between two pages.
+                Some(id) => Some(
+                    sqlx::query_scalar(
+                        "SELECT created_at FROM api_tokens WHERE id = ? AND user_id = ?",
+                    )
+                    .bind(id)
+                    .bind(user.to_string())
+                    .fetch_optional(&mut *reader)
+                    .await
+                    .map_err(db)?
+                    .ok_or_else(|| {
+                        Error::new(
+                            ErrorCode::RequestInvalid,
+                            "The cursor is not valid any more.",
+                        )
+                    })?,
+                ),
+            };
+            sqlx::query(
+                "SELECT * FROM api_tokens
+                 WHERE user_id = ?1 AND (?2 IS NULL OR created_at < ?2 OR (created_at = ?2 AND id > ?3))
+                 ORDER BY created_at DESC, id LIMIT ?4",
+            )
+            .bind(user.to_string())
+            .bind(since)
+            .bind(after)
+            .bind(page.limit)
+            .fetch_all(&mut *reader)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(token)
+            .collect()
+        })
     }
+
     fn create_grant(
         &self,
         grant: DeviceGrant,
         most: u32,
         most_of_address: u32,
         now: Timestamp,
-    ) -> BoxFuture<'_, Result<()>> {
-        let _ = (grant, most, most_of_address, now);
-        later("Tokens::create_grant")
+    ) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            // An expired grant gives its user code back.
+            sqlx::query(
+                "UPDATE device_grants SET state = 'expired', user_code = NULL
+                 WHERE state = 'pending' AND expires_at / 1000 <= ?",
+            )
+            .bind(now.seconds())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            for (address, most) in [
+                (None, most),
+                (Some(grant.source_address.as_str()), most_of_address),
+            ] {
+                let ends: Vec<i64> = sqlx::query_scalar(
+                    "SELECT expires_at FROM device_grants
+                     WHERE state = 'pending' AND (?1 IS NULL OR source_address = ?1)
+                     ORDER BY expires_at",
+                )
+                .bind(address)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db)?;
+                if ends.len() >= most as usize {
+                    let wait = ends
+                        .first()
+                        .map_or(1, |end| end.div_euclid(1000) - now.seconds());
+                    return Err(Error::of(ErrorCode::AuthRateLimited)
+                        .retry_after(u64::try_from(wait).unwrap_or(1).max(1)));
+                }
+            }
+            let added = sqlx::query(
+                "INSERT INTO device_grants (id, device_code_hash, user_code, scopes, label,
+                     source_address, state, created_at, expires_at, poll_interval)
+                 VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
+            )
+            .bind(grant.id.to_string())
+            .bind(grant.device_code_hash.to_hex())
+            .bind(&grant.user_code)
+            .bind(to_json(&grant.scopes)?)
+            .bind(&grant.label)
+            .bind(&grant.source_address)
+            .bind(grant.created_at.millis())
+            .bind(grant.expires_at.millis())
+            .bind(grant.poll_interval_secs)
+            .execute(&mut *tx)
+            .await;
+            match added {
+                Ok(_) => tx.commit().await.map(|()| true).map_err(db),
+                Err(e) if is_taken(&e) => Ok(false),
+                Err(e) => Err(db(e)),
+            }
+        })
     }
-    fn grant_of_device(
+
+    fn poll_grant(
         &self,
         device_code_hash: SecretHash,
-    ) -> BoxFuture<'_, Result<Option<DeviceGrant>>> {
-        let _ = (device_code_hash,);
-        later("Tokens::grant_of_device")
+        now: Timestamp,
+    ) -> BoxFuture<'_, Result<Option<(DeviceGrant, bool)>>> {
+        Box::pin(async move {
+            // A read finds what no grant has, so that a stranger who sends
+            // random codes does not take the writer.
+            let known: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM device_grants WHERE device_code_hash = ?")
+                    .bind(device_code_hash.to_hex())
+                    .fetch_optional(&self.readers)
+                    .await
+                    .map_err(db)?;
+            if known.is_none() {
+                return Ok(None);
+            }
+            let mut tx = self.begin().await?;
+            let row = sqlx::query("SELECT * FROM device_grants WHERE device_code_hash = ?")
+                .bind(device_code_hash.to_hex())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+            let Some(mut found) = row.as_ref().map(grant).transpose()? else {
+                return Ok(None);
+            };
+            let open = matches!(
+                found.state,
+                DeviceGrantState::Pending | DeviceGrantState::Approved
+            );
+            if !open || found.expires_at.seconds() <= now.seconds() {
+                return Ok(Some((found, false)));
+            }
+            let last = found.last_poll_at.unwrap_or(found.created_at);
+            let early = now.seconds() < last.seconds() + i64::from(found.poll_interval_secs);
+            if early {
+                found.poll_interval_secs = found.poll_interval_secs.saturating_add(5);
+            }
+            found.last_poll_at = Some(now);
+            sqlx::query(
+                "UPDATE device_grants SET last_poll_at = ?, poll_interval = ? WHERE id = ?",
+            )
+            .bind(now.millis())
+            .bind(found.poll_interval_secs)
+            .bind(found.id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            tx.commit().await.map_err(db)?;
+            Ok(Some((found, early)))
+        })
     }
+
     fn grant_of_code(
         &self,
         user_code: String,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<Option<DeviceGrant>>> {
-        let _ = (user_code, now);
-        later("Tokens::grant_of_code")
+        Box::pin(async move {
+            sqlx::query(
+                "SELECT * FROM device_grants
+                 WHERE user_code = ? AND state = 'pending' AND expires_at / 1000 > ?",
+            )
+            .bind(user_code)
+            .bind(now.seconds())
+            .fetch_optional(&self.readers)
+            .await
+            .map_err(db)?
+            .as_ref()
+            .map(grant)
+            .transpose()
+        })
     }
+
     fn decide_grant(
         &self,
         id: DeviceGrantId,
@@ -79,18 +412,27 @@ impl Tokens for SqliteStore {
         events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<bool>> {
-        let _ = (id, approver, approve, events, now);
-        later("Tokens::decide_grant")
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            let done = sqlx::query(
+                "UPDATE device_grants SET state = ?, approver_id = ?, user_code = NULL
+                 WHERE id = ? AND state = 'pending' AND expires_at / 1000 > ?",
+            )
+            .bind(if approve { "approved" } else { "denied" })
+            .bind(approver.to_string())
+            .bind(id.to_string())
+            .bind(now.seconds())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            if done.rows_affected() == 0 {
+                return Ok(false);
+            }
+            finish(tx, events, now).await?;
+            Ok(true)
+        })
     }
-    fn note_poll(
-        &self,
-        id: DeviceGrantId,
-        at: Timestamp,
-        interval_secs: u32,
-    ) -> BoxFuture<'_, Result<()>> {
-        let _ = (id, at, interval_secs);
-        later("Tokens::note_poll")
-    }
+
     fn consume_grant(
         &self,
         id: DeviceGrantId,
@@ -98,8 +440,36 @@ impl Tokens for SqliteStore {
         most: u32,
         events: Events,
         now: Timestamp,
-    ) -> BoxFuture<'_, Result<bool>> {
-        let _ = (id, token, most, events, now);
-        later("Tokens::consume_grant")
+    ) -> BoxFuture<'_, Result<TokenAdded>> {
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            let taken = sqlx::query(
+                "UPDATE device_grants SET state = 'consumed'
+                 WHERE id = ? AND state = 'approved' AND approver_id = ? AND expires_at / 1000 > ?",
+            )
+            .bind(id.to_string())
+            .bind(token.user_id.to_string())
+            .bind(now.seconds())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            if taken.rows_affected() == 0 {
+                return Ok(TokenAdded::GrantGone);
+            }
+            let added = add_token(&mut tx, &token, most, now).await?;
+            match added {
+                TokenAdded::Added => finish(tx, events, now).await?,
+                TokenAdded::CapReached | TokenAdded::OwnerRefused => {
+                    sqlx::query("UPDATE device_grants SET state = 'denied' WHERE id = ?")
+                        .bind(id.to_string())
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db)?;
+                    tx.commit().await.map_err(db)?;
+                }
+                TokenAdded::IdTaken | TokenAdded::GrantGone => {}
+            }
+            Ok(added)
+        })
     }
 }

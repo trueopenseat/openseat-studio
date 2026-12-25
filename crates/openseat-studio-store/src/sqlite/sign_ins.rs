@@ -1,39 +1,478 @@
 //! Sign-in sessions, failure counters and single steps.
 
-use super::{SqliteStore, later};
-use crate::model::{FlowStep, Page, SignInSession, ThrottleKind, User};
-use crate::repo::{Events, SignIns};
+use super::users::{get, json, must_time, time, to_json, user_by_id, word};
+use super::{SqliteStore, db, finish};
+use crate::model::{
+    Counter, FlowStep, FlowStepKind, NewSignIn, Page, SignInSession, ThrottleKind, ThrottleRule,
+    User,
+};
+use crate::repo::{Events, SignIns, unavailable};
 use openseat_studio_types::Timestamp;
-use openseat_studio_types::error::Result;
+use openseat_studio_types::audit::{AuditKind, NewAuditEvent, Outcome};
+use openseat_studio_types::authz::Role;
+use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::{SignInSessionId, UserId};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::SecretHash;
+use serde_json::Value;
+use sqlx::sqlite::{SqliteConnection, SqliteRow};
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+fn hash(text: &str) -> Result<SecretHash> {
+    SecretHash::from_hex(text).ok_or_else(|| unavailable("a stored hash is not a hash"))
+}
+
+fn session(row: &SqliteRow) -> Result<SignInSession> {
+    Ok(SignInSession {
+        id: SignInSessionId::parse(get(row, "id")?).map_err(unavailable)?,
+        user_id: UserId::parse(get(row, "user_id")?).map_err(unavailable)?,
+        method: word(row, "method")?,
+        created_at: must_time(row, "created_at")?,
+        auth_time: must_time(row, "auth_time")?,
+        last_active_at: must_time(row, "last_active_at")?,
+        expires_at: must_time(row, "expires_at")?,
+        ended_at: time(row, "ended_at")?,
+        end_reason: get(row, "end_reason")?,
+        groups: json(row, "groups")?,
+        roles: json(row, "roles")?,
+    })
+}
+
+/// A sign-in session by its id, also an ended one.
+#[allow(dead_code)] // The rights to session hosts are read with it.
+pub(super) async fn sign_in_by_id(
+    reader: &mut SqliteConnection,
+    id: SignInSessionId,
+) -> Result<Option<SignInSession>> {
+    sqlx::query("SELECT * FROM sign_in_sessions WHERE id = ?")
+        .bind(id.to_string())
+        .fetch_optional(reader)
+        .await
+        .map_err(db)?
+        .as_ref()
+        .map(session)
+        .transpose()
+}
+
+/// An event for something that another change ended: the same actor and
+/// request as that change, and no person where there is no cause.
+pub(super) fn consequence(kind: AuditKind, cause: Option<&NewAuditEvent>) -> NewAuditEvent {
+    let actor = cause.map_or(openseat_studio_types::audit::Actor::SYSTEM, |c| c.actor);
+    let mut event = NewAuditEvent::new(kind, actor, Outcome::Success);
+    if let Some(cause) = cause {
+        event.request_id = cause.request_id;
+        event.source_addr.clone_from(&cause.source_addr);
+        if let Some(via) = cause.detail.get("via") {
+            event = event.with("via", via.clone());
+        }
+    }
+    event
+}
+
+/// Ends one session that is live, and the rights to session hosts that came
+/// from it. `false` where it had ended already.
+async fn end_one(
+    tx: &mut SqliteConnection,
+    id: &str,
+    reason: &str,
+    now: Timestamp,
+) -> Result<bool> {
+    let done = sqlx::query(
+        "UPDATE sign_in_sessions SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL",
+    )
+    .bind(now.millis())
+    .bind(reason)
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    if done.rows_affected() == 0 {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE content_cookies SET revoked_at = ?, revoked_cause = 'sign_in_ended'
+         WHERE sign_in_session_id = ? AND revoked_at IS NULL",
+    )
+    .bind(now.millis())
+    .bind(id)
+    .execute(tx)
+    .await
+    .map_err(db)?;
+    Ok(true)
+}
+
+/// Ends the live sessions of a user but `keep`, with one event for each.
+pub(super) async fn end_live_sign_ins(
+    tx: &mut SqliteConnection,
+    user: UserId,
+    keep: Option<SignInSessionId>,
+    reason: &str,
+    cause: Option<&NewAuditEvent>,
+    events: &mut Events,
+    now: Timestamp,
+) -> Result<u32> {
+    let live: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM sign_in_sessions
+         WHERE user_id = ? AND ended_at IS NULL AND expires_at / 1000 > ? ORDER BY id",
+    )
+    .bind(user.to_string())
+    .bind(now.seconds())
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    let mut ended = 0;
+    for id in live {
+        if keep.is_some_and(|k| k.to_string() == id) {
+            continue;
+        }
+        if end_one(&mut *tx, &id, reason, now).await? {
+            ended += 1;
+            events.push(
+                consequence(AuditKind::SignInSessionEnded, cause)
+                    .about(id)
+                    .because(reason),
+            );
+        }
+    }
+    Ok(ended)
+}
+
+/// Whether a live sign-in session of the user holds the administrator role.
+pub(super) async fn signed_in_as_administrator(
+    reader: &mut SqliteConnection,
+    user: UserId,
+    now: Timestamp,
+) -> Result<bool> {
+    let roles: Vec<String> = sqlx::query_scalar(
+        "SELECT roles FROM sign_in_sessions
+         WHERE user_id = ? AND ended_at IS NULL AND expires_at / 1000 > ?",
+    )
+    .bind(user.to_string())
+    .bind(now.seconds())
+    .fetch_all(reader)
+    .await
+    .map_err(db)?;
+    for roles in roles {
+        let roles: BTreeSet<Role> = serde_json::from_str(&roles).map_err(unavailable)?;
+        if roles.contains(&Role::Administrator) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+const HOUR: i64 = 3600;
+
+impl ThrottleRule {
+    /// The delay after `count` failures.
+    fn delay(free: u32, max_delay: u64, count: usize) -> i64 {
+        let over = u32::try_from(count).unwrap_or(u32::MAX).checked_sub(free);
+        let delay = over.map_or(0, |n| {
+            1u64.checked_shl(n).unwrap_or(u64::MAX).min(max_delay)
+        });
+        i64::try_from(delay).unwrap_or(i64::MAX)
+    }
+
+    /// Drops the failures that count no more, and those above what the rule
+    /// can tell apart, so that a counter never grows without end.
+    fn keep(self, failures: &mut Vec<Timestamp>, now: Timestamp) {
+        let window = match self {
+            Self::Delay { window, .. } => window,
+            Self::Cap { window, .. } => Some(window),
+        };
+        match (self, window) {
+            (_, Some(window)) => {
+                let window = i64::try_from(window).unwrap_or(i64::MAX);
+                failures.retain(|at| at.seconds().saturating_add(window) > now.seconds());
+            }
+            (
+                Self::Delay {
+                    free, max_delay, ..
+                },
+                None,
+            ) => {
+                let delay = Self::delay(free, max_delay, failures.len());
+                if failures
+                    .last()
+                    .is_some_and(|last| now.seconds() >= last.seconds() + delay + HOUR)
+                {
+                    failures.clear();
+                }
+            }
+            (Self::Cap { .. }, None) => {}
+        }
+        // Twelve doublings reach the longest delay that a key allows.
+        let most = match self {
+            Self::Delay { free, .. } => free as usize + 13,
+            Self::Cap { most, .. } => most as usize,
+        };
+        failures.drain(..failures.len().saturating_sub(most));
+    }
+
+    /// The seconds until the next attempt may be made.
+    fn wait(self, failures: &[Timestamp], now: Timestamp) -> i64 {
+        let left = |at: Timestamp, span: i64| {
+            // A clock that was set back makes nobody wait longer than the rule.
+            (at.seconds() + span - now.seconds()).clamp(0, span)
+        };
+        match self {
+            Self::Delay {
+                free, max_delay, ..
+            } => failures.last().map_or(0, |last| {
+                left(*last, Self::delay(free, max_delay, failures.len()))
+            }),
+            Self::Cap { most, window } => {
+                if failures.len() < most as usize {
+                    0
+                } else {
+                    let window = i64::try_from(window).unwrap_or(i64::MAX);
+                    failures.first().map_or(0, |first| left(*first, window))
+                }
+            }
+        }
+    }
+}
+
+const fn kind_word(kind: ThrottleKind) -> &'static str {
+    match kind {
+        ThrottleKind::Pair => "pair",
+        ThrottleKind::Address => "address",
+        ThrottleKind::UserCode => "user_code",
+    }
+}
+
+async fn read_failures(
+    reader: &mut SqliteConnection,
+    counter: &Counter,
+    now: Timestamp,
+) -> Result<Vec<Timestamp>> {
+    let text: Option<String> =
+        sqlx::query_scalar("SELECT failures FROM sign_in_throttle WHERE kind = ? AND subject = ?")
+            .bind(kind_word(counter.kind))
+            .bind(&counter.subject)
+            .fetch_optional(reader)
+            .await
+            .map_err(db)?;
+    let mut failures: Vec<i64> = match text {
+        Some(text) => serde_json::from_str(&text).map_err(unavailable)?,
+        None => Vec::new(),
+    };
+    failures.sort_unstable();
+    let mut failures = failures.into_iter().map(Timestamp::from_millis).collect();
+    counter.rule.keep(&mut failures, now);
+    Ok(failures)
+}
+
+async fn write_failures(
+    tx: &mut SqliteConnection,
+    counter: &Counter,
+    failures: &[Timestamp],
+) -> Result<()> {
+    let failures: Vec<i64> = failures.iter().map(|at| at.millis()).collect();
+    sqlx::query(
+        "INSERT INTO sign_in_throttle (kind, subject, failures) VALUES (?, ?, ?)
+         ON CONFLICT (kind, subject) DO UPDATE SET failures = excluded.failures",
+    )
+    .bind(kind_word(counter.kind))
+    .bind(&counter.subject)
+    .bind(to_json(&failures)?)
+    .execute(tx)
+    .await
+    .map(drop)
+    .map_err(db)
+}
+
+fn step(row: &SqliteRow) -> Result<FlowStep> {
+    let user: Option<&str> = get(row, "user_id")?;
+    Ok(FlowStep {
+        id_hash: hash(get(row, "id_hash")?)?,
+        kind: word(row, "kind")?,
+        user_id: user.map(UserId::parse).transpose().map_err(unavailable)?,
+        source_address: get(row, "source_address")?,
+        created_at: must_time(row, "created_at")?,
+        expires_at: must_time(row, "expires_at")?,
+        used_at: time(row, "used_at")?,
+        values: json(row, "values")?,
+    })
+}
+
+/// Uses a step inside a transaction. `None` where it is used, over or
+/// unknown.
+pub(super) async fn use_step_in(
+    tx: &mut SqliteConnection,
+    id_hash: SecretHash,
+    now: Timestamp,
+) -> Result<Option<FlowStep>> {
+    sqlx::query(
+        "UPDATE flow_steps SET used_at = ? WHERE id_hash = ? AND used_at IS NULL
+             AND expires_at / 1000 > ? RETURNING *",
+    )
+    .bind(now.millis())
+    .bind(id_hash.to_hex())
+    .bind(now.seconds())
+    .fetch_optional(tx)
+    .await
+    .map_err(db)?
+    .as_ref()
+    .map(step)
+    .transpose()
+}
 
 impl SignIns for SqliteStore {
     fn create_sign_in(
         &self,
-        session: SignInSession,
-        id_hash: SecretHash,
-        most: u32,
-        events: Events,
+        new: NewSignIn,
+        mut events: Events,
         now: Timestamp,
-    ) -> BoxFuture<'_, Result<()>> {
-        let _ = (session, id_hash, most, events, now);
-        later("SignIns::create_sign_in")
+    ) -> BoxFuture<'_, Result<SignInSession>> {
+        Box::pin(async move {
+            let mut session = new.session;
+            let mut tx = self.begin().await?;
+            let user = user_by_id(&mut tx, session.user_id)
+                .await?
+                .filter(|user| user.disabled_at.is_none())
+                .ok_or_else(|| Error::of(ErrorCode::AuthNotPermitted))?;
+            if let Some((identity, checked)) = new.checked {
+                let same: Option<i64> = sqlx::query_scalar(
+                    "SELECT 1 FROM login_identities
+                     WHERE id = ? AND password_hash = ? AND one_time_expires_at IS NULL",
+                )
+                .bind(identity.to_string())
+                .bind(checked)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+                if same.is_none() {
+                    return Err(Error::of(ErrorCode::AuthInvalidCredentials));
+                }
+            }
+            session.roles = BTreeSet::from([Role::User]);
+            if user.administrator || new.group_administrator {
+                session.roles.insert(Role::Administrator);
+            }
+            session.groups.sort_unstable();
+            session.groups.dedup();
+            let groups = to_json(&session.groups)?;
+            if let Some(event) = events.first_mut() {
+                let roles: Vec<&str> = session.roles.iter().map(|r| r.as_str()).collect();
+                event.detail.insert("roles".to_owned(), roles.into());
+            }
+            let cause = events.first().cloned();
+            let ended = |id: String, reason: &str| {
+                consequence(AuditKind::SignInSessionEnded, cause.as_ref())
+                    .about(id)
+                    .because(reason)
+            };
+
+            if let Some(previous) = new.previous {
+                let row = sqlx::query(
+                    "SELECT id, user_id FROM sign_in_sessions
+                     WHERE id_hash = ? AND ended_at IS NULL AND expires_at / 1000 > ?",
+                )
+                .bind(previous.to_hex())
+                .bind(now.seconds())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+                if let Some(row) = row {
+                    let id: String = get(&row, "id")?;
+                    let owner: &str = get(&row, "user_id")?;
+                    let reason = if owner == session.user_id.to_string() {
+                        "sign_out"
+                    } else {
+                        "revocation"
+                    };
+                    if end_one(&mut tx, &id, reason, now).await? {
+                        events.push(ended(id, reason));
+                    }
+                }
+            }
+
+            let live: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM sign_in_sessions
+                 WHERE user_id = ? AND ended_at IS NULL AND expires_at / 1000 > ?
+                 ORDER BY last_active_at, id",
+            )
+            .bind(session.user_id.to_string())
+            .bind(now.seconds())
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
+            let over = (live.len() + 1).saturating_sub(new.most as usize);
+            for id in live.into_iter().take(over) {
+                if end_one(&mut tx, &id, "revocation", now).await? {
+                    events.push(ended(id, "revocation"));
+                }
+            }
+
+            sqlx::query(
+                "INSERT INTO sign_in_sessions (id, id_hash, user_id, method, created_at, auth_time,
+                     last_active_at, expires_at, groups, roles)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(session.id.to_string())
+            .bind(new.id_hash.to_hex())
+            .bind(session.user_id.to_string())
+            .bind(session.method.as_str())
+            .bind(session.created_at.millis())
+            .bind(session.auth_time.millis())
+            .bind(session.last_active_at.millis())
+            .bind(session.expires_at.millis())
+            .bind(&groups)
+            .bind(to_json(&session.roles)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            sqlx::query("UPDATE users SET external_groups = ?, groups_at = ? WHERE id = ?")
+                .bind(&groups)
+                .bind(now.millis())
+                .bind(session.user_id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            finish(tx, events, now).await?;
+            Ok(session)
+        })
     }
+
     fn sign_in(&self, id_hash: SecretHash) -> BoxFuture<'_, Result<Option<(SignInSession, User)>>> {
-        let _ = (id_hash,);
-        later("SignIns::sign_in")
+        Box::pin(async move {
+            let mut reader = self.readers.begin().await.map_err(db)?;
+            let row = sqlx::query("SELECT * FROM sign_in_sessions WHERE id_hash = ?")
+                .bind(id_hash.to_hex())
+                .fetch_optional(&mut *reader)
+                .await
+                .map_err(db)?;
+            let Some(session) = row.as_ref().map(session).transpose()? else {
+                return Ok(None);
+            };
+            let user = user_by_id(&mut reader, session.user_id).await?;
+            Ok(user.map(|user| (session, user)))
+        })
     }
+
     fn touch_sign_in(
         &self,
         id: SignInSessionId,
         last_active_at: Timestamp,
         expires_at: Timestamp,
     ) -> BoxFuture<'_, Result<()>> {
-        let _ = (id, last_active_at, expires_at);
-        later("SignIns::touch_sign_in")
+        Box::pin(async move {
+            sqlx::query(
+                "UPDATE sign_in_sessions SET last_active_at = ?1, expires_at = ?2
+                 WHERE id = ?3 AND ended_at IS NULL AND last_active_at < ?1",
+            )
+            .bind(last_active_at.millis())
+            .bind(expires_at.millis())
+            .bind(id.to_string())
+            .execute(&self.writer)
+            .await
+            .map(drop)
+            .map_err(db)
+        })
     }
+
     fn end_sign_in(
         &self,
         user: UserId,
@@ -41,10 +480,27 @@ impl SignIns for SqliteStore {
         reason: String,
         events: Events,
         now: Timestamp,
-    ) -> BoxFuture<'_, Result<bool>> {
-        let _ = (user, id, reason, events, now);
-        later("SignIns::end_sign_in")
+    ) -> BoxFuture<'_, Result<Option<bool>>> {
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            let own: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM sign_in_sessions WHERE id = ? AND user_id = ?")
+                    .bind(id.to_string())
+                    .bind(user.to_string())
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            if own.is_none() {
+                return Ok(None);
+            }
+            if !end_one(&mut tx, &id.to_string(), &reason, now).await? {
+                return Ok(Some(false));
+            }
+            finish(tx, events, now).await?;
+            Ok(Some(true))
+        })
     }
+
     fn end_sign_ins(
         &self,
         user: UserId,
@@ -52,62 +508,252 @@ impl SignIns for SqliteStore {
         events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<u32>> {
-        let _ = (user, reason, events, now);
-        later("SignIns::end_sign_ins")
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            let mut written = Events::new();
+            let cause = events.first();
+            let count =
+                end_live_sign_ins(&mut tx, user, None, &reason, cause, &mut written, now).await?;
+            finish(tx, written, now).await?;
+            Ok(count)
+        })
     }
+
     fn sign_ins(
         &self,
         user: UserId,
         now: Timestamp,
         page: Page<SignInSessionId>,
     ) -> BoxFuture<'_, Result<Vec<SignInSession>>> {
-        let _ = (user, now, page);
-        later("SignIns::sign_ins")
+        Box::pin(async move {
+            sqlx::query(
+                "SELECT * FROM sign_in_sessions
+                 WHERE user_id = ?1 AND ended_at IS NULL AND expires_at / 1000 > ?2
+                   AND (?3 IS NULL OR id < ?3)
+                 ORDER BY id DESC LIMIT ?4",
+            )
+            .bind(user.to_string())
+            .bind(now.seconds())
+            .bind(page.after.map(|id| id.to_string()))
+            .bind(page.limit)
+            .fetch_all(&self.readers)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(session)
+            .collect()
+        })
     }
-    fn failures(
+
+    fn recompute_sign_in_ends(&self, idle: Duration, max: Duration) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let millis = |span: Duration| i64::try_from(span.as_millis()).unwrap_or(i64::MAX / 4);
+            sqlx::query(
+                "UPDATE sign_in_sessions SET expires_at = MIN(last_active_at + ?, created_at + ?)
+                 WHERE ended_at IS NULL",
+            )
+            .bind(millis(idle))
+            .bind(millis(max))
+            .execute(&self.writer)
+            .await
+            .map(drop)
+            .map_err(db)
+        })
+    }
+
+    fn reserve_attempt(
         &self,
-        kind: ThrottleKind,
-        subject: String,
-    ) -> BoxFuture<'_, Result<Vec<Timestamp>>> {
-        let _ = (kind, subject);
-        later("SignIns::failures")
+        counters: Vec<Counter>,
+        now: Timestamp,
+    ) -> BoxFuture<'_, Result<Option<u64>>> {
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            let mut held = Vec::new();
+            let mut wait = 0;
+            for counter in &counters {
+                let failures = read_failures(&mut tx, counter, now).await?;
+                wait = wait.max(counter.rule.wait(&failures, now));
+                held.push(failures);
+            }
+            if wait > 0 {
+                return Ok(u64::try_from(wait).ok());
+            }
+            for (counter, mut failures) in counters.iter().zip(held) {
+                failures.push(now);
+                write_failures(&mut tx, counter, &failures).await?;
+            }
+            tx.commit().await.map_err(db)?;
+            Ok(None)
+        })
     }
-    fn add_failure(
-        &self,
-        kind: ThrottleKind,
-        subject: String,
-        at: Timestamp,
-        keep_from: Timestamp,
-    ) -> BoxFuture<'_, Result<Vec<Timestamp>>> {
-        let _ = (kind, subject, at, keep_from);
-        later("SignIns::add_failure")
+
+    fn undo_attempt(&self, counters: Vec<Counter>, at: Timestamp) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            for counter in &counters {
+                let mut failures = read_failures(&mut tx, counter, at).await?;
+                if let Some(place) = failures.iter().rposition(|f| *f == at) {
+                    failures.remove(place);
+                    write_failures(&mut tx, counter, &failures).await?;
+                }
+            }
+            tx.commit().await.map_err(db)
+        })
     }
+
+    fn add_failure(&self, counter: Counter, at: Timestamp) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            let mut failures = read_failures(&mut tx, &counter, at).await?;
+            failures.push(at);
+            write_failures(&mut tx, &counter, &failures).await?;
+            tx.commit().await.map_err(db)
+        })
+    }
+
     fn clear_failures(&self, kind: ThrottleKind, subject: String) -> BoxFuture<'_, Result<()>> {
-        let _ = (kind, subject);
-        later("SignIns::clear_failures")
+        Box::pin(async move {
+            sqlx::query("DELETE FROM sign_in_throttle WHERE kind = ? AND subject = ?")
+                .bind(kind_word(kind))
+                .bind(subject)
+                .execute(&self.writer)
+                .await
+                .map(drop)
+                .map_err(db)
+        })
     }
+
     fn create_step(&self, step: FlowStep) -> BoxFuture<'_, Result<()>> {
-        let _ = (step,);
-        later("SignIns::create_step")
+        Box::pin(async move {
+            let kind = match step.kind {
+                FlowStepKind::PasswordChange => "password_change",
+                FlowStepKind::Handoff => "handoff",
+            };
+            let user = step.user_id.map(|id| id.to_string());
+            let mut tx = self.begin().await?;
+            if step.kind == FlowStepKind::PasswordChange {
+                // Only the newest change step of a user works (SIGN-02).
+                sqlx::query(
+                    "DELETE FROM flow_steps WHERE kind = ? AND user_id = ? AND used_at IS NULL",
+                )
+                .bind(kind)
+                .bind(&user)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            }
+            sqlx::query(
+                "INSERT INTO flow_steps (id_hash, kind, user_id, source_address, created_at,
+                     expires_at, used_at, \"values\")
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(step.id_hash.to_hex())
+            .bind(kind)
+            .bind(user)
+            .bind(step.source_address)
+            .bind(step.created_at.millis())
+            .bind(step.expires_at.millis())
+            .bind(step.used_at.map(Timestamp::millis))
+            .bind(to_json(&step.values)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            tx.commit().await.map_err(db)
+        })
     }
+
     fn step(&self, id_hash: SecretHash) -> BoxFuture<'_, Result<Option<FlowStep>>> {
-        let _ = (id_hash,);
-        later("SignIns::step")
+        Box::pin(async move {
+            sqlx::query("SELECT * FROM flow_steps WHERE id_hash = ?")
+                .bind(id_hash.to_hex())
+                .fetch_optional(&self.readers)
+                .await
+                .map_err(db)?
+                .as_ref()
+                .map(step)
+                .transpose()
+        })
     }
+
     fn use_step(
         &self,
         id_hash: SecretHash,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<Option<FlowStep>>> {
-        let _ = (id_hash, now);
-        later("SignIns::use_step")
+        Box::pin(async move {
+            let mut tx = self.begin().await?;
+            let used = use_step_in(&mut tx, id_hash, now).await?;
+            tx.commit().await.map_err(db)?;
+            Ok(used)
+        })
     }
-    fn note_step(
-        &self,
-        id_hash: SecretHash,
-        values: serde_json::Value,
-    ) -> BoxFuture<'_, Result<()>> {
-        let _ = (id_hash, values);
-        later("SignIns::note_step")
+
+    fn note_step(&self, id_hash: SecretHash, values: Value) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            sqlx::query("UPDATE flow_steps SET \"values\" = ? WHERE id_hash = ?")
+                .bind(to_json(&values)?)
+                .bind(id_hash.to_hex())
+                .execute(&self.writer)
+                .await
+                .map(drop)
+                .map_err(db)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PAIR: ThrottleRule = ThrottleRule::Delay {
+        free: 5,
+        max_delay: 300,
+        window: None,
+    };
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_millis(second * 1000)
+    }
+
+    /// The numbers that SIGN-11 gives for the default keys.
+    #[test]
+    fn the_delay_doubles_from_the_fifth_failure_to_its_cap() {
+        for (count, delay) in [(4, 0), (5, 1), (6, 2), (13, 256), (14, 300), (900, 300)] {
+            assert_eq!(ThrottleRule::delay(5, 300, count), delay, "{count}");
+        }
+    }
+
+    /// One pair can make at most 24 attempts in the first hour, 14 of them
+    /// in the first 511 seconds, and 12 an hour after that.
+    #[test]
+    fn a_guesser_who_never_waits_too_long_gets_24_attempts_in_an_hour() {
+        let mut failures = Vec::new();
+        let mut made = Vec::new();
+        for second in 0..7200 {
+            PAIR.keep(&mut failures, at(second));
+            while PAIR.wait(&failures, at(second)) == 0 {
+                failures.push(at(second));
+                made.push(second);
+            }
+        }
+        let within = |from, to| made.iter().filter(|s| (from..to).contains(*s)).count();
+        assert_eq!(within(0, 512), 14);
+        assert_eq!(within(0, 3600), 24);
+        assert_eq!(within(3600, 7200), 12);
+        assert!(failures.len() <= 19);
+    }
+
+    #[test]
+    fn a_pair_is_forgotten_an_hour_after_its_last_delay() {
+        let mut failures = vec![at(0); 6];
+        PAIR.keep(&mut failures, at(3601));
+        assert_eq!(failures.len(), 6);
+        PAIR.keep(&mut failures, at(3602));
+        assert!(failures.is_empty());
+    }
+
+    #[test]
+    fn a_clock_that_was_set_back_adds_no_wait() {
+        assert_eq!(PAIR.wait(&[at(10_000); 5], at(0)), 1);
     }
 }

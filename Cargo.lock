@@ -1577,6 +1577,7 @@ dependencies = [
  "argon2",
  "openseat-studio-store",
  "openseat-studio-types",
+ "serde_json",
  "tokio",
  "tracing",
  "uzers",
