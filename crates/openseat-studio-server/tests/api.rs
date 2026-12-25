@@ -762,7 +762,7 @@ async fn at_intf_04_3_a_refusal_is_replayed_for_a_day() {
 /// AT-INTF-04-3: a change that was made for an older state of a user changes
 /// nothing.
 #[tokio::test]
-async fn at_intf_04_3_a_stale_if_match_changes_nothing() {
+async fn at_intf_04_3_if_match_means_what_http_says() {
     let studio = Studio::prepare(|_| {}).await;
     let ana = studio.person("ana", false).await;
     let boss = studio.person("boss", true).await;
@@ -784,7 +784,15 @@ async fn at_intf_04_3_a_stale_if_match_changes_nothing() {
     let new = tag(&first);
     assert_ne!(new, old);
 
-    for tags in [&[old.as_str()][..], &["\"another\""], &["W/\"v1\""]] {
+    // A weak tag never fits, and neither does what is no list of tags.
+    let (weak, bare) = (format!("W/{new}"), new.trim_matches('"'));
+    for tags in [
+        &[old.as_str()][..],
+        &["\"another\""],
+        &[weak.as_str()],
+        &["*", new.as_str()],
+        &[bare],
+    ] {
         let refused = rename("Second", tags).await;
         assert_eq!(
             (refused.status, refused.code().as_str()),
@@ -792,8 +800,6 @@ async fn at_intf_04_3_a_stale_if_match_changes_nothing() {
             "{tags:?}"
         );
     }
-    let twice = rename("Second", &[&new, &new]).await;
-    assert_eq!(twice.code(), "request.invalid");
     let now = read().await;
     assert_eq!(now.json()["display_name"], "First");
     assert_eq!(tag(&now), new);
@@ -801,6 +807,26 @@ async fn at_intf_04_3_a_stale_if_match_changes_nothing() {
     let done = done.iter().filter(|e| e.outcome == Outcome::Success);
     assert_eq!(done.count(), 1);
 
-    // Without the header the last one wins.
-    assert_eq!(rename("Third", &[]).await.status, 200);
+    // One of a list is enough, in one field or in several.
+    let list = format!("\"a, b\" , W/\"c\",{new}");
+    let third = rename("Third", &[&list]).await;
+    assert_eq!(third.status, 200, "{}", third.text);
+    let fourth = rename("Fourth", &[&old, &tag(&third)]).await;
+    assert_eq!(fourth.status, 200, "{}", fourth.text);
+    // `*` holds for what exists, and without the field the last one wins.
+    assert_eq!(rename("Fifth", &["*"]).await.status, 200);
+    assert_eq!(rename("Sixth", &[]).await.status, 200);
+
+    // Who does not exist gets the same answer as without the field.
+    let nobody = format!("/api/v1/users/{}", openseat_studio_types::id::UserId::new());
+    let mut answers = Vec::new();
+    for tag in [None, Some("*"), Some(old.as_str()), Some("no tag")] {
+        let mut ask = browser(&boss, "PATCH", &nobody).with(json!({ "display_name": "X" }));
+        if let Some(tag) = tag {
+            ask = ask.header("if-match", tag);
+        }
+        answers.push(studio.ask(ask).await.without_id());
+    }
+    answers.dedup();
+    assert_eq!(answers.len(), 1, "{answers:?}");
 }

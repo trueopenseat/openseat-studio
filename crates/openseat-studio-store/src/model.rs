@@ -409,7 +409,8 @@ pub struct SessionChange {
     pub end_content_access: Option<String>,
     /// Whether every secret of an agent of the session is revoked.
     pub revoke_agent: bool,
-    /// Who asks, as in [`NewSession::by`]. With T15 a disabled owner is
+    /// Who asks, as in [`NewSession::by`], where the change needs it: a
+    /// resume, and an administrator. With T15 a disabled owner is
     /// `access.denied` also without it.
     pub by: Option<Proof>,
 }

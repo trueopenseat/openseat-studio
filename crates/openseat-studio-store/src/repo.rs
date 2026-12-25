@@ -81,9 +81,9 @@ repository! {
         fn users(name: Option<String>, disabled: Option<bool>, page: Page<String>) -> Vec<User>;
         /// The login identities of a user.
         fn login_identities(user: UserId) -> Vec<LoginIdentity>;
-        /// Changes a user. Another version than the one given is
+        /// Changes a user. A version that is none of those given is
         /// `request.precondition_failed`.
-        fn change_user(id: UserId, row_version: Option<i64>, change: UserChange, by: Option<Proof>, events: Events, now: Timestamp) -> User;
+        fn change_user(id: UserId, row_versions: Option<Vec<i64>>, change: UserChange, by: Option<Proof>, events: Events, now: Timestamp) -> User;
         /// Adds a login identity.
         fn link_identity(identity: LoginIdentity, by: Option<Proof>, events: Events, now: Timestamp) -> ();
         /// Removes one. The last one stays.

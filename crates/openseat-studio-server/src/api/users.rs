@@ -41,11 +41,11 @@ pub async fn answer(app: &App, call: Call) -> Result<Answer> {
                     switch(app, call, user, by).await
                 }
                 "user.set_display_name" => {
-                    let version = call.if_match()?;
+                    let versions = call.if_match();
                     let body: SetDisplayName = call.json().await?;
                     let user = app
                         .auth
-                        .set_display_name(user, body.display_name, version, by)
+                        .set_display_name(user, body.display_name, versions, by)
                         .await?;
                     one(app, user).await
                 }

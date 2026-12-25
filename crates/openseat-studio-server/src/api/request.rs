@@ -316,21 +316,20 @@ impl Call {
         }
     }
 
-    /// The `If-Match` of an update of something with a version. See
-    /// [`with_version`].
-    pub fn if_match(&self) -> Result<Option<i64>> {
-        let mut values = self.head.headers.get_all(header::IF_MATCH).iter();
-        match (values.next(), values.next()) {
-            (None, _) => Ok(None),
-            (Some(value), None) => value
-                .to_str()
-                .ok()
-                .and_then(|v| v.strip_prefix("\"v")?.strip_suffix('"')?.parse().ok())
-                .map(Some)
-                // A tag that is not ours fits no version.
-                .ok_or_else(|| Error::of(ErrorCode::RequestPreconditionFailed)),
-            _ => Err(invalid("If-Match stands more than once.")),
-        }
+    /// The versions that the `If-Match` of an update names, and nothing where
+    /// any version will do. See [`with_version`]. It refuses nothing itself:
+    /// a field that fits no version is judged with the version, after every
+    /// other check.
+    pub fn if_match(&self) -> Option<Vec<i64>> {
+        let fields = self.head.headers.get_all(header::IF_MATCH);
+        let fields: Vec<_> = fields
+            .iter()
+            .map(|v| String::from_utf8_lossy(v.as_bytes()))
+            .collect();
+        // Several fields are one list.
+        (!fields.is_empty())
+            .then(|| versions(&fields.join(",")))
+            .flatten()
     }
 
     /// An event of this request. The actor is the caller, or nobody.
@@ -378,6 +377,39 @@ pub fn with_version(status: StatusCode, body: &Value, version: i64) -> Answer {
         response.headers_mut().insert(header::ETAG, tag);
     }
     Answer::Response(response)
+}
+
+/// Reads the value of an `If-Match`: nothing for `*`, else the versions whose
+/// tags stand in the list. A weak tag never fits. A list that is not well
+/// formed fits no version.
+fn versions(field: &str) -> Option<Vec<i64>> {
+    let blank = |c| matches!(c, ' ' | '\t');
+    if field.trim_matches(blank) == "*" {
+        return None;
+    }
+    let mut found = Vec::new();
+    let mut rest = field.trim_start_matches(|c| blank(c) || c == ',');
+    while !rest.is_empty() {
+        let weak = rest.strip_prefix("W/");
+        let Some((tag, after)) = weak
+            .unwrap_or(rest)
+            .strip_prefix('"')
+            .and_then(|r| r.split_once('"'))
+        else {
+            return Some(Vec::new());
+        };
+        // Only the tag as it was given: `v01` is none of ours.
+        let version = tag.strip_prefix('v').and_then(|v| v.parse::<i64>().ok());
+        if let Some(version) = version.filter(|v| weak.is_none() && format!("v{v}") == tag) {
+            found.push(version);
+        }
+        let after = after.trim_start_matches(blank);
+        if !after.is_empty() && !after.starts_with(',') {
+            return Some(Vec::new());
+        }
+        rest = after.trim_start_matches(|c| blank(c) || c == ',');
+    }
+    Some(found)
 }
 
 /// A create that the client may send again.

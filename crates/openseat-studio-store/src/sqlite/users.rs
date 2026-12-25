@@ -395,7 +395,7 @@ impl Users for SqliteStore {
     fn change_user(
         &self,
         id: UserId,
-        row_version: Option<i64>,
+        row_versions: Option<Vec<i64>>,
         change: UserChange,
         by: Option<Proof>,
         mut events: Events,
@@ -407,7 +407,7 @@ impl Users for SqliteStore {
                 still_admitted(&mut tx, by, now).await?;
             }
             let before = present(&mut tx, id).await?;
-            if row_version.is_some_and(|v| v != before.row_version) {
+            if row_versions.is_some_and(|v| !v.contains(&before.row_version)) {
                 return Err(Error::of(ErrorCode::RequestPreconditionFailed));
             }
             let changes = match &change {

@@ -307,7 +307,7 @@ impl Auth {
     async fn change(
         &self,
         user: UserId,
-        version: Option<i64>,
+        versions: Option<Vec<i64>>,
         change: UserChange,
         (kind, reason): (AuditKind, &str),
         by: By,
@@ -317,7 +317,7 @@ impl Auth {
         let result = async {
             let proof = by.proof()?;
             self.store
-                .change_user(user, version, change, proof, vec![event], now)
+                .change_user(user, versions, change, proof, vec![event], now)
                 .await
         };
         match result.await {
@@ -362,13 +362,13 @@ impl Auth {
         &self,
         user: UserId,
         text: Option<String>,
-        version: Option<i64>,
+        versions: Option<Vec<i64>>,
         by: By,
     ) -> Result<User> {
         let event = (AuditKind::UserUpdated, "display_name");
         match display_name(text) {
             Ok(text) => {
-                self.change(user, version, UserChange::DisplayName(text), event, by)
+                self.change(user, versions, UserChange::DisplayName(text), event, by)
                     .await
             }
             Err(error) => Err(self.refused(&by, event.0, Some(user), error).await),

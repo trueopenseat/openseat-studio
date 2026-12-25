@@ -198,10 +198,10 @@ async fn a_display_name_is_changed_from_the_version_that_was_read() {
             .auth
             .set_display_name(ana.id, Some(name.to_owned()), version, By::command())
     };
-    let changed = set("Ana", Some(ana.row_version)).await.unwrap();
+    let changed = set("Ana", Some(vec![ana.row_version])).await.unwrap();
     assert_eq!(changed.display_name.as_deref(), Some("Ana"));
     assert_eq!(
-        code(set("Other", Some(ana.row_version)).await),
+        code(set("Other", Some(vec![ana.row_version])).await),
         ErrorCode::RequestPreconditionFailed
     );
     assert_eq!(code(set("a\nb", None).await), ErrorCode::RequestInvalid);
