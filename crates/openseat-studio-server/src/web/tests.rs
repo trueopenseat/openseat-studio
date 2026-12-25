@@ -176,7 +176,7 @@ fn session(owner: UserId, handle: &str, kind: &str, state: SessionState, reason:
         "environment": {"kind": "preset", "name": "python"}, "resource_profile": "small",
         "backend": "host", "identity_source": "host",
         "home": {"kind": "user"},
-        "state": state, "reason": {"code": reason, "detail": "", "text": reason.sentence()},
+        "state": state, "reason": {"code": reason, "detail": reason.sentence(), "text": reason.sentence()},
         "generation": 3, "intent": "none", "created_at": ago(260_000),
         "state_changed_at": ago(400), "identity_name": "ana", "last_activity_at": ago(90),
     })
@@ -813,4 +813,16 @@ async fn a_refusal_elsewhere_stands_alone() {
     let text = String::from_utf8(body.to_vec()).unwrap();
     assert!(text.contains(&format!("href=\"{ORIGIN}/errors/proxy.handoff_invalid\"")));
     assert!(!text.contains("<script") && !text.contains("href=\"/"));
+}
+
+#[test]
+fn a_reason_is_said_once() {
+    use super::sessions::why;
+    assert_eq!(why("It is ready.", ""), "It is ready.");
+    assert_eq!(why("It is ready.", "It is ready."), "It is ready.");
+    assert_eq!(
+        why("It ended.", "It ended. Status 1."),
+        "It ended. Status 1."
+    );
+    assert_eq!(why("It ended.", "Status 1."), "It ended. Status 1.");
 }

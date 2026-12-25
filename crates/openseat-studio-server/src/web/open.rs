@@ -5,7 +5,7 @@
 use super::Site;
 use super::html::{Html, encode, html};
 use super::page::{Verb, act, answer, chip, name_of, plain, problem};
-use super::sessions::Titles;
+use super::sessions::{Titles, why};
 use super::visit::{Page, Visit, see_other};
 use axum::extract::State;
 use axum::response::Response;
@@ -324,13 +324,12 @@ async fn waiting_page(
         SessionState::Stopped | SessionState::Failed | SessionState::Lost
     );
     let csrf = visit.csrf()?;
-    let detail = &session.reason.reason.detail;
     let body = html!(
         r#"<section id="way" aria-label="The state of the session" aria-live="polite"{live}>
 <h1>{heading}</h1>
 <p>{chip} <code>{handle}</code></p>
 {refused}
-<p>{why}{detail}</p>
+<p>{why}</p>
 {steps}{next}{path}
 <p class="help">Reason: <code>{reason}</code></p>
 <div class="actions">{resume}{reload}<a class="btn" href="/sessions/{id}">Details and logs</a><a class="btn" href="/">Your sessions</a></div>
@@ -340,8 +339,7 @@ async fn waiting_page(
         chip = chip(state),
         handle = session.handle.as_str(),
         refused = refused.map(|e| problem(&e.message, Some(e.code.as_str()))),
-        why = session.reason.text,
-        detail = (!detail.is_empty()).then(|| html!(" {detail}", detail = *detail)),
+        why = why(&session.reason.text, &session.reason.reason.detail),
         steps = (!stalled)
             .then(|| steps(session.reason.reason.code))
             .flatten(),

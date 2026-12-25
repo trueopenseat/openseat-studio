@@ -281,6 +281,18 @@ async fn detail_page(visit: &Visit, id: &str) -> Page {
     Ok(answer(StatusCode::OK, page))
 }
 
+/// Why a session is as it is. What is known of the case mostly begins with the
+/// sentence of the reason, which is not said twice.
+pub fn why(sentence: &str, detail: &str) -> String {
+    if detail.is_empty() {
+        sentence.to_owned()
+    } else if detail.starts_with(sentence) {
+        detail.to_owned()
+    } else {
+        format!("{sentence} {detail}")
+    }
+}
+
 fn detail_body(d: &Detail<'_>) -> Html {
     let s = d.session;
     let own = s.owner == d.me.id;
@@ -324,12 +336,11 @@ fn detail_body(d: &Detail<'_>) -> Html {
     let note = (!own).then(|| {
         html!(r#"<p class="note">This session belongs to someone else. You see its data and its start-up and agent logs, and your visit is recorded. Only its owner can open it.</p>"#)
     });
-    let detail = &s.reason.reason.detail;
     html!(
         r#"<a class="crumb" href="/">{back}Your sessions</a>
 <section id="session" aria-label="The session"{live}>
 <div class="top"><div class="head">{tile}<div><h1>{title}</h1><p class="sub"><code>{handle}</code></p></div>{chip}</div>{actions}</div>
-<p class="lead">{why}{more}</p>
+<p class="lead">{why}</p>
 {note}
 <div class="g">
 <div class="card"><header><h2>Logs</h2>{tabs}</header>{log}</div>
@@ -343,8 +354,7 @@ fn detail_body(d: &Detail<'_>) -> Html {
         handle = s.handle.as_str(),
         chip = chip(s.state),
         actions = actions,
-        why = s.reason.text,
-        more = (!detail.is_empty()).then(|| html!(" {detail}", detail = detail)),
+        why = why(&s.reason.text, &s.reason.reason.detail),
         note = note,
         tabs = log_tabs(d, own),
         log = log_lines(d),
