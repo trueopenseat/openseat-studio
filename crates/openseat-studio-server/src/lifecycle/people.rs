@@ -10,7 +10,8 @@ use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::launcher::BoxFuture;
 use std::sync::Arc;
 
-pub(super) trait People: Send + Sync {
+/// What the lifecycle has to know about a person.
+pub trait People: Send + Sync {
     /// The user as the store has them now, and nothing for a deleted one.
     fn user(&self, id: UserId) -> BoxFuture<'_, Result<Option<User>>>;
     /// The account of a user on a backend, held against their pin.

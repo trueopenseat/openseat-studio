@@ -45,7 +45,8 @@ use openseat_studio_types::session::{
     EventActor, LifecycleActor, Reason, Session, SessionState, StateReason,
 };
 use openseat_studio_types::time::{Clock, Timestamp};
-use people::{Directory, People};
+use people::Directory;
+pub use people::People;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
@@ -208,7 +209,7 @@ impl Lifecycle {
         Self::over(parts, Arc::new(people))
     }
 
-    fn over(parts: Parts, people: Arc<dyn People>) -> Self {
+    pub(crate) fn over(parts: Parts, people: Arc<dyn People>) -> Self {
         let (queue, queued) = mpsc::unbounded_channel();
         let hints = parts
             .backends

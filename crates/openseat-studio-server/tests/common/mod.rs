@@ -6,8 +6,9 @@ use openseat_studio_auth::users::{By, NewUser};
 use openseat_studio_auth::{Browser, Origin, SignIn};
 use openseat_studio_launch::Backends;
 use openseat_studio_launch::fake::FakeHost;
+use openseat_studio_server::lifecycle::People;
 use openseat_studio_server::{App, Client, api, serve};
-use openseat_studio_store::model::{AuditFilter, Page};
+use openseat_studio_store::model::{AuditFilter, Page, User};
 use openseat_studio_store::{SqliteStore, Store};
 use openseat_studio_types::audit::AuditEvent;
 use openseat_studio_types::authz::Scope;
@@ -42,21 +43,42 @@ pub struct Studio {
 /// Accounts of a host that has every name, each with the same uid.
 struct Everybody;
 
+/// The same for the lifecycle: the user as the store has them, with the
+/// account that has their name. The pins of accounts are not part of these
+/// tests.
+struct Accounted(Arc<dyn Store>);
+
+impl People for Accounted {
+    fn user(&self, id: UserId) -> BoxFuture<'_, Result<Option<User>>> {
+        self.0.user(id)
+    }
+    fn account(
+        &self,
+        user: UserId,
+        _: String,
+        _: RequestId,
+    ) -> BoxFuture<'_, Result<PosixIdentity>> {
+        Box::pin(async move { Ok(account(self.0.user(user).await?.unwrap().name)) })
+    }
+}
+
+fn account(name: String) -> PosixIdentity {
+    PosixIdentity {
+        uid: UID,
+        gid: UID,
+        groups: Vec::new(),
+        home: format!("/home/{name}").into(),
+        shell: "/bin/sh".into(),
+        name,
+    }
+}
+
 /// The uid of the accounts.
 pub const UID: u32 = 1234;
 
 impl Lookup for Everybody {
     fn lookup(&self, name: String) -> BoxFuture<'_, Result<LookupAnswer>> {
-        Box::pin(async move {
-            Ok(LookupAnswer::Found(PosixIdentity {
-                uid: UID,
-                gid: UID,
-                groups: Vec::new(),
-                home: format!("/home/{name}").into(),
-                shell: "/bin/sh".into(),
-                name,
-            }))
-        })
+        Box::pin(async move { Ok(LookupAnswer::Found(account(name))) })
     }
 }
 
@@ -97,7 +119,8 @@ impl Studio {
             clock.clone(),
             Arc::new(Everybody),
         );
-        let app = App::new(config, shared, clock, accounts, backends);
+        let people = Arc::new(Accounted(shared.clone()));
+        let app = App::with_people(config, shared, clock, accounts, backends, people);
         app.catalogue.assume_installed();
         Self {
             app,

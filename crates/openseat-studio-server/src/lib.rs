@@ -70,13 +70,40 @@ impl App {
         accounts: Accounts,
         backends: Backends,
     ) -> Self {
+        let lifecycle = lifecycle::Lifecycle::new;
+        Self::join(config, store, clock, accounts, backends, lifecycle)
+    }
+
+    /// The same, where a test answers for the accounts of the host.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_people(
+        config: Arc<Config>,
+        store: Arc<dyn Store>,
+        clock: Arc<dyn Clock>,
+        accounts: Accounts,
+        backends: Backends,
+        people: Arc<dyn lifecycle::People>,
+    ) -> Self {
+        let lifecycle = |parts| lifecycle::Lifecycle::over(parts, people);
+        Self::join(config, store, clock, accounts, backends, lifecycle)
+    }
+
+    fn join(
+        config: Arc<Config>,
+        store: Arc<dyn Store>,
+        clock: Arc<dyn Clock>,
+        accounts: Accounts,
+        backends: Backends,
+        lifecycle: impl FnOnce(lifecycle::Parts) -> lifecycle::Lifecycle,
+    ) -> Self {
         let agents = Arc::new(agents::Agents::new(
             config.clone(),
             store.clone(),
             clock.clone(),
         ));
         let catalogue = Arc::new(catalogue::Catalogue::new(config.clone()));
-        let lifecycle = Arc::new(lifecycle::Lifecycle::new(lifecycle::Parts {
+        let lifecycle = Arc::new(lifecycle(lifecycle::Parts {
             config: config.clone(),
             store: store.clone(),
             clock: clock.clone(),
