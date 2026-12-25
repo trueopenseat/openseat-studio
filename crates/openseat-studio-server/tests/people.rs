@@ -10,6 +10,7 @@ use openseat_studio_auth::{Browser, By, NewUser, Origin, SignIn};
 use openseat_studio_server::{Client, api};
 use openseat_studio_store::model::{AuditFilter, Page};
 use openseat_studio_types::audit::AuditEvent;
+use openseat_studio_types::config::Config;
 use openseat_studio_types::id::{RequestId, UserId};
 use openseat_studio_types::identity::{ExternalIdentity, SignInMethod};
 use openseat_studio_types::names::SESSION_COOKIE;
@@ -65,12 +66,18 @@ struct People {
 }
 
 impl People {
+    /// With a provider beside `local`, whose group map gives the
+    /// administrator role.
     async fn new() -> Self {
-        let studio = Studio::prepare(|c| {
+        Self::with(|c| {
             common::idp::with_provider(c, "https://idp.example.org", ADMINISTRATORS);
             c.auth.login_name_is_account = true;
         })
-        .await;
+        .await
+    }
+
+    async fn with(change: impl FnOnce(&mut Config)) -> Self {
+        let studio = Studio::prepare(change).await;
         let app = api::routes().with_state(studio.app.clone());
         Self { studio, app }
     }
@@ -419,7 +426,8 @@ async fn at_accs_01_6_a_manual_assignment_needs_a_fresh_sign_in() {
 /// AT-ACCS-01-3.
 #[tokio::test]
 async fn at_accs_01_3_the_last_administrator_cannot_be_removed() {
-    let people = People::new().await;
+    // `local` alone: a group map would be another way to the role.
+    let people = People::with(|_| {}).await;
     let id = people.user(NewUser::local_administrator("boss")).await;
     let boss = people.sign_in("boss").await;
     people.later(120).await;
@@ -445,6 +453,20 @@ async fn at_accs_01_3_the_last_administrator_cannot_be_removed() {
     assert_eq!(second.detail["via"], "command");
     let denied = "denied role.last_administrator";
     assert_eq!(people.outcomes("role.assigned").await, [denied; 2]);
+}
+
+/// SIGN-15: where a group of a listed method gives the role, the last
+/// assignment may go, because the group is a way to the role.
+#[tokio::test]
+async fn a_group_map_lets_the_last_assignment_go() {
+    let people = People::new().await;
+    let id = people.user(NewUser::local_administrator("boss")).await;
+    let boss = people.sign_in("boss").await;
+    let role = format!("users/{id}/roles/administrator");
+    let gone = people.ask(&boss, "DELETE", &role, None).await;
+    assert_eq!(gone.status, 204);
+    let user = people.studio.app.store.user(id).await.unwrap().unwrap();
+    assert!(!user.administrator);
 }
 
 /// Making, reading, changing and deleting a user, with the events.
