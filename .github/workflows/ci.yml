@@ -86,4 +86,5 @@ jobs:
           sudo env "PATH=$PATH" npx playwright install-deps chromium
           npx playwright install chromium
       - name: Test in the browser
-        run: cargo test -p openseat-studio-server --locked --lib -- browser::
+        run: |
+          cargo test -p openseat-studio-server --locked --lib -- browser::
