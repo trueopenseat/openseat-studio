@@ -63,5 +63,27 @@ jobs:
       # The PAM broker links the libpam of the host.
       - name: PAM headers
         run: sudo apt-get update -q && sudo apt-get install -y -q libpam0g-dev
+      # The job `browsers` runs what needs a browser.
       - name: Test
+        env:
+          OPENSEAT_SKIP_BROWSER_TESTS: "1"
         run: cargo test --workspace --locked
+
+  # The pages in Chromium: without scripts, with the keyboard, in the light
+  # and in the dark, and on small screens.
+  browsers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: browsers
+      - name: Install Playwright
+        run: |
+          npm install --global playwright@1.63.0
+          echo "NODE_PATH=$(npm root --global)" >> "$GITHUB_ENV"
+          sudo env "PATH=$PATH" npx playwright install-deps chromium
+          npx playwright install chromium
+      - name: Test in the browser
+        run: cargo test -p openseat-studio-server --locked --lib -- browser::

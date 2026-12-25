@@ -208,7 +208,7 @@ impl Site {
     /// The Studio host and the session hosts of these parts.
     #[must_use]
     pub fn new(app: App) -> Self {
-        let router = web::routes().merge(api::routes()).with_state(app.clone());
+        let router = web::site(app.clone(), api::routes().with_state(app.clone()));
         Self { app, router }
     }
 
@@ -217,6 +217,7 @@ impl Site {
         let started = Instant::now();
         let request_id = RequestId::new();
         let method = request.method().clone();
+        let page = web::wants_page(request.headers());
         let trusted = &self.app.config.server.trusted_proxies;
         let client = client_of(request.headers(), conn.peer, conn.tls, trusted);
         let mut hosts = request.headers().get_all(header::HOST).iter();
@@ -264,7 +265,11 @@ impl Site {
         };
         let answer = answer.instrument(span.clone()).await;
         let mut response = answer.unwrap_or_else(|error| {
-            let mut response = api::problem(&error, request_id);
+            let mut response = if page {
+                web::refusal(&self.app.config, &error, request_id)
+            } else {
+                api::problem(&error, request_id)
+            };
             secure(response.headers_mut());
             // It ends the connection too: what follows on it is not trusted.
             seal_refusal(response.headers_mut());

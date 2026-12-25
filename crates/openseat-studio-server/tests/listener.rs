@@ -105,3 +105,30 @@ fn the_example_configuration_is_valid() {
     let config = include_str!("../studio.example.toml");
     openseat_studio_types::config::Config::parse(config).unwrap();
 }
+
+/// WEB-05: a browser gets a page for a refusal on every host, which needs
+/// nothing else from there, and a program gets the problem document.
+#[tokio::test]
+async fn a_browser_gets_a_page_of_a_refusal() {
+    let studio = Studio::start(|_| {}).await;
+    let browser = "Accept: text/html,*/*;q=0.8\r\n";
+    let answer = studio.raw(&get("example.org", "/", browser)).await;
+    assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+    assert!(answer.contains("content-type: text/html"));
+    assert!(answer.contains("content-security-policy: default-src 'none'; style-src 'sha256-"));
+    assert!(answer.contains("href=\"https://studio.example.org:8490/errors/request.invalid\""));
+    let answer = studio.raw(&get("example.org", "/", "")).await;
+    assert!(answer.contains("content-type: application/problem+json"));
+    // The Studio host has the pages beside the API.
+    let answer = studio
+        .raw(&get("studio.example.org", "/tokens", browser))
+        .await;
+    assert!(answer.starts_with("HTTP/1.1 303 "), "{answer}");
+    assert!(answer.contains("location: /auth/sign-in\r\n"));
+    let answer = studio
+        .raw(&get("studio.example.org", "/auth/sign-in", browser))
+        .await;
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    assert!(answer.contains("style-src 'self'"));
+    studio.stop().await;
+}

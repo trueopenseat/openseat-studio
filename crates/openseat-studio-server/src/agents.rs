@@ -200,6 +200,22 @@ impl Agents {
             .is_some_and(|e| e.generation == generation && e.open.is_some())
     }
 
+    /// Makes a session look connected, for the tests of others. No stream can
+    /// be opened to it.
+    #[cfg(test)]
+    pub(crate) fn pretend_connected(&self, session: SessionId, generation: u32) {
+        let (io, _) = tokio::io::duplex(64);
+        let entry = Entry {
+            generation,
+            orders: mpsc::unbounded_channel().0,
+            open: Some(Open {
+                mux: Mux::start(io, channel::Role::Studio, 1).0,
+                streams: Arc::new(Semaphore::new(1)),
+            }),
+        };
+        lock(&self.shared.entries).insert(session, entry);
+    }
+
     /// Asks the product of a session to end. The order is written before
     /// anything that is asked later, so a [`Self::revoke`] may follow at once.
     pub async fn stop(&self, session: SessionId, order: StopOrder) -> Result<()> {
