@@ -2,6 +2,7 @@
 //! pseudo-terminal.
 
 use crate::channel::ChannelStream;
+use crate::processes::first_to_go;
 use crate::session::Agent;
 use crate::streams::{Noted, accept};
 use openseat_studio_types::agent::{PtyTarget, RefusalReason};
@@ -145,12 +146,11 @@ fn start(rows: u16, cols: u16, term: &str, id: RequestId) -> io::Result<(Termina
     let mut name = std::ffi::OsString::from("-");
     name.push(shell.file_name().unwrap_or_default());
     let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
-    let shell = Command::new(&shell)
+    let command = Command::new(&shell)
         .arg0(name)
         .env_remove(BOOTSTRAP_ENV)
         .env("TERM", term)
-        .current_dir(home)
-        .spawn(pts)
-        .map_err(io::Error::other)?;
+        .current_dir(home);
+    let shell = first_to_go(|| command.spawn(pts).map_err(io::Error::other))?;
     Ok((Terminal { pty, shell, id }, control))
 }

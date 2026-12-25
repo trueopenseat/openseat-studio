@@ -33,6 +33,10 @@ pub const BOOTSTRAP_FILE: &str = "bootstrap.json";
 pub const BOOTSTRAP_ENV: &str = "OPENSEAT_STUDIO_AGENT_BOOTSTRAP";
 /// The variable that names the runtime directory of the generation.
 pub const RUNTIME_DIR_ENV: &str = "OPENSEAT_STUDIO_RUNTIME_DIR";
+/// How much sooner the kernel ends a program of the person than the agent,
+/// when the memory of the session is used up. The unit is a thousandth of the
+/// memory that the session may use.
+pub const PRODUCT_OOM_SCORE: i32 = 500;
 /// What a canary saw, inside its runtime directory.
 pub const CANARY_FILE: &str = "canary.json";
 /// The file with the secret between the agent and the product.

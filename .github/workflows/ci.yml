@@ -105,7 +105,10 @@ jobs:
           sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes scripts/host-tests.sh --inner "$program"
       - name: Journal of the units
         if: failure()
-        run: sudo journalctl --no-pager -u 'openseat-studio-s-*' | tail -n 200
+        run: |
+          uname -r
+          sudo journalctl --no-pager -u 'openseat-studio-s-*' | tail -n 200
+          sudo journalctl --no-pager -k | grep -iE 'oom|out of memory' | tail -n 60 || true
 
   # The runner is a normally booted Ubuntu 24.04 that nobody uses afterwards.
   packages:

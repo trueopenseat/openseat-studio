@@ -2,7 +2,7 @@
 
 use crate::files::{self, OwnSocket};
 use crate::http::{self, Injection};
-use crate::processes::{Exit, end_all, signal_of};
+use crate::processes::{Exit, end_all, first_to_go, signal_of};
 use crate::session::{Accepted, Agent, Phase};
 use crate::sockets::Tables;
 use openseat_studio_types::agent::{AgentLogStream, ExitReason, MAX_DETAIL};
@@ -198,7 +198,8 @@ fn start(agent: &Arc<Agent>, plan: &Plan) -> io::Result<oneshot::Receiver<Exit>>
         .ok_or_else(|| io::Error::other("the plan has no command"))?;
     let (stdout, out) = pipe_to_ring()?;
     let (stderr, err) = pipe_to_ring()?;
-    let child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .env_remove(BOOTSTRAP_ENV)
         .envs(&plan.env)
@@ -206,16 +207,15 @@ fn start(agent: &Arc<Agent>, plan: &Plan) -> io::Result<oneshot::Receiver<Exit>>
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)
-        .process_group(0)
-        .spawn()
-        .map_err(|e| {
-            let what = if plan.cwd.is_dir() {
-                program.clone()
-            } else {
-                format!("the directory {}", plan.cwd.display())
-            };
-            io::Error::new(e.kind(), format!("{what}: {e}"))
-        })?;
+        .process_group(0);
+    let child = first_to_go(|| command.spawn()).map_err(|e| {
+        let what = if plan.cwd.is_dir() {
+            program.clone()
+        } else {
+            format!("the directory {}", plan.cwd.display())
+        };
+        io::Error::new(e.kind(), format!("{what}: {e}"))
+    })?;
     agent.product.store(child.id(), Ordering::Relaxed);
     let exit = agent.children.watch(child.id());
     for (stream, output) in [(AgentLogStream::Stdout, out), (AgentLogStream::Stderr, err)] {

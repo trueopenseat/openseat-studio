@@ -6,11 +6,13 @@
 //! it. All children are waited for here and nowhere else.
 
 use openseat_shim::sweep;
+use openseat_studio_types::names::PRODUCT_OOM_SCORE;
 use rustix::process::{Pid, PidfdFlags, Signal, WaitOptions, WaitStatus};
 use std::collections::{BTreeSet, HashMap};
-use std::io;
+use std::fs::File;
+use std::io::{self, Write};
 use std::os::fd::OwnedFd;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
@@ -217,9 +219,72 @@ pub fn cpu_of_cgroup() -> Option<u64> {
     Some(usec.trim().parse::<u64>().ok()? / 1000)
 }
 
+const OOM_SCORE: &str = "/proc/self/oom_score_adj";
+
+/// The file with the score of the agent, and the score it was started with.
+static SCORE: OnceLock<Option<(File, i32)>> = OnceLock::new();
+
+/// Opens the score of the agent. This has to come before the agent hides its
+/// memory: from then on the files of it in `/proc` belong to root.
+pub fn open_score() -> Option<&'static (File, i32)> {
+    let open = || {
+        let own = std::fs::read_to_string(OOM_SCORE).ok()?;
+        let file = File::options().write(true).open(OOM_SCORE).ok()?;
+        Some((file, own.trim().parse().ok()?))
+    };
+    SCORE.get_or_init(open).as_ref()
+}
+
+/// Starts a program of the person so that the kernel ends it, and all that it
+/// starts, before the agent when the memory of the session is used up. The
+/// memory of a process that was just killed still counts for a moment. The
+/// kernel may then end one more, and with equal scores that can be the agent,
+/// and with it the session.
+///
+/// The child inherits the score, so no process of it is ever without. The
+/// agent has that score only while it starts one: without privileges it may
+/// go back to the value that it was started with.
+pub fn first_to_go<T>(start: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let set = |mut file: &File, score: i32| file.write_all(score.to_string().as_bytes());
+    let raised = open_score().filter(|(file, own)| {
+        let score = own.saturating_add(PRODUCT_OOM_SCORE).min(1000);
+        set(file, score).is_ok()
+    });
+    let started = start();
+    match raised {
+        Some((file, own)) => {
+            if let Err(e) = set(file, *own) {
+                tracing::warn!("The agent is no longer spared when memory runs out: {e}");
+            }
+        }
+        None => tracing::warn!("The agent is not spared when memory runs out."),
+    }
+    started
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_has_a_higher_score_and_the_agent_keeps_its_own() {
+        let own = || std::fs::read_to_string(OOM_SCORE).unwrap();
+        let before = own();
+        let seen = first_to_go(|| {
+            let output = std::process::Command::new("sh")
+                .args(["-c", "sh -c 'cat /proc/self/oom_score_adj'"])
+                .output()?;
+            Ok(String::from_utf8(output.stdout).unwrap())
+        });
+        let wanted = (before.trim().parse::<i32>().unwrap() + PRODUCT_OOM_SCORE).min(1000);
+        assert_eq!(seen.unwrap().trim(), wanted.to_string());
+        assert_eq!(own(), before);
+        // Also when the program cannot be started.
+        assert!(first_to_go(|| std::process::Command::new("/no/such").spawn()).is_err());
+        assert_eq!(own(), before);
+    }
 
     #[test]
     fn signals_have_their_names() {

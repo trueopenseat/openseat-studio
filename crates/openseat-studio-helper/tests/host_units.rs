@@ -432,14 +432,22 @@ async fn l11_the_listing_has_units_that_ended() {
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
 async fn at_lnch_07_1_the_limits_are_those_of_the_kernel() {
     asked_for();
-    let case = Case::new(
-        // It grows bit by bit, as a program with a leak does.
-        "head -c 200000000 /dev/zero | tail -n 1 > /dev/null\n\
-         echo ${PIPESTATUS[1]} > \"$OPENSEAT_STUDIO_RUNTIME_DIR/ended.new\"\n\
-         mv \"$OPENSEAT_STUDIO_RUNTIME_DIR/ended.new\" \"$OPENSEAT_STUDIO_RUNTIME_DIR/ended\"\n\
+    let case = Case::new(&format!(
+        // It grows bit by bit, as a program with a leak does. The score is the
+        // one that the agent gives to what it starts. Without it the kernel
+        // ended the main process too in one of five runs on Linux 7.0, while
+        // the memory of the first one was still counted: so it is done more
+        // than once.
+        "cd \"$OPENSEAT_STUDIO_RUNTIME_DIR\"\n\
+         for i in 1 2 3 4 5; do (\n\
+             echo {} > /proc/self/oom_score_adj\n\
+             head -c 200000000 /dev/zero | tail -n 1 > /dev/null\n\
+         ); echo $? >> ended.new; done\n\
+         mv ended.new ended\n\
          for i in $(seq 60); do sleep 1000 & done 2>/dev/null\n\
          while :; do :; done\n",
-    );
+        names::PRODUCT_OOM_SCORE
+    ));
     let object = case.start().await;
     let read = |file: &str| {
         let text = std::fs::read_to_string(case.group().join(file)).unwrap();
@@ -452,7 +460,7 @@ async fn at_lnch_07_1_the_limits_are_those_of_the_kernel() {
     let (quota, period) = cpu.split_once(' ').unwrap();
     let share = quota.parse::<f64>().unwrap() / period.parse::<f64>().unwrap();
     assert!((share - 0.5).abs() < 0.01, "{cpu}");
-    assert_eq!(case.written("ended").await.trim(), "137");
+    assert_eq!(case.written("ended").await, "137\n".repeat(5));
     assert!(read("memory.peak").parse::<u64>().unwrap() <= 64 << 20);
     let events = read("memory.events");
     let kills = events.lines().find_map(|l| l.strip_prefix("oom_kill "));

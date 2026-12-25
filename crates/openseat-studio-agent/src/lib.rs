@@ -23,7 +23,7 @@ mod link;
 #[cfg(feature = "session")]
 pub mod logs;
 #[cfg(feature = "session")]
-mod processes;
+pub mod processes;
 #[cfg(feature = "session")]
 mod product;
 #[cfg(feature = "session")]

@@ -10,6 +10,7 @@ use openseat_studio_types::agent::{
 use openseat_studio_types::api::LogLineView;
 use openseat_studio_types::id::RequestId;
 use openseat_studio_types::launcher::{Bridge, BusyProbe, BusyRule, Inject, Listen, PlanFile};
+use openseat_studio_types::names::PRODUCT_OOM_SCORE;
 use openseat_studio_types::secret::{AgentSecretKind, Secret};
 use openseat_studio_types::time::{Clock, SystemClock};
 use openseat_studio_types::units::Duration as Span;
@@ -28,6 +29,18 @@ fn product() {
 
 fn mode(path: &Path) -> u32 {
     std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
+}
+
+/// How soon the kernel ends a process when memory runs out.
+fn oom_score(pid: i32) -> i32 {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")).unwrap();
+    text.trim().parse().unwrap()
+}
+
+/// AT-LNCH-07-1: the agent has to outlive what it started.
+fn goes_before(agent: i32, pid: i32) {
+    let wanted = (oom_score(agent) + PRODUCT_OOM_SCORE).min(1000);
+    assert_eq!(oom_score(pid), wanted);
 }
 
 fn log(source: LogRing) -> StreamTarget {
@@ -63,6 +76,20 @@ async fn a_session_from_its_start_to_its_stop() {
     let mut channel = greeting.welcome(&welcome(true)).await;
     channel.send(ServerFrame::Plan(Box::new(plan))).await;
     channel.ready().await;
+    let tasks = format!("/proc/{}/task", agent.pid());
+    let children: Vec<i32> = std::fs::read_dir(tasks)
+        .unwrap()
+        .filter_map(|t| std::fs::read_to_string(t.ok()?.path().join("children")).ok())
+        .flat_map(|t| {
+            t.split_whitespace()
+                .map(|p| p.parse().unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(!children.is_empty());
+    children
+        .iter()
+        .for_each(|pid| goes_before(agent.pid(), *pid));
 
     let credential = host.dir.join("agent.credential");
     let secret = channel.credential.clone().unwrap();
@@ -720,7 +747,7 @@ async fn a_socket_file_of_the_person_with_a_foreign_listener_is_refused() {
 async fn a_terminal_runs_the_login_shell() {
     let host = Host::new();
     let server = host.listen();
-    let _agent = host.start();
+    let agent = host.start();
     let mut channel = server.accept().await.welcome(&welcome(true)).await;
     let id = RequestId::new();
     let open = |term: &str| {
@@ -746,6 +773,7 @@ async fn a_terminal_runs_the_login_shell() {
         }
     };
     assert!(seen.contains("30 101"), "{seen}");
+    goes_before(agent.pid(), pid);
     let home = host.home.display();
     assert!(
         seen.contains(&format!("login=0 xterm-256color {home}")),

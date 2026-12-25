@@ -2,7 +2,7 @@
 //! bootstrap file and the runtime directory.
 
 use openseat_studio_agent::logs::{Ring, Tee};
-use openseat_studio_agent::{bootstrap, canary, session};
+use openseat_studio_agent::{bootstrap, canary, processes, session};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use std::process::ExitCode;
 
@@ -51,6 +51,8 @@ fn main() -> ExitCode {
 
 fn run(lines: Ring) -> Result<u8> {
     let failed = |e: std::io::Error| Error::new(ErrorCode::InternalUnexpected, e.to_string());
+    // Afterwards it could not be opened any more.
+    let _ = processes::open_score();
     // No core dump, and no reading of the memory by another process of the
     // account. A product that the agent starts is not bound by it.
     rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
