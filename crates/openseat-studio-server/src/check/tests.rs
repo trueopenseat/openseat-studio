@@ -610,6 +610,7 @@ async fn an_address_in_use_is_told_apart() {
 async fn a_store_is_read_beside_its_server() {
     let mut host = Host::new().await;
     let config = host.config(OPEN_CONTENT, "");
+    crate::keys::open(&config).unwrap();
     let wait = std::time::Duration::from_secs(1);
     let server = SqliteStore::open(&config.store.path, wait, host.around.clock.now())
         .await
@@ -661,6 +662,19 @@ async fn a_directory_is_private_to_the_server() {
     let report = host.report(OPEN_CONTENT, "").await;
     let message = report.message("CHK-CFG-06");
     assert!(message.contains("keys: will be created at first start"));
+}
+
+/// A start would refuse it, so `check` says it.
+#[tokio::test]
+async fn a_store_without_its_keys_is_told() {
+    let host = Host::new().await;
+    std::fs::write(host.dir.join("data/studio.db"), "").unwrap();
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert!(report.to_fix().contains(&"CHK-CFG-06"), "{}", report.text());
+    let message = report.message("CHK-CFG-06");
+    assert!(message.contains("config.secret_file_missing"), "{message}");
+    let made = std::fs::read_dir(host.dir.join("keys")).unwrap().count();
+    assert_eq!(made, 0);
 }
 
 #[tokio::test]
@@ -832,6 +846,7 @@ fn the_surfaces_are_held_against_each_other() {
 async fn the_dry_run_is_part_of_the_report() {
     let mut host = Host::new().await;
     let config = host.config(OPEN_CONTENT, "");
+    crate::keys::open(&config).unwrap();
     let wait = std::time::Duration::from_secs(1);
     let store = SqliteStore::open(&config.store.path, wait, host.around.clock.now())
         .await

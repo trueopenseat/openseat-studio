@@ -1,7 +1,7 @@
 //! `openseat-studio serve`: the start-up order, the listeners and the end.
 
 use crate::listener::{self, Site};
-use crate::{App, lifecycle};
+use crate::{App, keys, lifecycle};
 use openseat_studio_auth::identity::{Accounts, ChildLookup};
 use openseat_studio_launch::Backends;
 use openseat_studio_store::{SqliteStore, Store};
@@ -117,6 +117,9 @@ async fn assemble(config: Config) -> Result<(App, SqliteStore), Vec<Error>> {
     }
 
     let one = |e| vec![e];
+    // Before the store, which stands for the keys once it is there. Nothing
+    // is sealed or signed with them yet, so they are only read and checked.
+    keys::open(&config).map_err(one)?;
     let config = Arc::new(config);
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = SqliteStore::open(

@@ -1699,6 +1699,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "openseat-secrets",
  "openseat-studio-agent",
  "openseat-studio-auth",
  "openseat-studio-launch",

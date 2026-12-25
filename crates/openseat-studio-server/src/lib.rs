@@ -9,6 +9,7 @@ pub mod agents;
 pub mod api;
 pub mod catalogue;
 pub mod check;
+mod keys;
 pub mod lifecycle;
 pub mod listener;
 pub mod serve;

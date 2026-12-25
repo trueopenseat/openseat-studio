@@ -12,6 +12,7 @@ new=$(realpath "$1"/openseat-studio_*.deb)
 service=openseat-studio.service
 config=/etc/openseat-studio/studio.toml
 agent=/run/openseat-studio/agent/agent.sock
+keys=/etc/openseat-studio/keys
 work=$(mktemp -d)
 cp -p $config "$work/studio.toml"
 
@@ -53,8 +54,10 @@ main=$(prop $service MainPID)
 uid=$(id -u $account)
 is "its rights" "$uid 0000000000000400 1" \
     "$(awk '/^(Uid|CapEff|NoNewPrivs):/ { print $2 }' "/proc/$main/status" | xargs)"
-# AT-DEPL-01-1 wants keys here after the first start.
-[ -n "$(ls -A /etc/openseat-studio/keys)" ] || echo "NOT PROVED: the server made no keys, it has no part that does yet"
+# AT-DEPL-01-1: the first start makes the keys.
+is "the keys" "secret-1.key signing.key" "$(ls -A $keys | xargs)"
+for file in $keys/*; do mode "$file" "600 $account:$account"; done
+made=$(sha256sum $keys/*)
 is "what others may do with its files" "" \
     "$(find /etc/openseat-studio/keys /var/lib/openseat-studio -mindepth 1 -perm /077)"
 mode /var/lib/openseat-studio/studio.db "600 $account:$account"
@@ -73,6 +76,7 @@ elif [ $? = 124 ]; then
 fi
 echo "it says: $found"
 is "the agent socket" "$inode" "$(stat -c %i $agent)"
+is "the keys" "$made" "$(sha256sum $keys/*)"
 is "the first server" "$main" "$(prop $service MainPID)"
 [ "$(status 8490 /)" != 000 ] || fail "the first server is gone"
 
@@ -96,6 +100,23 @@ main=$(prop $service MainPID)
 dpkg --force-confold -i "$new" >"$work/log" 2>&1 || fail "$(cat "$work/log")"
 ready 8490
 [ "$main" != "$(prop $service MainPID)" ] || fail "the old server still runs"
+is "the keys" "$made" "$(sha256sum $keys/*)"
+
+step "a key is missing"
+since=$(date '+%F %T')
+mv $keys/signing.key "$work/signing.key"
+if found=$(as $account openseat-studio check 2>&1); then fail "check finds nothing"; fi
+has "check" "has no signing.key" "$found"
+systemctl restart $service || true
+sleep 30
+is "the server" failed "$(prop $service ActiveState)"
+has "the journal" "has no signing.key" "$(journal)"
+is "the keys" secret-1.key "$(ls -A $keys)"
+mv "$work/signing.key" $keys/signing.key
+systemctl reset-failed $service
+systemctl start $service
+ready 8490
+is "the keys" "$made" "$(sha256sum $keys/*)"
 
 step "a port below 1024"
 sed -i 's/^\[server\]/&\nlisten = "0.0.0.0:443"\npublic_port = 443/' $config

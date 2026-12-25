@@ -315,6 +315,50 @@ fn check_runs_beside_the_server() {
     assert!(host.server.as_mut().unwrap().try_wait().unwrap().is_none());
 }
 
+/// AT-DEPL-01-1: the first start makes the keys, the next one uses them, and
+/// a server that misses one beside its store does not start.
+#[test]
+fn at_depl_01_1_the_server_makes_its_keys_once() {
+    let mut host = Host::new();
+    let keys = |host: &Host| {
+        ["secret-1.key", "signing.key"].map(|n| std::fs::read(host.dir.join("keys").join(n)).ok())
+    };
+    host.serve();
+    let made = keys(&host);
+    assert!(made.iter().all(Option::is_some));
+    let in_keys = |f: &(PathBuf, u32)| f.0.parent().unwrap().ends_with("keys");
+    let modes: Vec<_> = host.files().into_iter().filter(in_keys).collect();
+    assert_eq!(modes.len(), 2);
+    assert!(modes.iter().all(|f| f.1 & 0o7777 == 0o600), "{modes:?}");
+    let mut server = host.server.take().unwrap();
+    let asked = Command::new("kill").arg(server.id().to_string()).status();
+    assert!(asked.unwrap().success());
+    assert!(server.wait().unwrap().success());
+
+    let signing = host.dir.join("keys/signing.key");
+    std::fs::rename(&signing, host.dir.join("aside")).unwrap();
+    let started = host.command(&["serve"]).stderr(Stdio::piped()).spawn();
+    host.server = Some(started.unwrap());
+    let end = Instant::now() + Duration::from_secs(30);
+    while host.server.as_mut().unwrap().try_wait().unwrap().is_none() {
+        assert!(Instant::now() < end, "it runs without its signing key");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ended = host.server.take().unwrap().wait_with_output().unwrap();
+    assert_eq!(status(&ended), 1);
+    let said = text(&ended.stderr);
+    assert!(said.contains("config.secret_file_missing"), "{said}");
+    assert!(said.contains("has no signing.key"), "{said}");
+    assert_eq!(keys(&host)[1], None, "no new key is made");
+
+    std::fs::rename(host.dir.join("aside"), &signing).unwrap();
+    for left in ["data/serve.lock", "data/agent.sock"] {
+        let _ = std::fs::remove_file(host.dir.join(left));
+    }
+    host.serve();
+    assert!(keys(&host) == made, "the keys stay");
+}
+
 /// CLI-06: before the first start of a server there is nothing to change, and
 /// no store is made.
 #[test]

@@ -6,6 +6,7 @@ use super::Surroundings;
 use super::report::{Area, Probe, with_code};
 use crate::api::description;
 use crate::catalogue::products::Installed;
+use crate::keys;
 use openseat_studio_proxy::ladder::Certificate;
 use openseat_studio_types::config::{Config, Tls, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode};
@@ -401,6 +402,18 @@ fn directories(config: &Config, uid: u32) -> Probe {
             "directory {shown}: {what} ({})",
             ErrorCode::ConfigBadValue
         ));
+    }
+    if wrong.is_empty()
+        && let Err(error) = keys::check(config)
+    {
+        let mut probe = Probe::problem(
+            ID,
+            Area::Directories,
+            "",
+            "put the key files back that this installation was made with, each with the mode 0600",
+        );
+        probe.lines = vec![format!("keys: {} ({})", error.message, error.code)];
+        return probe;
     }
     if wrong.is_empty() {
         let mut probe = Probe::ok(ID, Area::Directories, "");
