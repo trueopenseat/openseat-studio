@@ -6,7 +6,6 @@ use axum::body::Body;
 use common::{Ask, Person, Studio, browser, program};
 use http_body_util::BodyExt;
 use openseat_studio_auth::By;
-use openseat_studio_proxy::Changed;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::authz::Scope;
 use openseat_studio_types::id::SessionId;
@@ -25,6 +24,8 @@ enum Right {
 
 struct World {
     studio: Studio,
+    /// Another administrator, who makes the changes.
+    root: Person,
     /// The administrator who reads the log of `ana`.
     adm: Person,
     ana: Person,
@@ -41,13 +42,13 @@ impl World {
             }
         })
         .await;
-        // Somebody has to stay when `adm` is none.
-        studio.person("root", true).await;
+        let root = studio.person("root", true).await;
         let adm = studio.person("adm", true).await;
         let ana = studio.person("ana", false).await;
         let id = studio.running(&ana).await;
         let world = Self {
             studio,
+            root,
             adm,
             ana,
             id,
@@ -102,16 +103,16 @@ impl World {
         follow
     }
 
-    /// Takes a right from somebody and says so, as the API does after a
-    /// change. The requests themselves are in `whole.rs`.
+    /// Takes a right from somebody, as another administrator.
     async fn take(&self, right: Right, from: &Person) {
-        let (auth, by) = (&self.studio.app.auth, By::command());
-        match right {
-            Right::Role => drop(auth.set_administrator(from.id, false, by).await.unwrap()),
-            Right::Account => drop(auth.disable_user(from.id, by).await.unwrap()),
-            Right::SignIns => drop(auth.end_sign_ins(from.id, by).await.unwrap()),
-        }
-        self.studio.app.access_changed(Changed::User(from.id));
+        let (method, what) = match right {
+            Right::Role => ("DELETE", "roles/administrator"),
+            Right::Account => ("POST", "disable"),
+            Right::SignIns => ("DELETE", "sign-in-sessions"),
+        };
+        let path = format!("/api/v1/users/{}/{what}", from.id);
+        let reply = self.studio.ask(browser(&self.root, method, &path)).await;
+        assert!(reply.status < 300, "{path}: {}", reply.text);
     }
 
     /// The stream still gives what is new.

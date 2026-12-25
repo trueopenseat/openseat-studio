@@ -266,8 +266,10 @@ async fn serve(
     }
     tracing::info!("the server was asked to stop");
     // No new connection, and the sockets of the sessions are closed; requests
-    // that are open may end. The agents still serve them.
+    // that are open may end, but for the answers without an end, which are
+    // cut. The agents still serve them.
     let _ = closing.send(true);
+    app.stopping.send_replace(true);
     tokio::select! {
         _ = async { tokio::join!(app.proxy.drain(), &mut accepting) } => {}
         _ = &mut agents => return Ok(End::Asked),

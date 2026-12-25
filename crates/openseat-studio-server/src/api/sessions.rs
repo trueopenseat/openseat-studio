@@ -364,7 +364,7 @@ async fn logs(app: &App, call: &Call) -> Result<Answer> {
             _ => access,
         };
         match Standing::of(app, call, access.0, target).await {
-            Ok(standing) => Some(standing),
+            Ok(standing) => Some(standing.endless()),
             Err(e) => return Err(unread(app, call, id, target, access.1, e).await),
         }
     } else {

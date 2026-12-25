@@ -61,6 +61,8 @@ pub struct App {
     pub running: api::request::Running,
     /// Rung when somebody's rights may have ended, for the answers that go on.
     pub rights: tokio::sync::watch::Sender<()>,
+    /// True from when the server was asked to stop.
+    pub stopping: tokio::sync::watch::Sender<bool>,
 }
 
 impl App {
@@ -78,21 +80,20 @@ impl App {
         Self::join(config, store, clock, accounts, backends, ladder, lifecycle)
     }
 
-    /// The same, where a test answers for the accounts of the host and for its
-    /// list of public suffixes.
+    /// The same, where a test answers for the list of public suffixes of the
+    /// host.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
-    pub fn with_people(
+    pub fn with_suffixes(
         config: Arc<Config>,
         store: Arc<dyn Store>,
         clock: Arc<dyn Clock>,
         accounts: Accounts,
         backends: Backends,
-        people: Arc<dyn lifecycle::People>,
         suffixes: &openseat_studio_proxy::ladder::SuffixList,
     ) -> Self {
         let ladder = Ladder::with(&config, Some(suffixes));
-        let lifecycle = |parts| lifecycle::Lifecycle::over(parts, people);
+        let lifecycle = lifecycle::Lifecycle::new;
         Self::join(config, store, clock, accounts, backends, ladder, lifecycle)
     }
 
@@ -148,6 +149,7 @@ impl App {
             proxy,
             running: api::request::Running::default(),
             rights: tokio::sync::watch::Sender::new(()),
+            stopping: tokio::sync::watch::Sender::new(false),
         }
     }
 

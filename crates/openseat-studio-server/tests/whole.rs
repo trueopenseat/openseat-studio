@@ -13,7 +13,7 @@ use openseat_studio_agent::channel::{
 use openseat_studio_types::agent::{
     AgentFrame, Hello, ReadyReport, Seq, ServerFrame, StreamOpen, StreamResult,
 };
-use openseat_studio_types::audit::Outcome;
+use openseat_studio_types::audit::{AuditEvent, Outcome};
 use openseat_studio_types::authz::Scope;
 use openseat_studio_types::config::Level;
 use openseat_studio_types::handle::Handle;
@@ -444,6 +444,165 @@ async fn at_accs_02_3_and_03_2_3_7_owners_and_administrators_control() {
     studio.stop().await;
 }
 
+/// AT-ACCS-03-4: whoever is disabled has no way in any more, and what runs
+/// for them stops.
+#[tokio::test]
+async fn at_accs_03_4_disabling_a_user_ends_their_access() {
+    let studio = Studio::start(|c| c.server.trusted_proxies = vec![[127, 0, 0, 1].into()]).await;
+    let ana = studio.person("ana", false).await;
+    let second = studio.sign_in("ana").await;
+    let boss = studio.person("boss", true).await;
+    let token = studio.token(&ana, &[Scope::Read]).await;
+    let session = run(&studio, &ana).await;
+
+    let path = format!("/api/v1/users/{}/disable", ana.id);
+    let reply = studio.ask(browser(&boss, "POST", &path)).await;
+    assert_eq!(reply.status, 200, "{}", reply.text);
+    assert!(reply.json()["disabled_at"].is_string(), "{}", reply.text);
+
+    let reply = studio.ask(program(&token, "GET", "/api/v1/me")).await;
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (401, "auth.invalid_token")
+    );
+    for cookie in [&ana.cookie, &second] {
+        let who = Person {
+            id: ana.id,
+            cookie: cookie.clone(),
+        };
+        let reply = studio.ask(browser(&who, "GET", "/api/v1/me")).await;
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (401, "auth.session_expired")
+        );
+    }
+    until("stopped", async || {
+        state(&studio, &boss, session.id).await == "stopped"
+    })
+    .await;
+
+    let by_boss = |e: &AuditEvent| e.actor.id == Some(boss.id);
+    let disabled = studio.events(&["user.disabled"]).await;
+    assert_eq!(disabled.len(), 1);
+    assert!(by_boss(&disabled[0]) && disabled[0].outcome == Outcome::Success);
+    assert_eq!(disabled[0].reason.as_deref(), Some("disabled"));
+    let ended = studio.events(&["sign_in_session.ended"]).await;
+    assert_eq!(ended.len(), 2);
+    assert!(
+        ended
+            .iter()
+            .all(|e| e.reason.as_deref() == Some("revocation"))
+    );
+    let stopped = studio.events(&["session.stopped"]).await;
+    assert_eq!(stopped.len(), 1);
+    assert!(by_boss(&stopped[0]), "{stopped:?}");
+    assert_eq!(stopped[0].subject.id, Some(session.id.to_string()));
+    session.agent.await.unwrap();
+    studio.stop().await;
+}
+
+/// AT-ACCS-03-5: the only administrator stays.
+#[tokio::test]
+async fn at_accs_03_5_the_only_administrator_cannot_be_disabled() {
+    let studio = Studio::start(|_| {}).await;
+    let boss = studio.person("boss", true).await;
+    let path = format!("/api/v1/users/{}/disable", boss.id);
+    let reply = studio.ask(browser(&boss, "POST", &path)).await;
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (409, "role.last_administrator")
+    );
+    let told = studio.events(&["user.disabled"]).await;
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].outcome, Outcome::Denied);
+    assert_eq!(told[0].reason.as_deref(), Some("role.last_administrator"));
+    let again = Person {
+        id: boss.id,
+        cookie: studio.sign_in("boss").await,
+    };
+    let reply = studio.ask(browser(&again, "GET", "/api/v1/me")).await;
+    assert_eq!(reply.status, 200, "{}", reply.text);
+    studio.stop().await;
+}
+
+/// AT-IDEN-01-1, AT-IDEN-01-2, AT-IDEN-01-3 and AT-IDEN-03-1: a session runs
+/// as the account that the host has for the person, and always as the same.
+#[tokio::test]
+async fn at_iden_01_1_to_3_and_03_1_a_person_keeps_their_account() {
+    let studio = Studio::start(|_| {}).await;
+    let ana = studio.person("ana", false).await;
+    let boss = studio.person("boss", true).await;
+    studio.account("ana", Some(1001));
+    let start = async |who: &Person| {
+        let ask = browser(who, "POST", SESSIONS).with(start_body());
+        studio.ask(ask).await
+    };
+    let pinned = async || studio.app.store.pins(ana.id).await.unwrap();
+
+    let first = run(&studio, &ana).await;
+    let pin = pinned().await.remove(0);
+    assert_eq!((pin.account.uid, pin.account.gid), (1001, 1001));
+    assert_eq!(
+        (pin.backend.as_str(), pin.account.name.as_str()),
+        ("host", "ana")
+    );
+
+    // The name leads to another account now.
+    studio.account("ana", Some(1002));
+    let refused = start(&ana).await;
+    assert_eq!(
+        (refused.status, refused.code().as_str()),
+        (403, "identity.changed")
+    );
+    assert_eq!(pinned().await[0].account.uid, 1001);
+
+    // An administrator says that this is right.
+    let path = format!("/api/v1/users/{}/identity-pins/host/clear", ana.id);
+    let note = "the account moved to uid 1002";
+    let ask = browser(&boss, "POST", &path).with(json!({ "reason": note }));
+    let cleared = studio.ask(ask).await;
+    assert!(cleared.status < 300, "{}", cleared.text);
+    assert_eq!(start(&ana).await.status, 202);
+    assert_eq!(pinned().await[0].account.uid, 1002);
+    assert_eq!(state(&studio, &ana, first.id).await, "running");
+
+    // No account, no session.
+    let carl = studio.person("carl", false).await;
+    studio.account("carl", None);
+    let refused = start(&carl).await;
+    assert_eq!(
+        (refused.status, refused.code().as_str()),
+        (403, "identity.no_account")
+    );
+    assert!(studio.app.store.pins(carl.id).await.unwrap().is_empty());
+
+    let events = studio
+        .events(&["identity.pinned", "identity.pin_cleared"])
+        .await;
+    let told: Vec<_> = events
+        .iter()
+        .map(|e| (e.kind.as_str(), e.detail["uid"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("identity.pinned", 1001),
+            ("identity.pin_cleared", 1001),
+            ("identity.pinned", 1002)
+        ]
+    );
+    assert_eq!(events[1].detail["note"], note);
+    let refused: Vec<_> = studio
+        .events(&["session.launched"])
+        .await
+        .into_iter()
+        .filter(|e| e.outcome == Outcome::Denied)
+        .map(|e| e.reason.unwrap())
+        .collect();
+    assert_eq!(refused, ["identity.changed", "identity.no_account"]);
+    studio.stop().await;
+}
+
 /// AT-INTF-04-3, the repeated start.
 #[tokio::test]
 async fn at_intf_04_3_a_repeated_start_makes_one_session() {
@@ -526,6 +685,43 @@ async fn a_page_of_another_session_cannot_resume_one() {
     assert_eq!(resumed.len(), 1);
     assert_eq!(resumed[0].actor.id, Some(ana.id));
     studio.stop().await;
+}
+
+/// A log that is followed has no end of its own, so a stop does not wait for
+/// it. The client sees that the answer is not whole.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_followed_log() {
+    let studio = Studio::start(|_| {}).await;
+    let ana = studio.person("ana", false).await;
+    let ask = browser(&ana, "POST", SESSIONS).with(start_body());
+    let started = studio.ask(ask).await.json();
+    let handle: Handle = serde_json::from_value(started["handle"].clone()).unwrap();
+    until("the start on the host", async || {
+        studio.host.placed_token(&handle.object_name(1)).is_some()
+    })
+    .await;
+    // No agent comes, so the session goes on starting.
+    let mut stream = tokio::net::TcpStream::connect(studio.address)
+        .await
+        .unwrap();
+    let request = format!(
+        "GET {SESSIONS}/{}/logs?source=startup&follow=true HTTP/1.1\r\nHost: studio.example.org\r\n\
+         Cookie: {}\r\n\r\n",
+        started["id"].as_str().unwrap(),
+        ana.cookie
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    while !String::from_utf8_lossy(&answer).contains("\"source\":\"startup\"") {
+        assert_ne!(stream.read_buf(&mut answer).await.unwrap(), 0);
+    }
+
+    let begun = std::time::Instant::now();
+    studio.stop().await;
+    let took = begun.elapsed();
+    assert!(took < Duration::from_secs(15), "it took {took:?}");
+    let _ = stream.read_to_end(&mut answer).await;
+    assert!(!answer.ends_with(b"0\r\n\r\n"), "the end looks regular");
 }
 
 /// Opens a session as a browser does, and a WebSocket to its product.

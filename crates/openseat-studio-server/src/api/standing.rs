@@ -37,6 +37,7 @@ pub struct Standing {
     target: Target,
     since: Timestamp,
     changed: watch::Receiver<()>,
+    endless: bool,
 }
 
 impl Standing {
@@ -51,9 +52,18 @@ impl Standing {
             access,
             target,
             since: app.clock.now(),
+            endless: false,
         };
         standing.judge().await?;
         Ok(standing)
+    }
+
+    /// For an answer without an end of its own. It ends when the server is
+    /// asked to stop, which waits for every other one.
+    #[must_use]
+    pub const fn endless(mut self) -> Self {
+        self.endless = true;
+        self
     }
 
     async fn judge(&self) -> Result<()> {
@@ -84,6 +94,16 @@ impl Standing {
         false
     }
 
+    /// Waits until the answer must end before its last line.
+    async fn cut(self, judging: Arc<AtomicBool>) {
+        let endless = self.endless;
+        let mut stopping = self.app.stopping.subscribe();
+        tokio::select! {
+            () = self.ended(judging) => {}
+            _ = stopping.wait_for(|stopping| *stopping), if endless => {}
+        }
+    }
+
     /// Waits until the right has ended. `judging` is true while that is not
     /// known.
     async fn ended(mut self, judging: Arc<AtomicBool>) {
@@ -101,12 +121,12 @@ impl Standing {
         }
     }
 
-    /// Sends JSON lines until they end or the right does. Then the connection
-    /// is cut, and what was not sent yet stays here.
+    /// Sends JSON lines until they end or have to. Then the connection is cut,
+    /// and what was not sent yet stays here.
     pub fn answer(self, lines: mpsc::Receiver<io::Result<Bytes>>) -> Response {
         let judging = Arc::new(AtomicBool::new(false));
         let mut response = Response::new(Body::from_stream(Lines {
-            ended: Box::pin(self.ended(judging.clone())),
+            cut: Box::pin(self.cut(judging.clone())),
             judging,
             lines,
         }));
@@ -119,7 +139,7 @@ impl Standing {
 }
 
 struct Lines {
-    ended: Pin<Box<dyn Future<Output = ()> + Send>>,
+    cut: Pin<Box<dyn Future<Output = ()> + Send>>,
     judging: Arc<AtomicBool>,
     lines: mpsc::Receiver<io::Result<Bytes>>,
 }
@@ -128,10 +148,10 @@ impl Stream for Lines {
     type Item = io::Result<Bytes>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        // First, so that no line follows the end of the right. An error of the
+        // First, so that no line follows the end. An error of the
         // body ends the connection, and the stream is not asked again.
-        if self.ended.as_mut().poll(cx).is_ready() {
-            tracing::debug!("a long answer ended with the right to it");
+        if self.cut.as_mut().poll(cx).is_ready() {
+            tracing::debug!("a long answer was cut");
             return Poll::Ready(Some(Err(io::Error::other("cut"))));
         }
         // What was read ahead waits for the judgement, which wakes this.

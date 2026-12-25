@@ -1,15 +1,14 @@
 //! A whole server on a port of its own, with the fake launcher.
 #![allow(dead_code)] // Each test file uses a part of it.
 
-use openseat_studio_auth::identity::{Accounts, Lookup};
+use openseat_studio_auth::identity::{Accounts, ChildLookup};
 use openseat_studio_auth::users::{By, NewUser};
 use openseat_studio_auth::{Browser, Origin, SignIn};
 use openseat_studio_launch::Backends;
 use openseat_studio_launch::fake::FakeHost;
 use openseat_studio_proxy::ladder::SuffixList;
-use openseat_studio_server::lifecycle::People;
 use openseat_studio_server::{App, Client, api, serve};
-use openseat_studio_store::model::{AuditFilter, Page, User};
+use openseat_studio_store::model::{AuditFilter, Page};
 use openseat_studio_store::{SqliteStore, Store};
 use openseat_studio_types::audit::AuditEvent;
 use openseat_studio_types::authz::Scope;
@@ -18,7 +17,6 @@ use openseat_studio_types::error::Result;
 use openseat_studio_types::handle::Handle;
 use openseat_studio_types::id::{RequestId, SessionId, UserId};
 use openseat_studio_types::identity::{LookupAnswer, PosixIdentity};
-use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::Secret;
 use openseat_studio_types::time::{Clock, FakeClock, SystemClock};
 use std::net::SocketAddr;
@@ -41,55 +39,22 @@ pub struct Studio {
     server: Option<JoinHandle<Result<()>>>,
 }
 
-/// Accounts of a host that has every name, each with the same uid.
-struct Everybody;
-
-/// The same for the lifecycle: the user as the store has them, with the
-/// account that has their name. The pins of accounts are not part of these
-/// tests.
-struct Accounted(Arc<dyn Store>);
-
-impl People for Accounted {
-    fn user(&self, id: UserId) -> BoxFuture<'_, Result<Option<User>>> {
-        self.0.user(id)
-    }
-    fn account(
-        &self,
-        user: UserId,
-        _: String,
-        _: RequestId,
-    ) -> BoxFuture<'_, Result<PosixIdentity>> {
-        Box::pin(async move { Ok(account(self.0.user(user).await?.unwrap().name)) })
-    }
-}
-
-fn account(name: String) -> PosixIdentity {
-    PosixIdentity {
-        uid: UID,
-        gid: UID,
-        groups: Vec::new(),
-        home: format!("/home/{name}").into(),
-        shell: "/bin/sh".into(),
-        name,
-    }
-}
-
-/// The uid of the accounts.
-pub const UID: u32 = 1234;
-
-impl Lookup for Everybody {
-    fn lookup(&self, name: String) -> BoxFuture<'_, Result<LookupAnswer>> {
-        Box::pin(async move { Ok(LookupAnswer::Found(account(name))) })
-    }
-}
+/// The uid of the first person.
+pub const FIRST_UID: u32 = 20_001;
 
 impl Studio {
     /// Joins the parts and starts nothing.
     pub async fn prepare(change: impl FnOnce(&mut Config)) -> Self {
         let dir = std::env::temp_dir().join(format!("studio-{}", RequestId::new()));
-        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("accounts")).unwrap();
+        // A program that was just written cannot always be started, because
+        // the child of another test may still have it open.
+        let name_service = dir.join("name-service");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/name-service.sh");
+        std::os::unix::fs::symlink(script, &name_service).unwrap();
         let mut config = Config::parse(
             "[server]\nhost = \"studio.example.org\"\nlisten = \"127.0.0.1:0\"\npublic_port = 443\n\
+             [auth.local]\nposix_name_from = \"login_name\"\n\
              [[backends]]\nname = \"host\"\nkind = \"systemd\"\ndefault = true\n\
              [[profiles]]\nname = \"small\"\n\
              [[presets]]\nname = \"team\"\nbase = \"host\"\n\
@@ -118,11 +83,13 @@ impl Studio {
             config.clone(),
             shared.clone(),
             clock.clone(),
-            Arc::new(Everybody),
+            Arc::new(ChildLookup {
+                program: name_service,
+                timeout: Duration::from_secs(20),
+            }),
         );
-        let people = Arc::new(Accounted(shared.clone()));
         let suffixes = SuffixList::parse("net\norg\n").unwrap();
-        let app = App::with_people(config, shared, clock, accounts, backends, people, &suffixes);
+        let app = App::with_suffixes(config, shared, clock, accounts, backends, &suffixes);
         app.catalogue.assume_installed();
         Self {
             app,
@@ -331,8 +298,30 @@ pub fn origin() -> Origin {
 }
 
 impl Studio {
-    /// Makes a user and signs them in.
+    /// What the name service of the host says of a name from now on.
+    pub fn account(&self, name: &str, uid: Option<u32>) {
+        let file = self.dir.join("accounts").join(name);
+        let Some(uid) = uid else {
+            return std::fs::remove_file(file).unwrap();
+        };
+        let answer = LookupAnswer::Found(PosixIdentity {
+            uid,
+            gid: uid,
+            groups: Vec::new(),
+            home: format!("/home/{name}").into(),
+            shell: "/bin/sh".into(),
+            name: name.to_owned(),
+        });
+        std::fs::write(file, serde_json::to_vec(&answer).unwrap()).unwrap();
+    }
+
+    /// Makes a user with an account on the host and signs them in.
     pub async fn person(&self, name: &str, administrator: bool) -> Person {
+        let others = std::fs::read_dir(self.dir.join("accounts")).unwrap();
+        self.account(
+            name,
+            Some(FIRST_UID + u32::try_from(others.count()).unwrap()),
+        );
         let auth = &self.app.auth;
         let new = NewUser {
             administrator,
@@ -362,6 +351,24 @@ impl Studio {
                 openseat_studio_types::names::SESSION_COOKIE,
                 cookie.expose()
             ),
+        }
+    }
+
+    /// Signs somebody in once more, for another `Cookie` header.
+    pub async fn sign_in(&self, name: &str) -> String {
+        let none = Browser {
+            previous: None,
+            next: None,
+        };
+        let password = Secret::new("a good password");
+        let done = self.app.auth.sign_in_local(name, password, none, origin());
+        match done.await.unwrap() {
+            SignIn::Done(done) => format!(
+                "{}={}",
+                openseat_studio_types::names::SESSION_COOKIE,
+                done.cookie.expose()
+            ),
+            SignIn::ChangePassword { .. } => panic!("the password was changed before"),
         }
     }
 

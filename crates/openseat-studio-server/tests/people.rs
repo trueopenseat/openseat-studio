@@ -612,6 +612,7 @@ async fn an_administrator_clears_a_pin() {
     let people = People::new().await;
     people.user(NewUser::local_administrator("root")).await;
     let ana = people.user(NewUser::local("ana")).await;
+    people.studio.account("ana", Some(1001));
     let accounts = &people.studio.app.accounts;
     let pinned = accounts.resolve(ana, "host", RequestId::new()).await;
     pinned.unwrap();

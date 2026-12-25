@@ -758,3 +758,49 @@ async fn at_intf_04_3_a_refusal_is_replayed_for_a_day() {
     let later = studio.ask(ask(&ana, "second")).await;
     assert_eq!(later.status, 201, "{}", later.text);
 }
+
+/// AT-INTF-04-3: a change that was made for an older state of a user changes
+/// nothing.
+#[tokio::test]
+async fn at_intf_04_3_a_stale_if_match_changes_nothing() {
+    let studio = Studio::prepare(|_| {}).await;
+    let ana = studio.person("ana", false).await;
+    let boss = studio.person("boss", true).await;
+    let path = format!("/api/v1/users/{}", ana.id);
+    let read = async || studio.ask(browser(&boss, "GET", &path)).await;
+    let rename = async |name: &str, tags: &[&str]| {
+        let body = json!({ "display_name": name });
+        let mut ask = browser(&boss, "PATCH", &path).with(body);
+        for tag in tags {
+            ask = ask.header("if-match", tag);
+        }
+        studio.ask(ask).await
+    };
+    let tag = |reply: &Reply| reply.headers["etag"].to_str().unwrap().to_owned();
+
+    let old = tag(&read().await);
+    let first = rename("First", &[&old]).await;
+    assert_eq!(first.status, 200, "{}", first.text);
+    let new = tag(&first);
+    assert_ne!(new, old);
+
+    for tags in [&[old.as_str()][..], &["\"another\""], &["W/\"v1\""]] {
+        let refused = rename("Second", tags).await;
+        assert_eq!(
+            (refused.status, refused.code().as_str()),
+            (412, "request.precondition_failed"),
+            "{tags:?}"
+        );
+    }
+    let twice = rename("Second", &[&new, &new]).await;
+    assert_eq!(twice.code(), "request.invalid");
+    let now = read().await;
+    assert_eq!(now.json()["display_name"], "First");
+    assert_eq!(tag(&now), new);
+    let done = studio.events(&["user.updated"]).await;
+    let done = done.iter().filter(|e| e.outcome == Outcome::Success);
+    assert_eq!(done.count(), 1);
+
+    // Without the header the last one wins.
+    assert_eq!(rename("Third", &[]).await.status, 200);
+}
