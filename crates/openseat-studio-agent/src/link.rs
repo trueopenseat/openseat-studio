@@ -11,7 +11,8 @@ use crate::session::{Accepted, Agent, Phase};
 use crate::{bootstrap, files, processes, streams};
 use openseat_studio_types::agent::{
     self, AgentFrame, AgentLogSource, AgentLogStream, Close, Credential, Dial, ExitReport, Hello,
-    LogReport, MAX_LOG_FRAME, ReadyReport, Seq, ServerFrame, StopOrder, Welcome, close,
+    LogReport, MAX_LOG_FRAME, MAX_STREAMS, ReadyReport, Seq, ServerFrame, StopOrder, Welcome,
+    close,
 };
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::launcher::Plan;
@@ -220,7 +221,7 @@ async fn open(agent: &Agent, secret: &Secret) -> std::result::Result<Link, End> 
         Err(error) => return Err(lost("The dial failed", &error)),
     };
     let code = socket.close_code();
-    let (mux, inbound) = Mux::start(socket, Role::Agent, 1);
+    let (mux, inbound) = Mux::start(socket, Role::Agent, MAX_STREAMS as usize);
     let greeted = async {
         let mut control = mux.open().await?;
         write_control(&mut control, &AgentFrame::Hello(hello(agent))).await?;

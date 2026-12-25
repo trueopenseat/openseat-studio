@@ -307,7 +307,7 @@ impl Server {
             .unwrap();
         let socket = WsByteStream::new(socket, MAX);
         let code = socket.close_code();
-        let (mux, mut inbound) = Mux::start(socket, Role::Studio, 256);
+        let (mux, mut inbound) = Mux::start(socket, Role::Studio, 600);
         let mut control = within("the control stream", inbound.recv()).await.unwrap();
         let hello = within("hello", read_control(&mut control)).await.unwrap();
         let AgentFrame::Hello(hello) = hello else {
@@ -570,6 +570,17 @@ pub async fn read_until(stream: &mut ChannelStream, text: &str) -> String {
     String::from_utf8_lossy(&seen).into_owned()
 }
 
+/// The process of the product that gave an answer.
+pub fn pid_of(answer: &str) -> i32 {
+    let (_, rest) = answer.split_once("X-Pid: ").unwrap();
+    rest.lines().next().unwrap().parse().unwrap()
+}
+
+pub fn free_port() -> u16 {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    free.local_addr().unwrap().port()
+}
+
 pub fn unix(path: &Path) -> StreamTarget {
     StreamTarget::Unix {
         path: path.to_owned(),
@@ -602,6 +613,9 @@ pub fn run_product() {
             .status()
             .unwrap();
     }
+    if let Some(port) = set("PRODUCT_LATE_PORT") {
+        LATE_PORT.set(port.parse().unwrap()).unwrap();
+    }
     if let Some(code) = set("PRODUCT_EXITS") {
         std::process::exit(code.parse().unwrap());
     }
@@ -621,8 +635,15 @@ pub fn run_product() {
         }
         let ill = std::path::Path::new("ill").exists() && head.starts_with(b"GET /ready");
         let status = if ill { "503 No" } else { "200 OK" };
+        if head.starts_with(b"GET /page")
+            && let Some(port) = LATE_PORT.get()
+        {
+            // As code-server does once its page has loaded.
+            std::mem::forget(std::net::TcpListener::bind(("127.0.0.1", *port)).unwrap());
+        }
         let answer = format!(
-            "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+            "HTTP/1.1 {status}\r\nConnection: close\r\nX-Pid: {}\r\nContent-Length: {}\r\n\r\n",
+            std::process::id(),
             head.len()
         );
         let _ = io
@@ -641,6 +662,8 @@ pub fn run_product() {
         }
     }
 }
+
+static LATE_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
 
 trait ReadWrite: std::io::Read + std::io::Write {}
 impl<T: std::io::Read + std::io::Write> ReadWrite for T {}

@@ -10,6 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 use yamux::{Config, Connection, Mode};
 
+use openseat_studio_types::agent::MAX_STREAMS;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 
 /// One stream of the channel. Dropping it before it is shut down resets it.
@@ -35,10 +36,18 @@ pub enum Role {
     Studio,
 }
 
+/// The limits of yamux.
+///
+/// The window of a stream stays at its first size. Without that a large
+/// transfer fills every buffer on a slow way and the keystrokes wait behind
+/// it: 650 ms against 100 ms in X-28.
 fn config(max_streams: usize) -> Config {
-    let streams = max_streams.saturating_add(SPARE_STREAMS);
+    let streams = max_streams.min(MAX_STREAMS as usize) + SPARE_STREAMS;
     let mut config = Config::default();
+    // yamux checks each of the two values against the other as it is set.
+    config.set_max_connection_receive_window(None);
     config.set_max_num_streams(streams);
+    config.set_max_connection_receive_window(Some(streams * yamux::DEFAULT_CREDIT as usize));
     config
 }
 
@@ -54,7 +63,9 @@ pub struct Mux {
 pub type Inbound = mpsc::UnboundedReceiver<ChannelStream>;
 
 impl Mux {
-    /// Starts the connection. `max_streams` is the limit of the protocol.
+    /// Starts the connection. `max_streams` is the limit of the protocol, at
+    /// most [`MAX_STREAMS`]. The agent gives that highest value: it has to
+    /// choose before it hears the number of the server.
     pub fn start<S>(io: S, role: Role, max_streams: usize) -> (Self, Inbound)
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,

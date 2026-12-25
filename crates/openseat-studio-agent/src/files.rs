@@ -82,9 +82,18 @@ impl OwnSocket {
         }
     }
 
-    /// Connects to it.
+    /// Connects to it. The process that listens has to be of this account
+    /// too: the owner of a file can be changed under a listener.
     pub async fn connect(&self) -> io::Result<UnixStream> {
-        UnixStream::connect(self.name()).await
+        let stream = UnixStream::connect(self.name()).await?;
+        if stream.peer_cred()?.uid() == rustix::process::geteuid().as_raw() {
+            Ok(stream)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "another account listens on the socket",
+            ))
+        }
     }
 }
 

@@ -85,14 +85,54 @@ mod tests {
     const MAX: usize = 64 * 1024;
 
     async fn pair() -> ((Mux, Inbound), (Mux, Inbound)) {
-        let (a, b) = tokio::io::duplex(1 << 20);
+        pair_with(1 << 20, 8).await
+    }
+
+    /// Two ends with a way between them that holds so many bytes.
+    async fn pair_with(way: usize, streams: usize) -> ((Mux, Inbound), (Mux, Inbound)) {
+        let (a, b) = tokio::io::duplex(way);
         let config = Some(websocket_config(MAX));
         let a = WebSocketStream::from_raw_socket(a, WsRole::Client, config).await;
         let b = WebSocketStream::from_raw_socket(b, WsRole::Server, config).await;
         (
-            Mux::start(WsByteStream::new(a, MAX), Role::Agent, 8),
-            Mux::start(WsByteStream::new(b, MAX), Role::Studio, 8),
+            Mux::start(WsByteStream::new(a, MAX), Role::Agent, streams),
+            Mux::start(WsByteStream::new(b, MAX), Role::Studio, streams),
         )
+    }
+
+    /// X-28: the window of a stream does not grow, so a large transfer whose
+    /// reader is slow cannot fill the way for the others. The number of
+    /// streams is above what the crate takes with its own limits.
+    #[tokio::test]
+    async fn the_window_of_a_stream_does_not_grow() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        const WAY: usize = 16 * 1024;
+        let (agent, (studio, mut to_studio)) = pair_with(WAY, usize::MAX).await;
+        let mut from = agent.0.open().await.unwrap();
+        let written = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&written);
+        tokio::spawn(async move {
+            let part = [0; 16 * 1024];
+            while from.write_all(&part).await.is_ok() {
+                count.fetch_add(part.len(), Ordering::Relaxed);
+            }
+        });
+        // Fast reading is what lets the crate enlarge a window.
+        let mut stream = to_studio.recv().await.unwrap();
+        let mut taken = vec![0; 32 << 20];
+        stream.read_exact(&mut taken).await.unwrap();
+        // Now the reader stops, and the sender has to stop soon after it.
+        let mut before = usize::MAX;
+        while before != written.load(Ordering::Relaxed) {
+            before = written.load(Ordering::Relaxed);
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let on_the_way = before - taken.len();
+        let window = yamux::DEFAULT_CREDIT as usize;
+        assert!(on_the_way <= window + WAY + 2 * MAX, "{on_the_way}");
+        drop(studio);
     }
 
     #[tokio::test]

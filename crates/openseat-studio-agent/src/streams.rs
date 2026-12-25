@@ -3,9 +3,10 @@
 //! whatever the server asks.
 
 use crate::channel::{ChannelStream, VERSION, read_body, write_all};
+use crate::files::OwnSocket;
 use crate::http;
 use crate::logs::Ring;
-use crate::product::{Io, connect};
+use crate::product::Io;
 use crate::session::Agent;
 use crate::sockets::Tables;
 use crate::terminal;
@@ -24,7 +25,7 @@ use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::{TcpStream, UnixStream};
+use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
@@ -262,13 +263,17 @@ async fn open_local(
             if !is_product && !real.starts_with(&agent.runtime_dir) {
                 return Err(RefusalReason::TargetNotAllowed);
             }
-            let io: Box<dyn Io> = match listen {
-                // The socket of the product is checked as for a probe.
-                Some(listen) if is_product => connect(listen).await,
-                _ => UnixStream::connect(&real).await.map(|s| Box::new(s) as _),
+            let connect = async { OwnSocket::open(&real)?.connect().await };
+            match connect.await {
+                Ok(io) => Ok(Local {
+                    io: Box::new(io),
+                    is_product,
+                }),
+                // Not an error of the kernel but a check of the agent: it is
+                // no socket, or not one of this account.
+                Err(e) if e.raw_os_error().is_none() => Err(RefusalReason::TargetNotAllowed),
+                Err(_) => Err(RefusalReason::ConnectFailed),
             }
-            .map_err(|_| RefusalReason::ConnectFailed)?;
-            Ok(Local { io, is_product })
         }
         // `welcome` offers no SSH before stage 3.
         StreamTarget::Ssh { .. } => Err(RefusalReason::ConnectFailed),

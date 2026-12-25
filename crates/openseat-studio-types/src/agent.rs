@@ -18,6 +18,11 @@ use std::path::PathBuf;
 
 /// The protocol versions that this build speaks, the highest first.
 pub const VERSIONS: [u32; 1] = [1];
+/// The highest value of `agent.max_streams`. The limit of the multiplexer
+/// lies above it on both ends, because the connection ends where that one is
+/// passed (X-28).
+pub const MAX_STREAMS: u32 = 4096;
+
 /// The longest `detail` of a readiness report, in characters.
 pub const MAX_DETAIL: usize = 200;
 /// The most text in one `log` frame, in bytes.

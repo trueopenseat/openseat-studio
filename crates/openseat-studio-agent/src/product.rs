@@ -4,6 +4,7 @@ use crate::files::{self, OwnSocket};
 use crate::http::{self, Injection};
 use crate::processes::{Exit, end_all, signal_of};
 use crate::session::{Accepted, Agent, Phase};
+use crate::sockets::Tables;
 use openseat_studio_types::agent::{AgentLogStream, ExitReason, MAX_DETAIL};
 use openseat_studio_types::launcher::{BusyRule, Listen, Plan, ReadinessKind};
 use openseat_studio_types::names::BOOTSTRAP_ENV;
@@ -28,7 +29,11 @@ use tokio::time::{Instant, timeout, timeout_at};
 const PROBE: Duration = Duration::from_secs(5);
 /// How often in a row a probe fails before the product is not ready.
 const FAILURES: u32 = 3;
-/// How often the agent looks for the socket of a new product.
+/// How long the processes of a product that crashed may still answer in the
+/// place of the new one. Those of code-server did for 5 s (X-05).
+const OLD_LISTENER: Duration = Duration::from_secs(10);
+/// How often the agent looks for the socket of a new product, and for the end
+/// of an old one.
 const SOCKET_POLL: Duration = Duration::from_millis(50);
 /// The largest answer to a busy probe.
 const MAX_BUSY: usize = 1024 * 1024;
@@ -64,10 +69,8 @@ pub(crate) async fn supervise(agent: Arc<Agent>) {
         signal: None,
         reason: Some(ExitReason::ReadinessTimeout),
     };
-    if let Listen::Socket(path) = &plan.listen
-        && let Err(error) = files::clear_stale_socket(path).await
-    {
-        tracing::error!("The product was not started, because its socket cannot be used: {error}.");
+    if let Err(error) = make_room(plan).await {
+        tracing::error!("The product was not started, because it cannot listen: {error}.");
         return phase(never_ready);
     }
     let mut exit = match start(&agent, plan) {
@@ -155,6 +158,36 @@ fn prepare(agent: &Agent, accepted: &Accepted) -> io::Result<()> {
         let _ = accepted.injection.set(injection);
     }
     Ok(())
+}
+
+/// Makes sure that nobody listens where the product will. Without it the
+/// probes could be answered by what a crash has left. A listener that stays is
+/// left alone, and the product must not start (SYSD-03).
+async fn make_room(plan: &Plan) -> io::Result<()> {
+    let deadline = Instant::now() + OLD_LISTENER.min(plan.readiness.timeout.std());
+    loop {
+        let room = match &plan.listen {
+            Listen::Socket(path) => files::clear_stale_socket(path).await,
+            Listen::Port(port) => {
+                match Tables::read()?
+                    .behind(Ipv4Addr::LOCALHOST.into(), *port)
+                    .next()
+                {
+                    None => Ok(()),
+                    Some(_) => Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        format!("something listens on the port {port}"),
+                    )),
+                }
+            }
+        };
+        match room {
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && Instant::now() < deadline => {
+                tokio::time::sleep(SOCKET_POLL).await;
+            }
+            room => return room,
+        }
+    }
 }
 
 /// Starts the command of the plan in a process group of its own.
@@ -255,11 +288,23 @@ async fn watch_readiness(agent: &Agent, accepted: &Accepted) {
     }
 }
 
-/// Connects to the listener of the product.
+/// Connects to the listener of the product, which has to be of this account.
 pub(crate) async fn connect(listen: &Listen) -> io::Result<Box<dyn Io>> {
     Ok(match listen {
         Listen::Socket(path) => Box::new(OwnSocket::open(path)?.connect().await?),
-        Listen::Port(port) => Box::new(TcpStream::connect((Ipv4Addr::LOCALHOST, *port)).await?),
+        Listen::Port(port) => {
+            let io = TcpStream::connect((Ipv4Addr::LOCALHOST, *port)).await?;
+            let uid = rustix::process::geteuid().as_raw();
+            let tables = Tables::read()?;
+            let mut behind = tables.behind(Ipv4Addr::LOCALHOST.into(), *port);
+            if !behind.all(|l| l.uid == uid) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "another account listens on the port",
+                ));
+            }
+            Box::new(io)
+        }
     })
 }
 

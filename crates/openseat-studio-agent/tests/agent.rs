@@ -355,13 +355,20 @@ async fn a_product_that_cannot_be_started_is_reported() {
 /// AT-TYPE-04-3, the first two cases, and the end of the readiness time.
 #[tokio::test]
 async fn a_socket_that_cannot_be_served_never_becomes_ready() {
-    let cases = ["a file", "a listener", "another owner", "no socket"];
+    let cases = [
+        "a file",
+        "a listener",
+        "another owner",
+        "a port in use",
+        "no socket",
+    ];
     for case in cases {
         let host = Host::new();
         let server = host.listen();
         let socket = host.product_socket();
         let mut plan = host.plan(&[]);
         let mut held = None;
+        let mut port_held = None;
         match case {
             "a file" => std::fs::write(&socket, "kept").unwrap(),
             "a listener" => {
@@ -369,6 +376,15 @@ async fn a_socket_that_cannot_be_served_never_becomes_ready() {
                 if is_root() {
                     std::os::unix::fs::chown(&socket, Some(PERSON), None).unwrap();
                 }
+                // Not a second longer for a listener that stays.
+                plan.readiness.timeout = Span::parse("300ms").unwrap();
+            }
+            "a port in use" => {
+                let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let listen = Listen::Port(port.local_addr().unwrap().port());
+                plan = host.plan_on(listen, &[]);
+                plan.readiness.timeout = Span::parse("300ms").unwrap();
+                port_held = Some(port);
             }
             "another owner" => {
                 if !is_root() {
@@ -391,8 +407,11 @@ async fn a_socket_that_cannot_be_served_never_becomes_ready() {
             (None, None, Some(ExitReason::ReadinessTimeout)),
             "{case}: {lines}"
         );
-        assert!(case == "no socket" || socket.exists(), "{case} was removed");
-        drop(held);
+        assert!(
+            ["no socket", "a port in use"].contains(&case) || socket.exists(),
+            "{case} was removed"
+        );
+        drop((held, port_held));
     }
 }
 
@@ -540,8 +559,160 @@ async fn a_stream_above_the_limit_is_refused() {
     let first = channel.open(follow()).await.unwrap();
     let _second = channel.open(follow()).await.unwrap();
     assert_eq!(channel.refusal(follow()).await, "limit_reached");
-    drop(first);
-    channel.open(follow()).await.unwrap();
+    // The agent may see the end of a stream after the server has opened the
+    // next (X-28), so one that comes a little early waits.
+    let early = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(first);
+    };
+    let (third, ()) = tokio::join!(channel.open(follow()), early);
+    third.unwrap();
+}
+
+/// X-28: the connection carries as many streams as the server allows, though
+/// the agent sets the limit of the multiplexer before it hears the number.
+#[tokio::test]
+async fn many_streams_are_open_at_a_time() {
+    let host = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let mut many = welcome(true);
+    many.limits.max_streams = 600;
+    let mut channel = server.accept().await.welcome(&many).await;
+    let mut open = Vec::new();
+    for _ in 0..600 {
+        let target = StreamTarget::Log {
+            source: LogRing::Agent,
+            tail_bytes: 0,
+            follow: true,
+        };
+        open.push(channel.open(target).await.unwrap());
+    }
+    channel
+        .frame("600 open streams", |f| match f {
+            AgentFrame::Activity(a) if a.open_streams == 600 => Some(()),
+            _ => None,
+        })
+        .await;
+}
+
+/// X-05: after a crash the processes of the old product answer on its socket
+/// for a while. The new one starts after them and is ready by its own answer.
+#[tokio::test]
+async fn a_product_starts_after_the_old_one_stopped_listening() {
+    let host = Host::new();
+    let server = host.listen();
+    let port = free_port();
+    let targets = [
+        (
+            Listen::Socket(host.product_socket()),
+            unix(&host.product_socket()),
+        ),
+        (
+            Listen::Port(port),
+            StreamTarget::Tcp {
+                host: "127.0.0.1".into(),
+                port,
+            },
+        ),
+    ];
+    for (listen, target) in targets {
+        let agent = host.start();
+        let mut channel = server.admit(host.plan_on(listen.clone(), &[])).await;
+        channel.ready().await;
+        let old = pid_of(&channel.get(target.clone(), "/").await);
+        agent.signal(Signal::KILL);
+        drop((agent, channel));
+        assert!(runs(old));
+
+        let started = host.home.join("started");
+        let _ = std::fs::remove_file(&started);
+        let behaviour = [("PRODUCT_LEAVES", started.to_str().unwrap())];
+        let agent = host.start();
+        let greeting = server.accept().await;
+        assert!(!greeting.hello.has_plan);
+        let mut channel = greeting.welcome(&welcome(false)).await;
+        let plan = host.plan_on(listen, &behaviour);
+        channel.send(ServerFrame::Plan(Box::new(plan))).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!started.exists(), "the new product was started too early");
+        let old_process = rustix::process::Pid::from_raw(old).unwrap();
+        rustix::process::kill_process(old_process, Signal::KILL).unwrap();
+        channel.ready().await;
+        assert_ne!(pid_of(&channel.get(target, "/").await), old);
+        assert!(started.exists());
+        channel.stop().await;
+        channel.ended().await;
+        drop(agent);
+        let _ = std::fs::remove_file(host.dir.join("agent.credential"));
+    }
+}
+
+/// X-05: code-server opened a port when its page had loaded, long after it
+/// was ready. The report of the listeners tells it whenever it comes.
+#[tokio::test]
+async fn a_port_that_the_product_opens_later_is_reported() {
+    let host = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let late = free_port();
+    let plan = host.plan(&[("PRODUCT_LATE_PORT", &late.to_string())]);
+    let mut channel = server.admit(plan).await;
+    channel.ready().await;
+    let is_late =
+        move |l: &PortListener| matches!(l, PortListener::Tcp { port, .. } if *port == late);
+    // Two reports after the readiness do not have it.
+    for _ in 0..2 {
+        channel
+            .frame("a report without the port", |f| match f {
+                AgentFrame::Ports(p) => {
+                    assert!(!p.listeners.iter().any(is_late));
+                    Some(())
+                }
+                _ => None,
+            })
+            .await;
+    }
+    channel.get(unix(&host.product_socket()), "/page").await;
+    channel
+        .frame("a report with the port", |f| match f {
+            AgentFrame::Ports(p) if p.listeners.iter().any(is_late) => Some(()),
+            _ => None,
+        })
+        .await;
+}
+
+/// SYSD-03: the mode of the product's socket is the agent's and not the
+/// product's, and the listener behind it has to be of the account, even where
+/// the file is.
+#[tokio::test]
+async fn a_socket_file_of_the_person_with_a_foreign_listener_is_refused() {
+    if !is_root() {
+        eprintln!("skipped: only root can listen for another account");
+        return;
+    }
+    let host = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let mut channel = server.admit(host.plan(&[])).await;
+    channel.ready().await;
+    let foreign = host.dir.join("foreign.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&foreign).unwrap();
+    assert_eq!(channel.refusal(unix(&foreign)).await, "target_not_allowed");
+    std::os::unix::fs::chown(&foreign, Some(PERSON), Some(PERSON)).unwrap();
+    assert_eq!(channel.refusal(unix(&foreign)).await, "target_not_allowed");
+
+    // The same in the place of the product's own socket.
+    let socket = host.product_socket();
+    std::fs::rename(&foreign, &socket).unwrap();
+    assert_eq!(channel.refusal(unix(&socket)).await, "target_not_allowed");
+    let detail = channel
+        .frame("not_ready", |f| match f {
+            AgentFrame::NotReady(r) => Some(r.detail.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(detail.contains("another account"), "{detail}");
 }
 
 /// The kind `pty`: a login shell, its size, and its end with the stream.
@@ -617,10 +788,7 @@ async fn the_secret_of_a_port_is_presented_by_the_bridge_alone() {
     let host = Host::new();
     let server = host.listen();
     let _agent = host.start();
-    let port = {
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        free.local_addr().unwrap().port()
-    };
+    let port = free_port();
     let mut plan = host.plan_on(Listen::Port(port), &[]);
     let file = host.dir.join("bridge.secret");
     plan.bridge = Some(Bridge {
