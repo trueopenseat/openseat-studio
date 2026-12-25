@@ -89,6 +89,7 @@ jobs:
       - name: Test in the browser
         run: |
           cargo test -p openseat-studio-server --locked --lib -- browser::
+          cargo test -p openseat-studio-server --locked --test pages
 
   # Session units on the systemd of the runner, which is thrown away.
   host:
