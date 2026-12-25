@@ -8,13 +8,13 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request};
 use axum::response::{IntoResponse, Redirect, Response};
-use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header, request};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header, request};
 use http_body_util::{BodyExt, Limited};
 use openseat_studio_auth::Admitted;
 use openseat_studio_types::api::{Me, Problem};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::RequestId;
-use openseat_studio_types::names::SESSION_COOKIE;
+use openseat_studio_types::names::{SESSION_COOKIE, UNATTENDED_HEADER};
 use openseat_studio_types::secret::Secret;
 use openseat_studio_types::time::Timestamp;
 use serde::de::DeserializeOwned;
@@ -103,7 +103,11 @@ impl Visit {
         let cookie = self
             .cookie()?
             .ok_or_else(|| Error::of(ErrorCode::AuthSessionExpired))?;
-        self.site.app.auth.admit_cookie(&cookie).await
+        let auth = &self.site.app.auth;
+        if self.headers.contains_key(UNATTENDED_HEADER) {
+            return auth.readmit_cookie(&cookie).await;
+        }
+        auth.admit_cookie(&cookie).await
     }
 
     /// The sign-in cookie. Two of them are refused, because neither can be
@@ -148,7 +152,9 @@ impl Visit {
         key: Option<HeaderValue>,
     ) -> Result<Response> {
         let mut request = Request::builder().method(method).uri(path);
-        for name in [header::COOKIE, header::ORIGIN, header::USER_AGENT] {
+        let unattended = HeaderName::from_bytes(UNATTENDED_HEADER.as_bytes()).ok();
+        let given = [header::COOKIE, header::ORIGIN, header::USER_AGENT];
+        for name in given.into_iter().chain(unattended) {
             for value in self.headers.get_all(&name) {
                 request = request.header(&name, value);
             }

@@ -664,10 +664,15 @@ async fn at_sess_10_1_the_page_warns() {
         let page = world.page(&path).await;
         page.has(&["data-policy=", "in 4 minutes", &exact, what, then]);
         assert_eq!(page.text.contains(&button), offered, "{warning}");
-        // It is read again while a stop is near.
-        let near = warning.get("warn_only").is_none();
-        assert_eq!(page.text.contains(r#"data-live="30""#), near, "{warning}");
+        page.has(&[r#"data-live="30""#]);
     }
+    // A page without a warning is read again too, or its reader never sees
+    // the first one.
+    session["warnings"] = json!([]);
+    world.api.put(&api, 200, session.clone());
+    let page = world.page(&path).await;
+    page.has(&[r#"data-live="30""#]);
+    page.lacks(&["data-policy="]);
     // Both limits stand beside each other.
     let lifetime = json!({"policy_cause": "lifetime", "deadline": ago(-1000)});
     session["warnings"] = json!([idle(json!({})), lifetime]);

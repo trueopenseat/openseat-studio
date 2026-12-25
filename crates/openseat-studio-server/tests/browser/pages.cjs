@@ -151,7 +151,8 @@ run([input.host], async (browser, out, step) => {
     await control([[`GET /api/v1${address}`, 200, { ...starting, state: 'running', reason: running.reason }]]);
     await page.getByRole('link', { name: /^Open Terminal/ }).waitFor();
     assert.match(await page.evaluate(() => document.activeElement.textContent), /Delete/);
-    assert.equal(await page.locator('[data-live]').count(), 0);
+    // It runs now: read less often, for the warnings of the idle policy.
+    assert.equal(await page.locator('#session').getAttribute('data-live'), '30');
     await control([[`GET /api/v1${address}`, 200, starting]]);
     await page.context().close();
   });

@@ -61,6 +61,10 @@ pub const AGENT_SUBPROTOCOL: &str = "openseat-studio-agent.v1";
 pub const REQUEST_ID_HEADER: &str = "X-OpenSeat-Studio-Request-Id";
 /// The header with the code of an error that the Studio itself answers.
 pub const ERROR_HEADER: &str = "X-OpenSeat-Studio-Error";
+/// On a request that nobody made, such as a page that reads itself again: it is
+/// judged as any other and does not count as a use of the sign-in. Whatever
+/// its value is, a sender can only shorten its own sign-in with it.
+pub const UNATTENDED_HEADER: &str = "X-OpenSeat-Studio-Unattended";
 /// The cookie of a sign-in session.
 pub const SESSION_COOKIE: &str = "__Host-openseat_studio_session";
 /// The cookie of a content host.

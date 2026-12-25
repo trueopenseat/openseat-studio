@@ -13,13 +13,16 @@ run([new URL(origin).hostname, `*.${content}`], async (browser, out, step) => {
   const page = await visitor(browser, origin, out)();
   let session;
   const warning = page.locator('[data-policy=idle]');
-  // The page of a session that only runs is not read again by itself.
+  // The page is left open and nobody loads it again. Only its own clock runs
+  // faster, so that it does not take half a minute for each time it asks.
   const read_until = async (what) => {
-    for (let i = 0; i < 60 && !(await what.count()); i++) {
-      await page.waitForTimeout(500);
-      await page.reload();
+    await page.evaluate(() => { window.left_open = true; });
+    for (let i = 0; i < 120 && !(await what.count()); i++) {
+      await page.waitForTimeout(250);
+      await page.clock.runFor(30_000);
     }
     await what.waitFor();
+    assert.equal(await page.evaluate(() => window.left_open), true);
   };
 
   await step('start a session and open it', async () => {
@@ -40,7 +43,9 @@ run([new URL(origin).hostname, `*.${content}`], async (browser, out, step) => {
   });
 
   await step('the warning, and once more time', async () => {
+    await page.clock.install();
     await page.goto(session);
+    assert.equal(await warning.count(), 0);
     await read_until(warning);
     await warning.getByText('once more').waitFor();
     await pictured(page, 'idle-warning');

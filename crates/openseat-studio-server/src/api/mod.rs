@@ -25,7 +25,7 @@ use openseat_studio_types::api::Problem;
 use openseat_studio_types::authz::{Access, Target};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::RequestId;
-use openseat_studio_types::names::{REQUEST_ID_HEADER, SESSION_COOKIE};
+use openseat_studio_types::names::{REQUEST_ID_HEADER, SESSION_COOKIE, UNATTENDED_HEADER};
 use openseat_studio_types::ops::{self, Method, Operation};
 use openseat_studio_types::secret::Secret;
 use std::collections::HashMap;
@@ -239,7 +239,8 @@ pub async fn admit(app: &App, headers: &http::HeaderMap, origin: Origin) -> Resu
     holder(app, headers, origin, true).await
 }
 
-/// `asks` is false where a request of before is judged again.
+/// `asks` is false where a request of before is judged again. A request can
+/// say itself that no person made it. Neither moves the end of a sign-in.
 async fn holder(
     app: &App,
     headers: &http::HeaderMap,
@@ -263,6 +264,7 @@ async fn holder(
         .flat_map(|v| v.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
         .filter(|(name, _)| *name == SESSION_COOKIE);
+    let asks = asks && !headers.contains_key(UNATTENDED_HEADER);
     // Two cookies of the name cannot both be ours: neither is believed.
     match (found.next(), found.next()) {
         (Some((_, cookie)), None) if asks => app.auth.admit_cookie(&Secret::new(cookie)).await,

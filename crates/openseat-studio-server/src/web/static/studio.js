@@ -21,6 +21,7 @@
 
   // A part with `data-live` is read again while the server says that it still
   // moves. The page around it, with what somebody types or reads, stays.
+  // Nobody asks for that, so it says so and keeps no sign-in alive.
   const wait = (part) => {
     const seconds = Math.max(2, Number(part.dataset.live) || 0);
     setTimeout(() => refresh(part.id), seconds * 1000);
@@ -35,7 +36,8 @@
     let answer;
     let next;
     try {
-      answer = await fetch(location.href, { headers: { accept: "text/html" }, redirect: "manual" });
+      const headers = { accept: "text/html", "x-openseat-studio-unattended": "1" };
+      answer = await fetch(location.href, { headers, redirect: "manual" });
       // A redirect is a way on: to the session that is ready, or the sign-in.
       if (answer.type === "opaqueredirect") {
         location.reload();

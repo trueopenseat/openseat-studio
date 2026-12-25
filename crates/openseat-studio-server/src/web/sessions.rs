@@ -394,10 +394,10 @@ fn detail_body(d: &Detail<'_>) -> Html {
         )
     });
     let warnings: Html = s.warnings.iter().map(|w| warning(w, s, own, d)).collect();
-    // A stop is near, or was just put off. The page of a session that only
-    // runs is not read again, because that would keep a sign-in alive.
-    let near = own && s.warnings.iter().any(|w| !w.warn_only);
-    let live = live(s.state.in_progress()).or(near.then(|| Html::fixed(r#" data-live="30""#)));
+    // A warning has to reach a page that is already open. Each visit of
+    // somebody else is recorded, so theirs is not read again by itself.
+    let runs = own && s.state == SessionState::Running;
+    let live = live(s.state.in_progress()).or(runs.then(|| Html::fixed(r#" data-live="30""#)));
     let note = (!own).then(|| {
         html!(r#"<p class="note">This session belongs to someone else. You see its data and its start-up and agent logs, and your visit is recorded. Only its owner can open it.</p>"#)
     });

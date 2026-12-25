@@ -9,6 +9,7 @@ use openseat_studio_auth::By;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::authz::Scope;
 use openseat_studio_types::id::SessionId;
+use openseat_studio_types::names::UNATTENDED_HEADER;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -236,6 +237,40 @@ async fn a_followed_log_does_not_keep_a_sign_in_alive() {
     world.goes_on(&mut follow).await;
     world.studio.time.advance(Duration::from_secs(660));
     assert!(follow.next().await.is_err());
+}
+
+/// SIGN-08: a page that reads itself again is judged as any request and does
+/// not keep the sign-in from ending.
+#[tokio::test]
+async fn an_unattended_page_does_not_keep_a_sign_in_alive() {
+    let studio = Studio::prepare(|_| ()).await;
+    let ana = studio.person("ana", false).await;
+    let idle = studio.app.config.auth.session_idle.std();
+    let step = (idle + Duration::from_secs(120)) / 4;
+    let unattended = |path| {
+        let mut ask = browser(&ana, "GET", path);
+        ask.headers.push(("accept", "text/html".to_owned()));
+        ask.headers.push((UNATTENDED_HEADER, "1".to_owned()));
+        ask
+    };
+    let attended = |path| browser(&ana, "GET", path);
+    // Without the header each of these is a use.
+    for _ in 0..5 {
+        studio.time.advance(step);
+        assert_eq!(studio.ask(attended("/api/v1/me")).await.status, 200);
+    }
+    for _ in 0..3 {
+        studio.time.advance(step);
+        for path in ["/", "/api/v1/me", "/api/v1/sessions"] {
+            assert_eq!(studio.ask(unattended(path)).await.status, 200, "{path}");
+        }
+    }
+    studio.time.advance(step);
+    let page = studio.ask(unattended("/")).await;
+    assert_eq!(page.status, 303);
+    assert_eq!(page.headers["location"], "/auth/sign-in");
+    // It has ended for everybody.
+    assert_eq!(studio.ask(attended("/api/v1/me")).await.status, 401);
 }
 
 /// An export takes as long as its reader wants.

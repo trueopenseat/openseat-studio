@@ -7,7 +7,7 @@ use openseat_studio_auth::{Browser, Origin, SignIn};
 use openseat_studio_launch::Backends;
 use openseat_studio_launch::fake::FakeHost;
 use openseat_studio_proxy::ladder::SuffixList;
-use openseat_studio_server::{App, Client, api, serve};
+use openseat_studio_server::{App, Client, api, serve, web};
 use openseat_studio_store::model::{AuditFilter, Page};
 use openseat_studio_store::{SqliteStore, Store};
 use openseat_studio_types::audit::AuditEvent;
@@ -415,7 +415,7 @@ impl Studio {
         id
     }
 
-    /// Asks the API without a connection between.
+    /// Asks the API or the pages without a connection between.
     pub async fn ask(&self, ask: Ask<'_>) -> Reply {
         let answer = self.answer(ask).await;
         let (status, headers) = (answer.status().as_u16(), answer.headers().clone());
@@ -454,7 +454,8 @@ impl Studio {
             }
             None => axum::body::Body::empty(),
         };
-        let router = api::routes().with_state(self.app.clone());
+        let api = api::routes().with_state(self.app.clone());
+        let router = web::site(self.app.clone(), api);
         router.oneshot(request.body(body).unwrap()).await.unwrap()
     }
 
