@@ -5,11 +5,12 @@
 //! never used again (REQP-04).
 
 use crate::admission::{Core, Grant};
-use crate::framing::FramingWatch;
+use crate::framing::{FramingWatch, check_length};
 use crate::relay::End;
 use crate::{Body, BoxError, ByteStream};
 use bytes::Bytes;
-use http::{Request, Response, StatusCode};
+use http::header::{CONTENT_LENGTH, HeaderValue, TRANSFER_ENCODING};
+use http::{HeaderMap, Request, Response, StatusCode};
 use http_body_util::BodyExt;
 use hyper::body::{Body as HttpBody, Frame, Incoming, SizeHint};
 use hyper::client::conn::http1;
@@ -170,6 +171,34 @@ fn guard(core: Arc<Core>, grant: Grant, framing: FramingWatch, product: &Connect
     }))
 }
 
+/// Writes the length of an answer as one number. The library reads
+/// `Content-Length: 2, 2`, and two fields that say the same, as 2 and leaves
+/// the field as it is. A proxy in front could read another length there and
+/// take the rest for the next answer.
+///
+/// It looks also where the library does not, at an answer that has a length
+/// and no body, as those to `HEAD`.
+pub(crate) fn one_length(headers: &mut HeaderMap) -> Result<()> {
+    let mut found: Option<u64> = None;
+    for value in headers.get_all(CONTENT_LENGTH) {
+        for part in value.as_bytes().split(|&b| b == b',') {
+            let length = check_length(part.trim_ascii()).map_err(|error| wrong_length(&error))?;
+            if found.is_some_and(|other| other != length) {
+                return Err(wrong_length(&"the answer has two lengths"));
+            }
+            found = Some(length);
+        }
+    }
+    if let Some(length) = found {
+        headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
+    }
+    Ok(())
+}
+
+fn wrong_length(cause: &dyn std::fmt::Display) -> Error {
+    refused(&std::io::Error::other(cause.to_string()))
+}
+
 /// Sends an admitted request and gives the answer as the product made it.
 pub(crate) async fn exchange(
     core: &Arc<Core>,
@@ -179,6 +208,13 @@ pub(crate) async fn exchange(
     request: Request<Body>,
 ) -> Result<Response<Body>> {
     let progress = Progress(Arc::new(Mutex::new(Instant::now())));
+    let mut request = request;
+    if !request.body().is_end_stream() && request.body().size_hint().exact().is_none() {
+        // The library sends no body of unknown length with a `GET` unless it
+        // is told to, and says nothing.
+        let chunked = HeaderValue::from_static("chunked");
+        request.headers_mut().insert(TRANSFER_ENCODING, chunked);
+    }
     let request = request.map(|inner| {
         Upload {
             inner,
@@ -189,7 +225,7 @@ pub(crate) async fn exchange(
     let (mut sender, connection) = connect(stream).await?;
     let guard = guard(Arc::clone(core), grant, framing, &connection);
     let mut answer = std::pin::pin!(sender.send_request(request));
-    let response = loop {
+    let mut response = loop {
         let end = progress.at() + FIRST_BYTE;
         tokio::select! {
             answered = &mut answer => break answered.map_err(|error| refused(&error))?,
@@ -201,6 +237,7 @@ pub(crate) async fn exchange(
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         return Err(Error::of(ErrorCode::ProxyUpstreamInvalid));
     }
+    one_length(response.headers_mut())?;
     Ok(response.map(|inner| {
         Answer {
             inner,

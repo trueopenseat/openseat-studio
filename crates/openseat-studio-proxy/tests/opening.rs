@@ -356,3 +356,57 @@ async fn an_unsupported_level_makes_no_handoff() {
         .await;
     assert_eq!(refused.unwrap_err().code.as_str(), "proxy.ladder_refused");
 }
+
+/// REQP-02: a page of another session can only lead a person to the reserved
+/// path. An image or a frame of it would write the state cookie of this host,
+/// or use up the one-time value.
+#[tokio::test]
+async fn a_page_of_another_session_cannot_load_the_reserved_path() {
+    let studio = studio().await;
+    let person = studio.person(false).await;
+    let session = studio.session(&person).await;
+    let begun = begin(&studio, &session, "/", "a=1").await;
+    let address = go(&studio, &person, &session, &begun).await;
+    let first = format!("{BEGIN}?path=%2F");
+    for site in ["same-site", "cross-site"] {
+        for (mode, dest) in [
+            ("no-cors", "image"),
+            ("navigate", "iframe"),
+            ("cors", "empty"),
+        ] {
+            for path in [&first, &address] {
+                let reply = get(&session.host(), path)
+                    .header("Accept", "text/html")
+                    .header("Sec-Fetch-Site", site)
+                    .header("Sec-Fetch-Mode", mode)
+                    .header("Sec-Fetch-Dest", dest)
+                    .cookie(&begun.state)
+                    .send(&studio)
+                    .await;
+                reply.assert(403, "proxy.origin_mismatch");
+            }
+        }
+    }
+    // The value still works.
+    let reply = follow(&studio, &session, &address, &begun.state).await;
+    assert!(reply.cookie(CONTENT).is_some(), "{reply:?}");
+}
+
+/// ORIG-04: a handoff is for one host. The port hosts of a session have its
+/// handle too, so the handle alone does not tell them apart.
+#[tokio::test]
+async fn a_handoff_of_the_session_host_is_none_of_its_port_hosts() {
+    let studio = studio().await;
+    let person = studio.person(false).await;
+    let session = studio.session(&person).await;
+    let begun = begin(&studio, &session, "/", "a=1").await;
+    let address = go(&studio, &person, &session, &begun).await;
+    let port = session.host().replacen('.', "-p8080.", 1);
+    let reply = get(&port, &address)
+        .browser()
+        .cookie(&begun.state)
+        .send(&studio)
+        .await;
+    reply.assert(400, "proxy.handoff_invalid");
+    assert!(studio.audit().await.is_empty());
+}

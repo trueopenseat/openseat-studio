@@ -81,11 +81,11 @@ fn judge(access: ContentAccess, now: Timestamp) -> Verdict {
         .is_some_and(|cause| cause == ContentCookie::STOPPED || cause == ContentCookie::RESUMED);
     let live = (cookie.revoked_at.is_none() || ended_with_session)
         && now < cookie.expires_at
-        && sign_in.id == cookie.sign_in_session_id
+        // The roles and the groups come from the sign-in, so it must be one of
+        // the person whom the cookie names.
         && sign_in.user_id == cookie.user_id
         && sign_in.ended_at.is_none()
         && now < sign_in.expires_at
-        && user.id == cookie.user_id
         && user.disabled_at.is_none();
     if !live || session.state == SessionState::Deleted {
         return NOBODY;

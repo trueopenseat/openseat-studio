@@ -22,6 +22,7 @@ mod service;
 mod upgrade;
 
 pub use live::Changed;
+pub use origin::fetch_metadata;
 pub use rewrite::seal_refusal;
 pub use service::is_navigation;
 

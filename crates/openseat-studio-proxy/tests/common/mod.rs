@@ -303,6 +303,8 @@ pub struct Studio {
     pub clock: Arc<FakeClock>,
     pub product: Arc<Product>,
     pub addr: SocketAddr,
+    /// The connections of clients that are open now.
+    pub connections: Arc<AtomicUsize>,
     dir: PathBuf,
 }
 
@@ -366,23 +368,29 @@ pub async fn studio_at(port: u16, content: &str) -> Studio {
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(accept(listener, Arc::clone(&proxy)));
+    let connections = Arc::new(AtomicUsize::new(0));
+    let open = Arc::clone(&connections);
+    tokio::spawn(accept(listener, Arc::clone(&proxy), open));
     Studio {
         proxy,
         store,
         clock,
         product,
         addr,
+        connections,
         dir,
     }
 }
 
 /// The part of the server that the proxy needs around it.
-async fn accept(listener: TcpListener, proxy: Arc<Proxy>) {
+async fn accept(listener: TcpListener, proxy: Arc<Proxy>, connections: Arc<AtomicUsize>) {
     while let Ok((stream, address)) = listener.accept().await {
         let proxy = Arc::clone(&proxy);
+        let connections = Arc::clone(&connections);
         tokio::spawn(async move {
+            connections.fetch_add(1, Ordering::SeqCst);
             let (guarded, framing) = Guarded::new(stream);
+            let watch = framing.clone();
             let handler = hyper::service::service_fn(move |request: http::Request<_>| {
                 let peer = Peer {
                     address,
@@ -390,13 +398,17 @@ async fn accept(listener: TcpListener, proxy: Arc<Proxy>) {
                     server_name: None,
                     framing: framing.clone(),
                 };
-                let proxy = Arc::clone(&proxy);
+                let (proxy, watch) = (Arc::clone(&proxy), watch.clone());
                 async move {
                     let request = request
                         .map(|body: hyper::body::Incoming| body.map_err(Into::into).boxed_unsync());
                     let id = peer.request_id;
                     let answer = proxy.handle(peer, request).await;
-                    Ok::<_, std::convert::Infallible>(answer.unwrap_or_else(|e| refusal(&e, id)))
+                    let answer = answer.unwrap_or_else(|e| refusal(&e, id));
+                    if answer.status() == http::StatusCode::SWITCHING_PROTOCOLS {
+                        watch.set_opaque();
+                    }
+                    Ok::<_, std::convert::Infallible>(answer)
                 }
             });
             let _ = hyper::server::conn::http1::Builder::new()
@@ -405,6 +417,7 @@ async fn accept(listener: TcpListener, proxy: Arc<Proxy>) {
                 .serve_connection(hyper_util::rt::TokioIo::new(guarded), handler)
                 .with_upgrades()
                 .await;
+            connections.fetch_sub(1, Ordering::SeqCst);
         });
     }
 }

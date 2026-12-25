@@ -28,20 +28,22 @@ fn invalid(what: &str) -> Error {
 }
 
 /// Whether a path leads under the reserved segment, in whatever spelling a
-/// product could read as that.
+/// product could read as that. Products differ in what they do with an escape
+/// that is broken or no UTF-8, so such a piece stands for itself and hides
+/// nothing of the rest.
 pub(crate) fn is_reserved(path: &str) -> bool {
-    let decoded = decode(path).unwrap_or_else(|| path.to_owned());
-    let mut kept: Vec<&str> = Vec::new();
-    for segment in decoded.split(['/', '\\']) {
+    let decoded = unescape(path);
+    let mut kept: Vec<&[u8]> = Vec::new();
+    for segment in decoded.split(|b| matches!(b, b'/' | b'\\')) {
         match segment {
-            "" | "." => {}
-            ".." => {
+            b"" | b"." => {}
+            b".." => {
                 kept.pop();
             }
             other => kept.push(other),
         }
     }
-    kept.first() == Some(&RESERVED)
+    kept.first() == Some(&RESERVED.as_bytes())
 }
 
 /// The rule for a target: a path with its query on the session host and
@@ -75,22 +77,35 @@ fn encode(text: &str) -> String {
     out
 }
 
-fn decode(text: &str) -> Option<String> {
+/// The byte of a whole escape at the start of `bytes`.
+fn escape(bytes: &[u8]) -> Option<u8> {
+    let [b'%', high, low, ..] = bytes else {
+        return None;
+    };
+    let digit = |b: &u8| char::from(*b).to_digit(16);
+    Some((digit(high)? * 16 + digit(low)?) as u8)
+}
+
+/// Percent-decodes every whole escape and leaves the rest as it is.
+fn unescape(text: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {
-        if bytes[at] == b'%' {
-            let digit = |b: &u8| char::from(*b).to_digit(16);
-            let (high, low) = (bytes.get(at + 1)?, bytes.get(at + 2)?);
-            out.push((digit(high)? * 16 + digit(low)?) as u8);
-            at += 3;
-        } else {
-            out.push(bytes[at]);
-            at += 1;
-        }
+        let whole = escape(&bytes[at..]);
+        out.push(whole.unwrap_or(bytes[at]));
+        at += if whole.is_some() { 3 } else { 1 };
     }
-    String::from_utf8(out).ok()
+    out
+}
+
+/// Percent-decodes a text in which every escape must be whole.
+fn decode(text: &str) -> Option<String> {
+    let whole = |(at, _)| escape(&text.as_bytes()[at..]).is_some();
+    if !text.match_indices('%').all(whole) {
+        return None;
+    }
+    String::from_utf8(unescape(text)).ok()
 }
 
 /// Reads a query whose members have these names, each at most once. `None`
@@ -201,37 +216,62 @@ const MOST: usize = 3;
 const WINDOW: Duration = Duration::from_secs(300);
 /// Targets that are remembered at once.
 const TARGETS: usize = 10_000;
+/// Exchanges that are remembered for one target, whichever browsers they
+/// were for.
+const EACH: usize = 4 * MOST;
 
 /// The exchanges after which no request to the target was admitted yet
 /// (OPEN-03). They stand in memory: after a restart a loop is counted from
 /// its beginning, which ends it as well.
+///
+/// A target can be 16 KiB long and is the choice of whoever opens it, so only
+/// its hash is kept.
 #[derive(Debug, Default)]
-pub(crate) struct Completions(Mutex<HashMap<Target, Vec<(String, Timestamp)>>>);
+pub(crate) struct Completions(Mutex<HashMap<Key, Vec<(Key, Timestamp)>>>);
 
-/// A host and a path on it.
-type Target = (Label, String);
+type Key = [u8; 32];
+
+/// A label has no `/` and a target begins with one, so no two pairs are the
+/// same text.
+fn key(label: &Label, target: &str) -> Key {
+    Sha256::digest(format!("{label}{target}")).into()
+}
+
+fn hash(challenge: &str) -> Key {
+    Sha256::digest(challenge).into()
+}
 
 impl Completions {
     /// An exchange succeeded or was sent back to `begin`.
     pub(crate) fn note(&self, label: &Label, target: &str, challenge: &str, now: Timestamp) {
         let mut targets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if targets.len() >= TARGETS {
-            targets.retain(|_, times| times.iter().any(|(_, at)| now.since(*at) < WINDOW));
-        }
-        let key = (label.clone(), target.to_owned());
+        targets.retain(|_, times| {
+            times.retain(|(_, at)| now.since(*at) < WINDOW);
+            !times.is_empty()
+        });
+        let key = key(label, target);
         if targets.len() >= TARGETS && !targets.contains_key(&key) {
-            return;
+            // The target that was quiet the longest goes. To count no new one
+            // would let many targets of one person switch the guard off for
+            // everybody.
+            let quiet = targets
+                .iter()
+                .min_by_key(|(_, times)| times.last().map(|(_, at)| at.millis()))
+                .map(|(key, _)| *key);
+            quiet.map(|key| targets.remove(&key));
         }
         let times = targets.entry(key).or_default();
-        times.retain(|(_, at)| now.since(*at) < WINDOW);
-        times.push((challenge.to_owned(), now));
+        if times.len() >= EACH {
+            times.remove(0);
+        }
+        times.push((hash(challenge), now));
     }
 
     /// A request to the target was admitted, so opening it works.
     pub(crate) fn admitted(&self, label: &Label, target: &str) {
         let mut targets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if !targets.is_empty() {
-            targets.remove(&(label.clone(), target.to_owned()));
+            targets.remove(&key(label, target));
         }
     }
 
@@ -243,16 +283,15 @@ impl Completions {
         challenge: &str,
         now: Timestamp,
     ) -> bool {
+        let who_asks = hash(challenge);
         let targets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        targets
-            .get(&(label.clone(), target.to_owned()))
-            .is_some_and(|times| {
-                times
-                    .iter()
-                    .filter(|(who, at)| who == challenge && now.since(*at) < WINDOW)
-                    .count()
-                    >= MOST
-            })
+        targets.get(&key(label, target)).is_some_and(|times| {
+            times
+                .iter()
+                .filter(|(who, at)| *who == who_asks && now.since(*at) < WINDOW)
+                .count()
+                >= MOST
+        })
     }
 }
 
@@ -291,6 +330,9 @@ mod tests {
             "/%2Fopen/../.openseat-studio/x",
             "/a/../.openseat-studio/begin",
             "/./.openseat-studio/",
+            "/%2eopenseat-studio/%FF",
+            "/%2eopenseat-studio/%zz",
+            "/%zz/../%2eopenseat-studio/x%",
             &format!("/{}", "a".repeat(LONGEST)),
         ] {
             let error = check_target(bad).unwrap_err();
@@ -369,5 +411,38 @@ mod tests {
         assert!(!loops(now.plus(WINDOW)));
         seen.admitted(&label, "/a");
         assert!(!loops(now));
+    }
+
+    /// What anybody can make the count remember has a bound, in number, in
+    /// size and in time.
+    #[test]
+    fn the_count_of_the_exchanges_stays_small() {
+        let start = Timestamp::from_millis(1_000_000);
+        let seen = Completions::default();
+        let label = Label::parse(LABEL).unwrap();
+        for i in 0..100 {
+            seen.note(&label, "/a", &format!("browser {i}"), start);
+        }
+        let held = |seen: &Completions| seen.0.lock().unwrap().values().map(Vec::len).sum();
+        let count: usize = held(&seen);
+        assert_eq!(count, EACH);
+        // Full, with targets of this moment only: a loop is still found.
+        let next = start.plus(Duration::from_secs(1));
+        {
+            let mut targets = seen.0.lock().unwrap();
+            for i in targets.len()..TARGETS {
+                targets.insert(key(&label, &format!("/{i}")), vec![([0; 32], next)]);
+            }
+        }
+        for _ in 0..3 {
+            assert!(!seen.loops(&label, "/new", "me", next));
+            seen.note(&label, "/new", "me", next);
+        }
+        assert!(seen.loops(&label, "/new", "me", next));
+        assert_eq!(seen.0.lock().unwrap().len(), TARGETS);
+        // What is old goes with the next one that comes.
+        seen.note(&label, "/late", "me", next.plus(WINDOW));
+        let count: usize = held(&seen);
+        assert_eq!(count, 1);
     }
 }

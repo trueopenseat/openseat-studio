@@ -13,6 +13,7 @@ use openseat_studio_types::agent::{
 };
 use openseat_studio_types::audit::Outcome;
 use openseat_studio_types::authz::Scope;
+use openseat_studio_types::config::Level;
 use openseat_studio_types::handle::Handle;
 use openseat_studio_types::id::SessionId;
 use openseat_studio_types::time::Clock;
@@ -442,5 +443,60 @@ async fn at_intf_04_3_a_repeated_start_makes_one_session() {
     assert_ne!(theirs.json()["id"], first.json()["id"]);
     let all = studio.ask(browser(&ana, "GET", SESSIONS)).await;
     assert_eq!(all.items().len(), 1);
+    studio.stop().await;
+}
+
+/// OPEN-03, REQP-02: where opening a stopped session resumes it, a person who
+/// goes to it does so, and a page of another session does not.
+#[tokio::test]
+async fn a_page_of_another_session_cannot_resume_one() {
+    let studio = Studio::start(|c| {
+        c.server.trusted_proxies = vec![[127, 0, 0, 1].into()];
+        // At this level the sessions share the site of the Studio, so the
+        // browser sends its cookie with everything that their pages load.
+        c.content.level = Level::Subdomain;
+        c.content.domain = Some("sessions.example.org".to_owned());
+        c.content.auto_resume = true;
+    })
+    .await;
+    let ana = studio.person("ana", false).await;
+    let session = run(&studio, &ana).await;
+    let reply = studio
+        .ask(browser(&ana, "POST", &session.path("/stop")))
+        .await;
+    assert_eq!(reply.status, 202, "{}", reply.text);
+    let now = async || state(&studio, &ana, session.id).await;
+    until("stopped", async || now().await == "stopped").await;
+
+    let open = async |site: &str, mode: &str, dest: &str| {
+        let request = format!(
+            "GET /open?host={}&path=%2F HTTP/1.1\r\nHost: studio.example.org\r\n\
+             Connection: close\r\nX-Forwarded-Proto: https\r\nAccept: text/html\r\nCookie: {}\r\n\
+             Sec-Fetch-Site: {site}\r\nSec-Fetch-Mode: {mode}\r\nSec-Fetch-Dest: {dest}\r\n\r\n",
+            session.handle, ana.cookie
+        );
+        studio.raw(&request).await
+    };
+    for site in ["same-site", "cross-site"] {
+        for (mode, dest) in [
+            ("cors", "empty"),
+            ("no-cors", "empty"),
+            ("no-cors", "image"),
+            ("navigate", "iframe"),
+        ] {
+            let answer = open(site, mode, dest).await;
+            assert_eq!(now().await, "stopped", "{site} {mode} {dest}");
+            assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+            assert!(answer.contains("proxy.origin_mismatch"), "{answer}");
+        }
+    }
+    assert!(studio.events(&["session.resumed"]).await.is_empty());
+
+    let answer = open("same-site", "navigate", "document").await;
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    assert_ne!(now().await, "stopped");
+    let resumed = studio.events(&["session.resumed"]).await;
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].actor.id, Some(ana.id));
     studio.stop().await;
 }

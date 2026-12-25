@@ -49,8 +49,10 @@ pub(crate) fn check(method: &Method, headers: &HeaderMap, upgrade: bool, own: &s
     fetch_metadata(method, headers, upgrade)
 }
 
-/// A page of another host may lead a person here and may do nothing else.
-pub(crate) fn fetch_metadata(method: &Method, headers: &HeaderMap, upgrade: bool) -> Result<()> {
+/// A page of another host may lead a person here and may do nothing else. The
+/// open page of the Studio host has the same rule. A request without Fetch
+/// Metadata comes from a program or from a browser of before 2023.
+pub fn fetch_metadata(method: &Method, headers: &HeaderMap, upgrade: bool) -> Result<()> {
     match single(headers, SITE) {
         Ok(None | Some(b"same-origin" | b"none")) => Ok(()),
         Ok(Some(b"same-site" | b"cross-site"))

@@ -19,6 +19,7 @@ use openseat_studio_types::secret::{AgentSecretKind, ApiToken};
 
 /// The name of `names::REQUEST_ID_HEADER` as the library compares it.
 pub(crate) const REQUEST_ID: HeaderName = HeaderName::from_static("x-openseat-studio-request-id");
+const CLEAR_SITE_DATA: HeaderName = HeaderName::from_static("clear-site-data");
 /// The family that only the Studio speaks in.
 const STUDIO: &str = "x-openseat-studio-";
 /// What every cookie of the Studio begins with, in lower case.
@@ -224,6 +225,57 @@ fn directives(value: &str) -> Vec<&str> {
         .collect()
 }
 
+/// What a product may clear in a browser: what belongs to its own origin.
+/// `"cookies"` and `"*"` reach the whole registrable domain, so they would sign
+/// the person out of every other session, and out of the Studio where it shares
+/// that domain. A value that is not known here may reach as far.
+const CLEARED: [&str; 6] = [
+    "\"cache\"",
+    "\"clientHints\"",
+    "\"executionContexts\"",
+    "\"prefetchCache\"",
+    "\"prerenderCache\"",
+    "\"storage\"",
+];
+
+fn clear_site_data(headers: &HeaderMap) -> Option<HeaderValue> {
+    let kept: Vec<&str> = headers
+        .get_all(CLEAR_SITE_DATA)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(directives)
+        .filter(|directive| CLEARED.contains(directive))
+        .collect();
+    let value = HeaderValue::from_str(&kept.join(", ")).ok();
+    value.filter(|_| !kept.is_empty())
+}
+
+/// Whether a field of an answer is an order to a proxy or a cache between the
+/// Studio and the browser: to keep the answer, to send another file or another
+/// address in its place, or to take the Studio out of service. The Studio
+/// stands in front of the product, so no product gives such orders. The names
+/// are those of nginx, Apache, lighttpd, LiteSpeed, h2o, Envoy and Akamai.
+///
+/// `X-Accel-Buffering` stays: it only says that a stream is not to be held
+/// back, and products need it.
+fn steers_a_proxy(name: &str) -> bool {
+    const FAMILIES: [&str; 6] = [
+        "x-accel-",
+        "x-sendfile",
+        "x-lighttpd-",
+        "x-litespeed-",
+        "x-reproxy-",
+        "x-envoy-",
+    ];
+    name != "x-accel-buffering"
+        && (FAMILIES.iter().any(|family| name.starts_with(family))
+            || matches!(
+                name,
+                "surrogate-control" | "cdn-cache-control" | "edge-control"
+            )
+            || name.ends_with("-cdn-cache-control"))
+}
+
 /// The `Cache-Control` of an answer that only the person's own browser may
 /// keep (DL-254).
 fn cache_control(headers: &HeaderMap) -> HeaderValue {
@@ -255,6 +307,7 @@ fn cache_control(headers: &HeaderMap) -> HeaderValue {
 pub(crate) fn response_headers(headers: &mut HeaderMap, request: RequestId) {
     strip_hop_by_hop(headers);
     let cache = cache_control(headers);
+    let cleared = clear_site_data(headers);
     let cookies: Vec<HeaderValue> = headers
         .get_all(SET_COOKIE)
         .iter()
@@ -263,11 +316,13 @@ pub(crate) fn response_headers(headers: &mut HeaderMap, request: RequestId) {
     remove_where(headers, |name| {
         let name = same(name);
         name.starts_with(STUDIO)
-            || name == "surrogate-control"
-            || name == "cdn-cache-control"
-            || name.ends_with("-cdn-cache-control")
+            || steers_a_proxy(&name)
+            || name == "clear-site-data"
             || name == "sec-websocket-extensions"
     });
+    if let Some(cleared) = cleared {
+        headers.insert(CLEAR_SITE_DATA, cleared);
+    }
     headers.remove(SET_COOKIE);
     for cookie in cookies {
         headers.append(SET_COOKIE, cookie);
@@ -323,6 +378,65 @@ mod tests {
             .iter()
             .map(|v| v.to_str().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn a_product_clears_only_what_is_its_own() {
+        for (sent, kept) in [
+            (vec!["\"cookies\""], None),
+            (vec!["\"*\""], None),
+            (vec!["*", "cache", "\"CACHE\"", "\"unknown\""], None),
+            (
+                vec!["\"cache\", \"cookies\"", "\"storage\",\"*\""],
+                Some("\"cache\", \"storage\""),
+            ),
+            (vec!["\"executionContexts\""], Some("\"executionContexts\"")),
+            // A comma inside the quotes makes no second value.
+            (vec!["\"x,\"cache\",y\""], None),
+        ] {
+            let pairs: Vec<_> = sent.iter().map(|v| ("clear-site-data", *v)).collect();
+            let got = answered(&pairs);
+            assert_eq!(
+                all(&got, "clear-site-data"),
+                Vec::from_iter(kept),
+                "{sent:?}"
+            );
+        }
+        assert!(
+            all(
+                &answered(&[("clear_site_data", "\"*\"")]),
+                "clear_site_data"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_product_gives_no_orders_to_the_proxies_in_front() {
+        for name in [
+            "X-Accel-Expires",
+            "X-Accel-Redirect",
+            "X-Accel-Charset",
+            "X-Accel-Limit-Rate",
+            "X_Accel_Redirect",
+            "X-Sendfile",
+            "X-Sendfile2",
+            "X-LIGHTTPD-send-file",
+            "X-LiteSpeed-Location",
+            "X-LiteSpeed-Cache-Control",
+            "X-Reproxy-URL",
+            "X-Envoy-Immediate-Health-Check-Fail",
+            "Surrogate-Control",
+            "CDN-Cache-Control",
+            "Cloudflare-CDN-Cache-Control",
+            "Edge-Control",
+        ] {
+            let got = answered(&[(name, "x")]);
+            assert!(all(&got, name).is_empty(), "{name}");
+        }
+        let got = answered(&[("x-accel-buffering", "no"), ("x-acceleration", "9.81")]);
+        assert_eq!(all(&got, "x-accel-buffering"), ["no"]);
+        assert_eq!(all(&got, "x-acceleration"), ["9.81"]);
     }
 
     #[test]

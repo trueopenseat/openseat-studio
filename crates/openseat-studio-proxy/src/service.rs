@@ -276,7 +276,6 @@ async fn socket(
         return Err(core.refuse(None, peer.address.ip(), peer.request_id).await);
     }
     response_headers(&mut headers, peer.request_id);
-    peer.framing.set_opaque();
     let timing = Timing {
         ping: core.parts.config.content.websocket_ping_interval.std(),
     };

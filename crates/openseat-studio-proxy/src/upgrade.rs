@@ -179,7 +179,8 @@ pub(crate) fn switching(mut headers: HeaderMap) -> Response<Body> {
     response
 }
 
-async fn refusal(response: Response<Incoming>) -> Result<Response<Body>> {
+async fn refusal(mut response: Response<Incoming>) -> Result<Response<Body>> {
+    forward::one_length(response.headers_mut())?;
     let (parts, body) = response.into_parts();
     let body = Limited::new(body, REFUSAL)
         .collect()

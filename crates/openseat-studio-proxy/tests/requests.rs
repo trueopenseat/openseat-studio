@@ -4,7 +4,8 @@
 mod common;
 
 use common::*;
-use openseat_studio_proxy::Changed;
+use openseat_studio_proxy::framing::FramingWatch;
+use openseat_studio_proxy::{Changed, Peer};
 use openseat_studio_types::error::ErrorCode;
 use openseat_studio_types::id::RequestId;
 use openseat_studio_types::secret::ApiToken;
@@ -597,7 +598,12 @@ async fn ends_with_the_access(path: &str) {
         .await;
     studio.proxy.access_changed(Changed::SignIn(person.sign_in));
     eventually("the stream of the product ends", || !open()).await;
-    // Nobody read the flood, and its connection ends all the same.
+    // Nobody read the flood, and its connection ends all the same: no write
+    // can go on, so nothing but the end of the access can end it.
+    eventually("the connection of the browser ends", || {
+        studio.connections.load(Ordering::SeqCst) == 0
+    })
+    .await;
     let mut raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
     let _ = stream.read_to_end(&mut raw).await;
     assert!(
@@ -629,5 +635,120 @@ async fn a_browser_that_leaves_ends_the_stream() {
         eventually("the stream opens", || open() == 1).await;
         drop(stream);
         eventually("the stream ends", || open() == 0).await;
+    }
+}
+
+/// AT-PRXY-01-2: a connection that was made for one session host carries no
+/// request for another one. The browser may use one connection for all names
+/// of a wildcard certificate, and a proxy in front may have chosen by the name
+/// of the greeting.
+#[tokio::test]
+async fn the_name_of_the_tls_greeting_is_that_of_the_request() {
+    let (studio, person, session, cookie) = opened().await;
+    let sibling = studio.session(&person).await;
+    let ask = async |name: Option<String>| {
+        let peer = Peer {
+            address: "127.0.0.1:4000".parse().unwrap(),
+            request_id: RequestId::new(),
+            server_name: name,
+            framing: FramingWatch::default(),
+        };
+        let request = http::Request::get("/")
+            .header("host", session.host())
+            .header("cookie", &cookie)
+            .body(Default::default())
+            .unwrap();
+        let answer = studio.proxy.handle(peer, request).await;
+        answer.map(|a| a.status().as_u16()).map_err(|e| e.code)
+    };
+    assert_eq!(ask(Some(session.host())).await, Ok(200));
+    for other in [sibling.host(), STUDIO.to_owned(), String::new()] {
+        let got = ask(Some(other.clone())).await;
+        assert_eq!(got, Err(ErrorCode::RequestInvalid), "{other}");
+    }
+    assert_eq!(studio.product.count(), 1);
+}
+
+/// ORIG-04: a cookie whose sign-in is another person's is no right. Its roles
+/// and groups would be those of the other one.
+#[tokio::test]
+async fn a_cookie_and_its_sign_in_are_of_one_person() {
+    let (studio, _, session, cookie) = opened().await;
+    let other = studio.person(true).await;
+    let ask = async || {
+        get(&session.host(), "/")
+            .cookie(&cookie)
+            .send(&studio)
+            .await
+    };
+    assert_eq!(ask().await.status, 200);
+    studio
+        .seed(format!(
+            "UPDATE content_cookies SET sign_in_session_id = '{}'",
+            other.sign_in
+        ))
+        .await;
+    ask().await.assert(403, "access.denied");
+    assert_eq!(studio.product.count(), 1);
+}
+
+/// REQP-04: a body without a length arrives with every method, and one with a
+/// length keeps it.
+#[tokio::test]
+async fn a_body_arrives_with_every_method() {
+    let (studio, _, session, cookie) = opened().await;
+    for method in ["GET", "HEAD", "DELETE", "POST"] {
+        for (framing, body) in [
+            ("Transfer-Encoding: chunked", "5\r\nquery\r\n0\r\n\r\n"),
+            ("Content-Length: 5", "query"),
+        ] {
+            let raw = format!(
+                "{method} /search HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {}\r\n\
+                 Connection: close\r\n{framing}\r\n\r\n{body}",
+                session.host(),
+                session.origin()
+            );
+            let reply = parse_reply(&send_raw(studio.addr, raw.as_bytes()).await);
+            assert_eq!(reply.status, 200, "{method} {framing}");
+            let seen = studio.product.last();
+            assert_eq!(seen.body, b"query", "{method} {framing}");
+            let length = seen.header("content-length").is_some();
+            assert_eq!(length, framing.starts_with("Content"), "{method}");
+        }
+    }
+    // Without a body there is no word of one.
+    get(&session.host(), "/")
+        .cookie(&cookie)
+        .send(&studio)
+        .await;
+    assert_eq!(studio.product.last().header("transfer-encoding"), None);
+}
+
+/// REQP-04: the length of an answer is one number, or there is no answer.
+#[tokio::test]
+async fn a_product_gives_one_length() {
+    let (studio, _, session, cookie) = opened().await;
+    for (method, answer, status) in [
+        ("GET", "200 OK\r\nContent-Length: 2, 2\r\n\r\nok", 200),
+        (
+            "GET",
+            "200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nok",
+            200,
+        ),
+        ("GET", "200 OK\r\nContent-Length: 2, 3\r\n\r\nok", 502),
+        ("GET", "200 OK\r\nContent-Length: +2\r\n\r\nok", 502),
+        // Here the library does not look.
+        ("HEAD", "200 OK\r\nContent-Length: 2, 2\r\n\r\n", 200),
+        ("HEAD", "200 OK\r\nContent-Length: 2, 3\r\n\r\n", 502),
+        ("HEAD", "200 OK\r\nContent-Length: x\r\n\r\n", 502),
+    ] {
+        let raw = format!("HTTP/1.1 {answer}").into_bytes();
+        studio.product.manner.lock().unwrap().answer = Some(raw);
+        let request = call(method, &session.host(), "/").cookie(&cookie);
+        let reply = parse_reply(&send_raw(studio.addr, &request.bytes()).await);
+        assert_eq!(reply.status, status, "{method} {answer}");
+        if status == 200 {
+            assert_eq!(reply.header("content-length"), Some("2"), "{answer}");
+        }
     }
 }

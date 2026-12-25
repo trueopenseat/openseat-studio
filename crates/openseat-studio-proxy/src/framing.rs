@@ -119,7 +119,7 @@ pub fn check_headers(headers: &HeaderMap) -> Result<(), Violation> {
     Ok(())
 }
 
-fn check_length(value: &[u8]) -> Result<u64, Violation> {
+pub(crate) fn check_length(value: &[u8]) -> Result<u64, Violation> {
     if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
         return Err(Violation::BadLength);
     }
@@ -413,7 +413,10 @@ impl FramingWatch {
     }
 
     /// Says that the connection no longer carries HTTP: it was upgraded to
-    /// a WebSocket. The guard stops reading its bytes.
+    /// a WebSocket. The guard stops reading its bytes: it would keep up to
+    /// 64 KiB of them, find violations in what is no request, and call the
+    /// connection unfinished when it closes. Whoever owns the connection says
+    /// it, when the answer is `101`.
     pub fn set_opaque(&self) {
         self.inner.opaque.store(true, Ordering::SeqCst);
     }
@@ -561,6 +564,26 @@ mod tests {
         }
         assert_eq!(whole, trickled, "{:?}", String::from_utf8_lossy(bytes));
         whole
+    }
+
+    #[tokio::test]
+    async fn an_upgraded_connection_is_not_read() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // A client chooses the mask of a frame, so its bytes can be anything.
+        let frame = b"GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n";
+        for opaque in [false, true] {
+            let (mut client, server) = tokio::io::duplex(1024);
+            let (mut guarded, watch) = Guarded::new(server);
+            if opaque {
+                watch.set_opaque();
+            }
+            client.write_all(frame).await.unwrap();
+            let mut got = vec![0; frame.len()];
+            guarded.read_exact(&mut got).await.unwrap();
+            assert_eq!(got, frame);
+            assert_eq!(watch.violation().is_none(), opaque);
+            assert_eq!(watch.in_body(), !opaque);
+        }
     }
 
     #[test]
