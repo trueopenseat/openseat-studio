@@ -12,7 +12,8 @@ permissions:
 # A newer push to the same branch replaces a run that is still going.
 concurrency:
   group: ci-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  # A started run of main ends; only a waiting one gives way to a newer one.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # A hosted runner has little disk.
