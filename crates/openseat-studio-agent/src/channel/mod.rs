@@ -79,18 +79,37 @@ mod tests {
     use super::*;
     use openseat_studio_types::agent::{AgentFrame, RefusalReason, Seq, ServerFrame, StreamTarget};
     use openseat_studio_types::id::RequestId;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::protocol::Role as WsRole;
 
     const MAX: usize = 64 * 1024;
 
     async fn pair() -> ((Mux, Inbound), (Mux, Inbound)) {
-        pair_with(1 << 20, 8).await
+        pair_with(Duration::ZERO, 8).await
     }
 
-    /// Two ends with a way between them that holds so many bytes.
-    async fn pair_with(way: usize, streams: usize) -> ((Mux, Inbound), (Mux, Inbound)) {
-        let (a, b) = tokio::io::duplex(way);
+    /// Two ends with a way between them that takes so long.
+    async fn pair_with(delay: Duration, streams: usize) -> ((Mux, Inbound), (Mux, Inbound)) {
+        const WAY: usize = 1 << 20;
+        let (a, near) = tokio::io::duplex(WAY);
+        let (far, b) = tokio::io::duplex(WAY);
+        let ((r1, w1), (r2, w2)) = (tokio::io::split(near), tokio::io::split(far));
+        for (mut from, mut to) in [(r1, w2), (r2, w1)] {
+            tokio::spawn(async move {
+                let mut part = vec![0; WAY];
+                while let Ok(n @ 1..) = from.read(&mut part).await {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    if to.write_all(&part[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = to.shutdown().await;
+            });
+        }
         let config = Some(websocket_config(MAX));
         let a = WebSocketStream::from_raw_socket(a, WsRole::Client, config).await;
         let b = WebSocketStream::from_raw_socket(b, WsRole::Server, config).await;
@@ -106,10 +125,9 @@ mod tests {
     #[tokio::test]
     async fn the_window_of_a_stream_does_not_grow() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        const WAY: usize = 16 * 1024;
-        let (agent, (studio, mut to_studio)) = pair_with(WAY, usize::MAX).await;
+        let way = Duration::from_millis(5);
+        let (agent, (studio, mut to_studio)) = pair_with(way, usize::MAX).await;
         let mut from = agent.0.open().await.unwrap();
         let written = std::sync::Arc::new(AtomicUsize::new(0));
         let count = std::sync::Arc::clone(&written);
@@ -119,19 +137,20 @@ mod tests {
                 count.fetch_add(part.len(), Ordering::Relaxed);
             }
         });
-        // Fast reading is what lets the crate enlarge a window.
+        // A fast reader on a way with some delay is what lets the crate
+        // enlarge a window.
         let mut stream = to_studio.recv().await.unwrap();
-        let mut taken = vec![0; 32 << 20];
+        let mut taken = vec![0; 8 << 20];
         stream.read_exact(&mut taken).await.unwrap();
         // Now the reader stops, and the sender has to stop soon after it.
         let mut before = usize::MAX;
         while before != written.load(Ordering::Relaxed) {
             before = written.load(Ordering::Relaxed);
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let on_the_way = before - taken.len();
         let window = yamux::DEFAULT_CREDIT as usize;
-        assert!(on_the_way <= window + WAY + 2 * MAX, "{on_the_way}");
+        assert!(on_the_way <= window + 16 * 1024, "{on_the_way}");
         drop(studio);
     }
 
@@ -202,7 +221,7 @@ mod tests {
                 assert_eq!(error.code, ErrorCode::AgentNotConnected);
                 return;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the other end did not notice");
     }
