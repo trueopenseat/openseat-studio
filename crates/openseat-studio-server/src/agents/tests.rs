@@ -44,6 +44,7 @@ type Log = Vec<String>;
 struct Double {
     store: SqliteStore,
     log: Mutex<Log>,
+    plan: Mutex<Plan>,
 }
 
 impl Double {
@@ -88,7 +89,8 @@ impl Events for Double {
                 session = self.go(id, Transition::T12, Reason::AgentReconnected).await;
             }
             // It always offers one: whether to send it is the endpoint's part.
-            Ok((session, Some(plan())))
+            let plan = lock(&self.plan).clone();
+            Ok((session, Some(plan)))
         })
     }
     fn reported(&self, id: SessionId, _: u32, frame: AgentFrame) -> BoxFuture<'_, Result<()>> {
@@ -175,6 +177,7 @@ impl Host {
         let events = Arc::new(Double {
             store: store.clone(),
             log: Mutex::default(),
+            plan: Mutex::new(plan()),
         });
         let mut host = Self {
             dir,
@@ -390,6 +393,21 @@ impl Host {
     async fn raw(&self, request: &str) -> String {
         let mut stream = UnixStream::connect(self.socket()).await.unwrap();
         stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    }
+
+    /// Asks the product of a session through its channel.
+    async fn fetch(&self, session: &Session, port: u16) -> String {
+        let target = StreamTarget::Tcp {
+            host: "127.0.0.1".into(),
+            port,
+        };
+        let request_id = RequestId::new();
+        let open = StreamOpen { target, request_id };
+        let mut stream = self.agents.open(session.id, open).await.unwrap();
+        stream.write_all(b"GET / HTTP/1.0\r\n\r\n").await.unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).await.unwrap();
         answer
@@ -1080,5 +1098,89 @@ async fn the_socket_belongs_to_one_live_server() {
     std::fs::write(host.socket(), "x").unwrap();
     assert!(second.serve(host.events.clone()).await.is_err());
     assert!(host.socket().exists());
+    host.end().await;
+}
+
+/// AT-SESS-11-1 and the reconnect of AT-SESS-11-6 with the real agent, which
+/// starts a real product. `OPENSEAT_STUDIO_TEST_AGENT` names the program of
+/// the agent, and `python3` has to be installed.
+#[tokio::test]
+#[ignore = "needs the program of the agent"]
+async fn the_real_agent_works_against_this_endpoint() {
+    use std::os::unix::fs::{PermissionsExt, chown};
+    let program = std::env::var_os("OPENSEAT_STUDIO_TEST_AGENT").unwrap();
+    // The agent does not run as root.
+    let person = if uid() == 0 { 65534 } else { uid() };
+    let mut host = Host::new().await;
+    let port = {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    };
+    let command = format!("python3 -m http.server {port} --bind 127.0.0.1");
+    *lock(&host.events.plan) = Plan {
+        command: command.split(' ').map(str::to_owned).collect(),
+        listen: Listen::Port(port),
+        readiness: Readiness {
+            target: Listen::Port(port),
+            path: "/".into(),
+            ..plan().readiness
+        },
+        ..plan()
+    };
+    let session = host.session_of(person).await;
+    let runtime = host.dir.join("run");
+    std::fs::create_dir(&runtime).unwrap();
+    let file = runtime.join("bootstrap.json");
+    let material = serde_json::json!({
+        "launch_token": host.token(&session).await.expose(),
+        "session_id": session.id,
+        "generation": 1,
+        "handle": session.handle,
+        "trust_anchor": "",
+        "unix_socket": host.socket(),
+    });
+    std::fs::write(&file, material.to_string()).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    for path in [&runtime, &file] {
+        chown(path, Some(person), Some(person)).unwrap();
+    }
+    let mut command = tokio::process::Command::new(program);
+    command
+        .env(openseat_studio_types::names::BOOTSTRAP_ENV, &file)
+        .env(openseat_studio_types::names::RUNTIME_DIR_ENV, &runtime)
+        .kill_on_drop(true);
+    if uid() == 0 {
+        command.uid(person).gid(person);
+    }
+    let mut agent = command.spawn().unwrap();
+
+    until(async || host.state(&session).await.0 == SessionState::Running).await;
+    assert!(
+        host.fetch(&session, port)
+            .await
+            .starts_with("HTTP/1.0 200 ")
+    );
+
+    // The server starts again: the agent comes back by itself.
+    host.serving.abort();
+    let _ = (&mut host.serving).await;
+    until(async || !host.agents.is_connected(session.id, 1)).await;
+    host.serve().await;
+    until(async || host.agents.is_connected(session.id, 1)).await;
+    assert!(
+        host.fetch(&session, port)
+            .await
+            .starts_with("HTTP/1.0 200 ")
+    );
+
+    let order = StopOrder {
+        signal: "SIGTERM".into(),
+        grace: units::Duration::secs(5),
+    };
+    host.agents.stop(session.id, order).await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(10), agent.wait()).await;
+    assert!(ended.unwrap().unwrap().success());
+    until(async || host.log().last().unwrap() == "disconnected 1").await;
+    assert_eq!(host.refusals(&session).await, [""; 0]);
     host.end().await;
 }
