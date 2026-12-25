@@ -3,6 +3,7 @@
 
 use std::future::poll_fn;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
@@ -20,6 +21,9 @@ pub type ChannelStream = Compat<yamux::Stream>;
 /// must never be the one that a peer meets first. The room is for the control
 /// stream and for streams that one end has closed and the other still holds.
 const SPARE_STREAMS: usize = 256;
+
+/// How long a peer that takes no bytes can hold up a close.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// The end that this program is. The agent is the yamux client on every
 /// route.
@@ -96,7 +100,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Driver<S> {
         let wants_close = poll_fn(|cx| self.poll_drive(cx)).await;
         if wants_close {
             // The error of a close has no reader: the peer is gone either way.
-            let _ = poll_fn(|cx| self.connection.poll_close(cx)).await;
+            let close = poll_fn(|cx| self.connection.poll_close(cx));
+            let _ = tokio::time::timeout(CLOSE_WAIT, close).await;
         }
     }
 

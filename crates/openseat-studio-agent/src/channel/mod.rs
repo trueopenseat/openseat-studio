@@ -5,7 +5,7 @@ mod mux;
 mod ws_stream;
 
 pub use mux::{ChannelStream, Inbound, Mux, Role};
-pub use ws_stream::{WsByteStream, websocket_config};
+pub use ws_stream::{CloseCode, WsByteStream, websocket_config};
 
 use openseat_studio_types::agent::{self, ControlFrame, StreamOpen, StreamResult, protocol_error};
 use openseat_studio_types::error::{Error, ErrorCode, Result};

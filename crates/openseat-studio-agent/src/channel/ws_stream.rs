@@ -2,13 +2,16 @@
 
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::task::{Context, Poll, ready};
 
 use bytes::{Buf, Bytes};
 use futures_util::{Sink, Stream};
+use openseat_studio_types::agent::close;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{self, Message};
 
 /// The limits that both ends give to the WebSocket layer.
@@ -17,6 +20,19 @@ pub fn websocket_config(max_message: usize) -> WebSocketConfig {
     WebSocketConfig::default()
         .max_message_size(Some(max_message))
         .max_frame_size(Some(max_message))
+}
+
+/// The code of the close message that a channel sends when it ends. Without
+/// a call of [`CloseCode::set`] it is 1000.
+#[derive(Clone, Debug)]
+pub struct CloseCode(Arc<AtomicU16>);
+
+impl CloseCode {
+    /// Chooses one of the codes of [`close`]. Call it before the last handle
+    /// of the channel is dropped.
+    pub fn set(&self, code: u16) {
+        self.0.store(code, Ordering::Relaxed);
+    }
 }
 
 /// A WebSocket seen as a byte stream.
@@ -28,16 +44,46 @@ pub struct WsByteStream<S> {
     socket: WebSocketStream<S>,
     unread: Bytes,
     max_message: usize,
+    code: CloseCode,
+    closing: bool,
 }
 
 impl<S> WsByteStream<S> {
     /// The byte stream of a WebSocket that was made with
     /// [`websocket_config`] of the same size.
-    pub const fn new(socket: WebSocketStream<S>, max_message: usize) -> Self {
+    pub fn new(socket: WebSocketStream<S>, max_message: usize) -> Self {
         Self {
             socket,
             unread: Bytes::new(),
             max_message,
+            code: CloseCode(Arc::new(AtomicU16::new(close::NORMAL))),
+            closing: false,
+        }
+    }
+
+    /// The code that a shutdown will send.
+    #[must_use]
+    pub fn close_code(&self) -> CloseCode {
+        self.code.clone()
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> WsByteStream<S> {
+    fn send_close(&mut self) -> Result<(), tungstenite::Error> {
+        self.closing = true;
+        let frame = CloseFrame {
+            code: self.code.0.load(Ordering::Relaxed).into(),
+            reason: "".into(),
+        };
+        Pin::new(&mut self.socket).start_send(Message::Close(Some(frame)))
+    }
+
+    /// Tells the peer why the channel ends, as far as the socket takes the
+    /// few bytes now. The error that follows ends it in any case.
+    fn refuse(&mut self, cx: &mut Context<'_>, code: u16) {
+        self.code.set(code);
+        if !self.closing && self.send_close().is_ok() {
+            let _ = Pin::new(&mut self.socket).poll_flush(cx);
         }
     }
 }
@@ -52,6 +98,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for WsByteStream<S> {
             match ready!(Pin::new(&mut self.socket).poll_next(cx)) {
                 Some(Ok(Message::Binary(message))) => self.unread = message,
                 Some(Ok(Message::Text(_))) => {
+                    self.refuse(cx, close::PROTOCOL);
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "text message on the agent channel",
@@ -60,7 +107,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for WsByteStream<S> {
                 // tungstenite answers a ping itself; a close ends the iterator
                 // once the closing handshake is over.
                 Some(Ok(_)) => {}
-                Some(Err(error)) => return Poll::Ready(Err(to_io(error))),
+                Some(Err(error)) => {
+                    match error {
+                        tungstenite::Error::Capacity(_) => self.refuse(cx, close::TOO_BIG),
+                        tungstenite::Error::Protocol(_) | tungstenite::Error::Utf8(_) => {
+                            self.refuse(cx, close::PROTOCOL);
+                        }
+                        _ => {}
+                    }
+                    return Poll::Ready(Err(to_io(error)));
+                }
                 None => return Poll::Ready(Ok(())),
             }
         }
@@ -92,6 +148,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for WsByteStream<S> {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if !self.closing {
+            ready!(Pin::new(&mut self.socket).poll_ready(cx)).map_err(to_io)?;
+            self.send_close().map_err(to_io)?;
+        }
         Pin::new(&mut self.socket).poll_close(cx).map_err(to_io)
     }
 }
@@ -103,5 +163,71 @@ fn to_io(error: tungstenite::Error) -> io::Error {
             io::ErrorKind::NotConnected.into()
         }
         other => io::Error::other(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::poll_fn;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    const MAX: usize = 1024;
+
+    /// The adapter over one end, and the bare WebSocket of the other.
+    async fn pair() -> (
+        WsByteStream<tokio::io::DuplexStream>,
+        WebSocketStream<tokio::io::DuplexStream>,
+    ) {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let config = Some(websocket_config(MAX));
+        let a = WebSocketStream::from_raw_socket(a, Role::Client, config).await;
+        let b = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+        (WsByteStream::new(a, MAX), b)
+    }
+
+    async fn close_code(socket: &mut WebSocketStream<tokio::io::DuplexStream>) -> u16 {
+        loop {
+            match poll_fn(|cx| Pin::new(&mut *socket).poll_next(cx)).await {
+                Some(Ok(Message::Close(Some(frame)))) => return frame.code.into(),
+                Some(Ok(_)) => {}
+                other => panic!("no close message: {other:?}"),
+            }
+        }
+    }
+
+    async fn send(socket: &mut WebSocketStream<tokio::io::DuplexStream>, message: Message) {
+        Pin::new(&mut *socket).start_send(message).unwrap();
+        poll_fn(|cx| Pin::new(&mut *socket).poll_flush(cx))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_sends_the_chosen_code() {
+        for (chosen, expected) in [(None, 1000), (Some(close::GOING_AWAY), 1001)] {
+            let (mut stream, mut peer) = pair().await;
+            if let Some(code) = chosen {
+                stream.close_code().set(code);
+            }
+            let closing = tokio::spawn(async move { stream.shutdown().await });
+            assert_eq!(close_code(&mut peer).await, expected);
+            drop(peer);
+            let _ = closing.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_text_or_a_long_message_ends_the_channel_with_its_code() {
+        for (message, expected) in [
+            (Message::Text("x".into()), close::PROTOCOL),
+            (Message::Binary(vec![0; MAX + 1].into()), close::TOO_BIG),
+        ] {
+            let (mut stream, mut peer) = pair().await;
+            send(&mut peer, message).await;
+            assert!(stream.read_u8().await.is_err());
+            assert_eq!(close_code(&mut peer).await, expected);
+        }
     }
 }
