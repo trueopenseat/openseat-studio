@@ -369,8 +369,7 @@ async fn signed_out(visit: &Visit, request: Request) -> Page {
         .await?;
     if let Some(me) = me {
         // The open connections to sessions end with the sign-in.
-        app.proxy
-            .access_changed(openseat_studio_proxy::Changed::User(me.caller.user));
+        app.access_changed(openseat_studio_proxy::Changed::User(me.caller.user));
     }
     let mut response = see_other("/auth/sign-in");
     clear_cookie(&mut response, SESSION_COOKIE);

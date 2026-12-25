@@ -3,13 +3,12 @@
 //! it records itself.
 
 use super::request::{Repeat, invalid, once};
+use super::standing::Standing;
 use super::{Answer, Call, json};
 use crate::App;
 use crate::lifecycle::{LogQuery, Repeatable};
-use axum::body::Body;
 use axum::response::Response;
 use bytes::Bytes;
-use http::{HeaderValue, header};
 use openseat_studio_auth::Admitted;
 use openseat_studio_proxy::host::Label;
 use openseat_studio_store::model::SessionFilter;
@@ -24,7 +23,6 @@ use openseat_studio_types::session::{Session, SessionState};
 use serde_json::{Value, json as object};
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
 
 /// The lines of a log without `tail`.
 const TAIL: u32 = 200;
@@ -360,6 +358,18 @@ async fn logs(app: &App, call: &Call) -> Result<Answer> {
         tail,
         since: query.word("since")?,
     };
+    let standing = if follow {
+        let access = match source {
+            LogSource::Runtime => (Access::UseSession, ReadKind::ProductOutput),
+            _ => access,
+        };
+        match Standing::of(app, call, access.0, target).await {
+            Ok(standing) => Some(standing),
+            Err(e) => return Err(unread(app, call, id, target, access.1, e).await),
+        }
+    } else {
+        None
+    };
     let log = app.lifecycle.logs(&session, wanted).await?;
     if read_is_audited(&who.caller, target) {
         let event = call
@@ -370,8 +380,9 @@ async fn logs(app: &App, call: &Call) -> Result<Answer> {
             .with("owner", session.spec.owner.to_string());
         app.store.record(vec![event], app.clock.now()).await?;
     }
-    if follow {
+    if let Some(standing) = standing {
         Ok(Answer::Response(followed(
+            standing,
             app.clone(),
             session,
             wanted,
@@ -383,8 +394,14 @@ async fn logs(app: &App, call: &Call) -> Result<Answer> {
 }
 
 /// A log that goes on: the facts of it, and then line after line until the
-/// source ends, the session is deleted or the client goes.
-fn followed(app: App, session: Session, wanted: LogQuery, log: LogView) -> Response {
+/// source ends, the session is deleted, the client goes or its right ends.
+fn followed(
+    standing: Standing,
+    app: App,
+    session: Session,
+    wanted: LogQuery,
+    log: LogView,
+) -> Response {
     let (lines, body) = mpsc::channel::<std::io::Result<Bytes>>(8);
     tokio::spawn(async move {
         let mut head = object!(log);
@@ -431,12 +448,7 @@ fn followed(app: App, session: Session, wanted: LogQuery, log: LogView) -> Respo
             }
         }
     });
-    let mut response = Response::new(Body::from_stream(ReceiverStream::new(body)));
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/x-ndjson"),
-    );
-    response
+    standing.answer(body)
 }
 
 /// The lines of `now` that come after the last one of `seen`.

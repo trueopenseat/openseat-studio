@@ -233,8 +233,11 @@ async fn a_sign_out_ends_the_session() {
     // The token of another sign-in.
     let got = world.raw_form("/", out, &[("_csrf", "x")]).await;
     assert_eq!(got.status, 403);
+    let rung = world.app.rights.subscribe();
     let got = world.form("/", out, &[]).await;
     assert_eq!(got.location(), "/auth/sign-in");
+    // The answers that go on are judged at once.
+    assert!(rung.has_changed().unwrap());
     assert!(set(&got, SESSION_COOKIE).unwrap().1.contains("Max-Age=0"));
     let cookie = openseat_studio_types::secret::Secret::new(&*world.cookie);
     assert!(world.app.auth.admit_cookie(&cookie).await.is_err());

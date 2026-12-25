@@ -410,6 +410,24 @@ impl Studio {
 
     /// Asks the API without a connection between.
     pub async fn ask(&self, ask: Ask<'_>) -> Reply {
+        let answer = self.answer(ask).await;
+        let (status, headers) = (answer.status().as_u16(), answer.headers().clone());
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+        Reply {
+            status,
+            headers,
+            text: String::from_utf8(body.unwrap().to_vec()).unwrap(),
+        }
+    }
+
+    /// The body of an answer that goes on.
+    pub async fn open(&self, ask: Ask<'_>) -> axum::body::Body {
+        let answer = self.answer(ask).await;
+        assert_eq!(answer.status(), 200);
+        answer.into_body()
+    }
+
+    async fn answer(&self, ask: Ask<'_>) -> axum::response::Response {
         use tower::ServiceExt;
         let mut request = http::Request::builder()
             .method(ask.method)
@@ -430,14 +448,7 @@ impl Studio {
             None => axum::body::Body::empty(),
         };
         let router = api::routes().with_state(self.app.clone());
-        let answer = router.oneshot(request.body(body).unwrap()).await.unwrap();
-        let (status, headers) = (answer.status().as_u16(), answer.headers().clone());
-        let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
-        Reply {
-            status,
-            headers,
-            text: String::from_utf8(body.unwrap().to_vec()).unwrap(),
-        }
+        router.oneshot(request.body(body).unwrap()).await.unwrap()
     }
 
     /// The events of these kinds, or of every kind for none, in their order.

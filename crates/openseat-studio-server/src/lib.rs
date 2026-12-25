@@ -59,6 +59,8 @@ pub struct App {
     pub proxy: Arc<Proxy>,
     /// The creates with an idempotency key that run now.
     pub running: api::request::Running,
+    /// Rung when somebody's rights may have ended, for the answers that go on.
+    pub rights: tokio::sync::watch::Sender<()>,
 }
 
 impl App {
@@ -145,6 +147,14 @@ impl App {
             lifecycle,
             proxy,
             running: api::request::Running::default(),
+            rights: tokio::sync::watch::Sender::new(()),
         }
+    }
+
+    /// Has the open connections and the answers that go on judged at once.
+    /// Call it after the change is committed.
+    pub fn access_changed(&self, changed: openseat_studio_proxy::Changed) {
+        self.proxy.access_changed(changed);
+        self.rights.send_replace(());
     }
 }

@@ -2,10 +2,9 @@
 //! before the answer.
 
 use super::request::{Query, invalid};
+use super::standing::Standing;
 use super::{Answer, Call, json};
 use crate::App;
-use axum::body::Body;
-use axum::response::Response;
 use bytes::Bytes;
 use http::{HeaderValue, header};
 use openseat_studio_store::Store;
@@ -16,7 +15,6 @@ use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::AuditEventId;
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
 
 /// The members that `audit.list` and `audit.export` share, besides `kind`.
 const FILTER: [&str; 9] = [
@@ -117,6 +115,10 @@ async fn export(app: &App, call: &Call) -> Result<Answer> {
     let query = call.query(&FILTER, &["kind"])?;
     let mut filter = filter(&query)?;
     filter.ascending = true;
+    let standing = match Standing::of(app, call, call.operation.access, Target::None).await {
+        Ok(standing) => standing,
+        Err(e) => return Err(refused(app, call, e).await),
+    };
     let (count, last) = app.store.count_audit_events(filter.clone()).await?;
     // What is written from now on, the event of this export too, is not part
     // of it.
@@ -139,12 +141,8 @@ async fn export(app: &App, call: &Call) -> Result<Answer> {
             let _ = lines.send(Err(std::io::Error::other("cut"))).await;
         }
     });
-    let mut response = Response::new(Body::from_stream(ReceiverStream::new(body)));
+    let mut response = standing.answer(body);
     let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/x-ndjson"),
-    );
     headers.insert(
         header::CONTENT_DISPOSITION,
         HeaderValue::from_static("attachment; filename=\"audit-events.jsonl\""),

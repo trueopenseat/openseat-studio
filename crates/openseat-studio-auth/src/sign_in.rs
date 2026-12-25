@@ -418,6 +418,16 @@ impl Auth {
 
     /// Who holds a sign-in cookie. It moves the end of the session.
     pub async fn admit_cookie(&self, cookie: &Secret) -> Result<Admitted> {
+        self.holder(cookie, true).await
+    }
+
+    /// The same for an answer that goes on. Nobody asks anew, so the end of
+    /// the session stays where it is.
+    pub async fn readmit_cookie(&self, cookie: &Secret) -> Result<Admitted> {
+        self.holder(cookie, false).await
+    }
+
+    async fn holder(&self, cookie: &Secret, active: bool) -> Result<Admitted> {
         let expired = || Error::of(ErrorCode::AuthSessionExpired);
         if !is_base64url(cookie.expose(), 43) {
             return Err(expired());
@@ -454,7 +464,7 @@ impl Auth {
                 .await?;
             return Err(expired());
         }
-        if now.seconds() - session.last_active_at.seconds() >= TOUCH_SECS {
+        if active && now.seconds() - session.last_active_at.seconds() >= TOUCH_SECS {
             session.last_active_at = now;
             self.store
                 .touch_sign_in(session.id, now, self.end_of(&session))

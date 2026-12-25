@@ -143,6 +143,7 @@ async fn revoke_token(app: &App, call: &Call) -> Result<Answer> {
     call.query(&[], &[])?;
     call.no_body().await?;
     app.auth.revoke_token(who, id, call.origin()?).await?;
+    app.rights.send_replace(());
     Ok(Answer::Empty)
 }
 

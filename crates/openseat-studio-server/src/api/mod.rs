@@ -9,6 +9,7 @@ mod catalogue;
 pub mod description;
 pub mod request;
 mod sessions;
+mod standing;
 mod users;
 
 use crate::{App, Client};
@@ -196,7 +197,7 @@ async fn serve(
         // Open connections are judged at once and not at their next check. A
         // refused change costs only that judgement.
         if let Some(changed) = changed {
-            app.proxy.access_changed(changed);
+            app.access_changed(changed);
         }
         answer
     };
@@ -235,6 +236,16 @@ fn with_id(mut response: Response, request_id: RequestId) -> Response {
 /// browser. Whether they may is decided by the area with
 /// `openseat_studio_types::authz::authorize`.
 pub async fn admit(app: &App, headers: &http::HeaderMap, origin: Origin) -> Result<Admitted> {
+    holder(app, headers, origin, true).await
+}
+
+/// `asks` is false where a request of before is judged again.
+async fn holder(
+    app: &App,
+    headers: &http::HeaderMap,
+    origin: Origin,
+    asks: bool,
+) -> Result<Admitted> {
     if let Some(value) = headers.get(header::AUTHORIZATION) {
         let second = headers.get_all(header::AUTHORIZATION).iter().nth(1);
         let token = value.to_str().ok().and_then(|v| v.split_once(' '));
@@ -254,7 +265,8 @@ pub async fn admit(app: &App, headers: &http::HeaderMap, origin: Origin) -> Resu
         .filter(|(name, _)| *name == SESSION_COOKIE);
     // Two cookies of the name cannot both be ours: neither is believed.
     match (found.next(), found.next()) {
-        (Some((_, cookie)), None) => app.auth.admit_cookie(&Secret::new(cookie)).await,
+        (Some((_, cookie)), None) if asks => app.auth.admit_cookie(&Secret::new(cookie)).await,
+        (Some((_, cookie)), None) => app.auth.readmit_cookie(&Secret::new(cookie)).await,
         (Some(_), Some(_)) => Err(request::invalid(
             "The sign-in cookie stands more than once.",
         )),
