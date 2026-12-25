@@ -138,5 +138,11 @@ jobs:
           sudo tests/e2e/server.sh "$RUNNER_TEMP/new"
       - name: The PAM broker
         run: sudo tests/e2e/broker.sh
+      - name: Accounts of a directory
+        run: sudo tests/e2e/directory.sh
+      - name: Sign-in and starts with accounts of the host
+        run: |
+          sudo apt-get install -y -q --no-install-recommends "$RUNNER_TEMP"/new/openseat-studio_*.deb
+          sudo tests/e2e/pam.sh
       - name: The limits
         run: sudo tests/e2e/limits.sh "$RUNNER_TEMP/new"

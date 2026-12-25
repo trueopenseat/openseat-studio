@@ -27,6 +27,8 @@ impl Lookup for Names {
         Box::pin(async move {
             let answer = match name.as_str() {
                 "ana" | "bob" => LookupAnswer::Found(account(&name, 1001)),
+                // No account that runs the tests has this uid.
+                "eve" => LookupAnswer::Found(account(&name, 4_000_001)),
                 "silent" => LookupAnswer::Failed,
                 _ => LookupAnswer::NotFound,
             };
@@ -1224,9 +1226,9 @@ async fn the_pam_broker_is_asked() {
             "is not below auth.pam.broker_timeout",
         ),
         (
-            "peer_user = \"bob\"",
+            "peer_user = \"eve\"",
             Warning,
-            "peer_user bob is not the owner",
+            "peer_user eve is not the owner",
         ),
         ("max_uid = 70000", Ok, "1000 to 70000"),
     ] {

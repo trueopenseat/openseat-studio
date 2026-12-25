@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The installed PAM broker against real accounts of the host: the parts of
-# AT-AUTH-03-1, -2, -3, -7, -9, -10 and -13 that are the broker's. Sign-in
-# with PAM itself is a later stage.
+# AT-AUTH-03-1, -2, -3, -7, -9, -10 and -13 that are the broker's, and the
+# question about an account that has no password in it (AT-IDEN-02-9).
 #
 # usage: broker.sh [MODULE]
 #   MODULE is tests/e2e/pam/pam_e2e_mount.c compiled; without it the script
@@ -39,6 +39,7 @@ attempt() {
     ask "{\"op\":\"authenticate\",\"user\":\"$1\",\"password\":\"$2\",\"client_address\":\"192.0.2.7\"}"
 }
 gives() { is "$1 with $2" "{\"result\":\"$3\"}" "$(attempt "$1" "$2")"; }
+judged() { is "the account $1" "{\"result\":\"$2\"}" "$(ask "{\"op\":\"check_account\",\"user\":\"$1\"}")"; }
 passes() { has "$1" '"result":"ok"' "$(attempt "$1" "right-${1#e2e-}")"; }
 
 step "the stack of the package"
@@ -66,6 +67,11 @@ gives e2e-nopw something auth.invalid_credentials
 gives root right-root auth.not_permitted
 gives root wrong-five auth.invalid_credentials
 gives "e2e-ada\\u0000x" right-ada auth.invalid_credentials
+# Without a password only the account is judged, not when its password ends.
+judged e2e-ada ok
+judged e2e-old ok
+judged e2e-expired identity.account_expired
+judged e2e-nobody-has-this identity.no_account
 log=$(journalctl -u $service --since "$since" -o cat)
 for name in PAM_SUCCESS PAM_AUTH_ERR PAM_ACCT_EXPIRED PAM_NEW_AUTHTOK_REQD; do has "the log" $name "$log"; done
 if journalctl --since "$since" -o cat | grep -E 'right-(ada|old|expired|root)|wrong-(one|two|three|four|five)'; then
@@ -112,6 +118,17 @@ for value in acct_expired perm_denied; do result acct $value identity.account_lo
 result acct new_authtok_reqd auth.password_expired
 result acct authinfo_unavail identity.directory_unavailable
 result acct auth_err auth.invalid_credentials
+# account VALUE CODE
+account() {
+    # The part that asks for the password must not be used.
+    printf 'auth required pam_debug.so auth=system_err\naccount required pam_debug.so acct=%s\n' "$1" >$stack
+    judged e2e-ada "$2"
+}
+for value in success new_authtok_reqd; do account $value ok; done
+account acct_expired identity.account_expired
+for value in perm_denied auth_err; do account $value identity.account_locked; done
+account user_unknown identity.no_account
+for value in authinfo_unavail system_err service_err; do account $value identity.directory_unavailable; done
 
 step "a stack that is not there, or not root's alone"
 rm $stack
