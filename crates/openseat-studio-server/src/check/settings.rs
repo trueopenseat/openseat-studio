@@ -164,14 +164,22 @@ fn listener(config: &Config) -> Probe {
     }
 }
 
+/// How often the list of locks is read before a lock counts as not held.
+const LOOKS: usize = 20;
+
 /// The address that a running server has written into its lock file. The lock
 /// is looked up and never taken, so a server that starts now is not in its way
 /// (CFG-09).
 fn held_address(data_dir: &Path) -> Option<SocketAddr> {
     let file = data_dir.join("serve.lock");
     let inode = std::fs::metadata(&file).ok()?.ino();
-    let locks = std::fs::read_to_string("/proc/locks").ok()?;
-    if !holds_lock(&locks, inode) {
+    // The kernel gives the list page by page, and an entry moves past the
+    // border of a page when other programs release their locks between two of
+    // them. So one look that finds nothing says little on a busy host.
+    let held = (0..LOOKS).any(|_| {
+        std::fs::read_to_string("/proc/locks").is_ok_and(|locks| holds_lock(&locks, inode))
+    });
+    if !held {
         return None;
     }
     std::fs::read_to_string(&file).ok()?.trim().parse().ok()
@@ -837,6 +845,41 @@ mod tests {
         assert!(!holds_lock(locks, 77));
         assert!(!holds_lock(locks, 8));
         assert!(!holds_lock("", 88));
+    }
+
+    /// CFG-09: a lock that stands is found, however many come and go.
+    #[test]
+    fn a_lock_is_found_on_a_busy_host() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = std::env::temp_dir().join(format!("studio-locks-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let address = "127.0.0.1:8490";
+        std::fs::write(dir.join("serve.lock"), address).unwrap();
+        let held = std::fs::File::open(dir.join("serve.lock")).unwrap();
+        held.try_lock().unwrap();
+        let done = AtomicBool::new(false);
+        let missed = std::thread::scope(|scope| {
+            for busy in 0..2 {
+                let (dir, done) = (&dir, &done);
+                scope.spawn(move || {
+                    while !done.load(Ordering::Relaxed) {
+                        let lock = |n| {
+                            let file = dir.join(format!("{busy}-{n}"));
+                            let file = std::fs::File::create(file).unwrap();
+                            file.try_lock().unwrap();
+                            file
+                        };
+                        let locks: Vec<_> = (0..60).map(lock).collect();
+                        drop(locks);
+                    }
+                });
+            }
+            let missed = (0..300).filter(|_| held_address(&dir).is_none()).count();
+            done.store(true, Ordering::Relaxed);
+            missed
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(missed, 0);
     }
 
     /// CFG-09: what listens on a low port is read, because it may not be tried.
