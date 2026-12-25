@@ -951,7 +951,10 @@ fn the_idle_policy_is_told_as_it_stands() {
     use openseat_studio_types::units::Duration as Span;
     let told = |tells: bool, change: &dyn Fn(&mut Config)| {
         let text = "[server]\nhost = \"studio.example.org\"\n[content]\ndomain = \"content.example.org\"\n\
-                    [session_types]\nenabled = [\"terminal\", \"code-server\"]\n";
+                    [session_types]\nenabled = [\"terminal\", \"code-server\"]\n\
+                    [[presets]]\nname = \"team\"\nbase = \"team-host\"\n\
+                    session_types = [\"terminal\", \"code-server\"]\nresource_profiles = [\"small\"]\n\
+                    [[profiles]]\nname = \"small\"\ncpu = \"0.5\"\nmemory = \"2GiB\"\n";
         let mut config = Config::parse(text).unwrap();
         change(&mut config);
         let catalogue = Catalogue::new(Arc::new(config.clone()));

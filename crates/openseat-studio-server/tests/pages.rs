@@ -97,6 +97,8 @@ async fn at_sess_10_an_idle_session_warns_is_kept_and_stops() {
     let studio = studio(|config| {
         config.idle.idle_timeout = Some(Span::mins(10));
         config.idle.keep_alive_max_steps = 1;
+        // Reports stay fresh while the test moves the time.
+        config.agent.activity_interval = Span::mins(2);
     })
     .await;
     let made = studio
@@ -124,8 +126,10 @@ async fn at_sess_10_an_idle_session_warns_is_kept_and_stops() {
         pass(60).await;
         // Long enough that the browser reads the last warning.
         tokio::time::sleep(Duration::from_secs(5)).await;
-        pass(6).await;
-        std::future::pending::<()>().await;
+        // A server that did not look for minutes would warn once more.
+        loop {
+            pass(1).await;
+        }
     };
     let beside = async {
         tokio::select! {

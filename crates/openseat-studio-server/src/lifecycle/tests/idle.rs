@@ -519,7 +519,7 @@ async fn at_sess_10_4_a_lifetime_is_not_moved() {
         held_by: None,
         keep_alives_left: None,
     };
-    assert_eq!(world.warnings(&session), [warning.clone()]);
+    assert_eq!(world.warnings(&session), *std::slice::from_ref(&warning));
     world.life.user_input(session.id, session.generation);
     refused(world.keep(&world.ana, &session).await);
     assert_eq!(world.warnings(&session), [warning]);
