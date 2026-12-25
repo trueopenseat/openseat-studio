@@ -106,23 +106,6 @@ pub struct NewPassword {
     pub one_time_expires_at: Option<Timestamp>,
 }
 
-/// The password of a local identity that is about to be set.
-#[derive(Clone)]
-pub struct PasswordChange {
-    /// The local identity.
-    pub identity: LoginIdentityId,
-    /// The new password.
-    pub password: NewPassword,
-    /// The hash that the decision was made on. Where another one is stored
-    /// by now, nothing changes and the answer is `auth.invalid_credentials`.
-    pub expected: Option<String>,
-    /// The step of a forced change, which is used up in the same
-    /// transaction. One that is used or over is `auth.flow_invalid`.
-    pub step: Option<SecretHash>,
-    /// The session of the person who changes it, which stays.
-    pub keep: Option<SignInSessionId>,
-}
-
 /// The tombstone of a deleted user (DATA-05).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -154,38 +137,6 @@ pub struct SignInSession {
     pub end_reason: Option<String>,
     pub groups: Vec<String>,
     pub roles: BTreeSet<Role>,
-}
-
-/// A sign-in session that is about to be made.
-#[derive(Clone)]
-pub struct NewSignIn {
-    /// The row. The store fills in the roles.
-    pub session: SignInSession,
-    /// The hash of the cookie.
-    pub id_hash: SecretHash,
-    /// The hash of the cookie that the browser still had.
-    pub previous: Option<SecretHash>,
-    /// Whether a reported group gives the administrator role.
-    pub group_administrator: bool,
-    /// The most live sessions of a user.
-    pub most: u32,
-    /// The local identity and the password hash that was checked.
-    pub checked: Option<(LoginIdentityId, String)>,
-}
-
-/// What became of a new token.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokenAdded {
-    /// It exists.
-    Added,
-    /// Another token has the id.
-    IdTaken,
-    /// The owner has the most live tokens.
-    CapReached,
-    /// The owner is disabled, gone, or not an administrator for the scope.
-    OwnerRefused,
-    /// The grant is not approved any more, because another poll had it.
-    GrantGone,
 }
 
 /// An API token without its secret.
@@ -242,32 +193,6 @@ pub enum ThrottleKind {
     Pair,
     Address,
     UserCode,
-}
-
-/// A failure counter with the rule that it follows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Counter {
-    /// What it counts.
-    pub kind: ThrottleKind,
-    /// Its key.
-    pub subject: String,
-    /// When it says to wait.
-    pub rule: ThrottleRule,
-}
-
-/// The rules of SIGN-10 and SIGN-11. All times are whole seconds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(missing_docs)]
-pub enum ThrottleRule {
-    /// A delay that doubles with each failure from the `free`th on. Without
-    /// a window the failures are kept for an hour after the last delay.
-    Delay {
-        free: u32,
-        max_delay: u64,
-        window: Option<u64>,
-    },
-    /// At most `most` failures in a window.
-    Cap { most: u32, window: u64 },
 }
 
 /// A step that a browser makes once (DATA-02, `flow_steps`).
