@@ -28,10 +28,21 @@ impl Host {
     }
 
     /// Installs a shell script, as a package does: a new file in place of
-    /// the old one.
+    /// the old one. A shell writes it: a file that this process had open for
+    /// writing can be open in a child that another test starts at the same
+    /// moment, and the kernel does not run such a file.
     pub(crate) fn program(&self, name: &str, script: &str) {
         let new = self.0.join(format!(".{name}"));
-        std::fs::write(&new, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let written = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\"",
+                "sh",
+                script,
+            ])
+            .arg(&new)
+            .status();
+        assert!(written.unwrap().success());
         std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::rename(new, self.0.join(name)).unwrap();
     }
