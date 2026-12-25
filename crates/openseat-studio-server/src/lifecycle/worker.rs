@@ -15,7 +15,9 @@ use openseat_studio_store::model::{
 use openseat_studio_types::agent::StopOrder;
 use openseat_studio_types::error::{Error, ErrorCode, LastError, Result};
 use openseat_studio_types::id::{AgentCredentialId, SessionId};
-use openseat_studio_types::launcher::{BootstrapMaterial, ListScope, ObjectRef, ObjectStatus};
+use openseat_studio_types::launcher::{
+    BootstrapMaterial, ListScope, ListedObject, ObjectRef, ObjectStatus,
+};
 use openseat_studio_types::secret::AgentSecretKind;
 use openseat_studio_types::session::{
     Intent, ObjectRowStatus, Reason, Session, SessionState, Transition, is_starting_step,
@@ -44,7 +46,11 @@ pub(super) enum Next {
 /// What the worker remembers of the operation that it carries out.
 #[derive(Default)]
 pub(super) struct Progress {
-    operation: Option<(u32, Intent, Option<Timestamp>)>,
+    operation: Option<(SessionState, u32, Intent, Option<Timestamp>)>,
+    /// From when the limits of the state count.
+    began: Option<Timestamp>,
+    /// The clock at the last step.
+    looked: Option<Timestamp>,
     failures: u32,
     next_at: Option<Timestamp>,
     /// The start failed in a way that no repetition cures.
@@ -57,15 +63,34 @@ pub(super) struct Progress {
 }
 
 impl Progress {
-    /// Forgets another operation.
-    fn follow(&mut self, session: &Session) {
-        let operation = (session.generation, session.intent, session.intent_at);
+    /// Forgets another operation, and says from when the limits of this one
+    /// count. A limit runs while an instance is active, and no longer
+    /// (RECN-06).
+    ///
+    /// The clock of the host can be set back. The times that this remembers go
+    /// back with it, so that nothing waits longer than it would have.
+    fn follow(&mut self, session: &Session, since: Timestamp, now: Timestamp) -> Timestamp {
+        let operation = (
+            session.state,
+            session.generation,
+            session.intent,
+            session.intent_at,
+        );
         if self.operation != Some(operation) {
             *self = Self {
                 operation: Some(operation),
                 ..Self::default()
             };
         }
+        if let Some(back) = self.looked.map(|l| l.since(now)).filter(|b| !b.is_zero()) {
+            for time in [&mut self.began, &mut self.next_at, &mut self.running_since] {
+                *time = time.map(|t| t.minus(back));
+            }
+        }
+        self.looked = Some(now);
+        *self
+            .began
+            .get_or_insert(session.state_changed_at.max(since).min(now))
     }
 
     fn failed(&mut self, error: Error, now: Timestamp) {
@@ -142,12 +167,10 @@ impl Lifecycle {
         if self.is_held(&session) {
             return Ok(Next::Done);
         }
-        progress.follow(&session);
-        // A limit runs while an instance is active, and no longer (RECN-06).
-        let from = session.state_changed_at.max(since);
+        let from = progress.follow(&session, since, self.now());
         match session.state {
             SessionState::Pending => self.take(&session, from).await,
-            SessionState::Starting => self.launch(&session, from, since, progress).await,
+            SessionState::Starting => self.launch(&session, from, progress).await,
             SessionState::Stopping => self.finish_stop(&session, from, progress).await,
             SessionState::Deleting => self.finish_delete(&session, progress).await,
             _ => Ok(Next::Done),
@@ -233,7 +256,6 @@ impl Lifecycle {
         &self,
         session: &Session,
         from: Timestamp,
-        since: Timestamp,
         progress: &mut Progress,
     ) -> Result<Next> {
         let row = self.row(session).await?;
@@ -246,9 +268,7 @@ impl Lifecycle {
                 .await;
         }
         if let Some(nonce) = row.nonce.clone() {
-            return self
-                .watch(session, &row, nonce, limit, since, progress)
-                .await;
+            return self.watch(session, &row, nonce, limit, progress).await;
         }
         if progress.hopeless {
             return Ok(Next::At(limit));
@@ -421,7 +441,6 @@ impl Lifecycle {
         row: &SessionObject,
         nonce: String,
         limit: Timestamp,
-        since: Timestamp,
         progress: &mut Progress,
     ) -> Result<Next> {
         let launcher = self.parts.backends.get(&row.backend);
@@ -462,7 +481,7 @@ impl Lifecycle {
         let waits = is_starting_step(session.reason.code, Reason::StartingProduct);
         if let Some(seen) = progress.running_since.filter(|_| waits) {
             let timeout = self.parts.config.agent.connect_timeout.std();
-            let connect = seen.max(since).plus(timeout);
+            let connect = seen.plus(timeout);
             if now >= connect {
                 return self
                     .fail_start(session, row, plain(Reason::AgentNeverConnected))
@@ -552,8 +571,9 @@ impl Lifecycle {
     async fn finish_delete(&self, session: &Session, progress: &mut Progress) -> Result<Next> {
         let now = self.now();
         // The count and the time stand in the store, so a restart neither
-        // hurries nor forgets.
-        let last = session.intent_last_error.as_ref();
+        // hurries nor forgets. A failure of the future is one before the clock
+        // was set back, and holds nothing up.
+        let last = session.intent_last_error.as_ref().filter(|l| l.at <= now);
         let next = last.map(|l| l.at.plus(back_off(session.intent_attempts)));
         if let Some(at) = next.filter(|at| now < *at) {
             return Ok(Next::At(at));
@@ -670,14 +690,18 @@ impl Lifecycle {
             if !listing.complete {
                 return Err(unsure("which objects exist"));
             }
-            let Some(found) = listing.objects.iter().find(|o| {
-                o.reference.name == row.object_name
-                    && o.generation == row.generation
-                    && made_for(row, o.created_at)
-            }) else {
-                return Ok(());
+            let named = |o: &&ListedObject| o.reference.name == row.object_name;
+            let named: Vec<_> = listing.objects.iter().filter(named).collect();
+            let nonce = match named[..] {
+                [] => return Ok(()),
+                [one] if one.generation == row.generation && made_for(row, one.created_at) => {
+                    one.reference.nonce.clone()
+                }
+                // It may be ours, made before the clock was set forward, or
+                // somebody else's. So it is not touched, and nobody says that
+                // nothing of the session runs.
+                _ => return Err(Halt::Backend(Error::of(ErrorCode::LauncherObjectConflict))),
             };
-            let nonce = found.reference.nonce.clone();
             let known = ObjectChange {
                 generation: row.generation,
                 nonce: Some(nonce.clone()),

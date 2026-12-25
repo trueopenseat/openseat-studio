@@ -265,7 +265,9 @@ impl Lifecycle {
         let until = since.plus(self.parts.config.lifecycle.adopt_wait.std());
         let mut passed = self.passed.subscribe();
         let all = passed.wait_for(|p| self.hints.keys().all(|name| p.contains(name)));
-        let left = until.since(self.now());
+        // No longer than the whole of it, also after the clock was set back.
+        let whole = self.parts.config.lifecycle.adopt_wait.std();
+        let left = until.since(self.now()).min(whole);
         let _ = tokio::time::timeout(left, all).await;
         Ok(())
     }
@@ -371,7 +373,7 @@ impl Lifecycle {
         let now = self.now();
         super::lock(&self.capabilities)
             .get(backend)
-            .filter(|(at, _)| now < at.plus(ttl))
+            .filter(|(at, _)| *at <= now && now < at.plus(ttl))
             .map(|(_, c)| c.clone())
     }
 

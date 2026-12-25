@@ -83,10 +83,18 @@ struct Script {
     points: AtomicUsize,
     /// Told when that point is reached.
     reached: Notify,
+    /// Lets the call at that point go on after all.
+    go_on: Notify,
     /// Every status is unknown.
     unknown: AtomicBool,
     /// The next preparation of a home panics.
     panics: AtomicBool,
+    /// The next listing panics.
+    panics_in_a_pass: AtomicBool,
+    /// Objects that are deleted stay there.
+    keeps: AtomicBool,
+    /// This backend never says how an object is.
+    hangs: Mutex<Option<String>>,
     /// This object can be neither stopped nor deleted.
     stuck: Mutex<Option<ObjectName>>,
 }
@@ -112,7 +120,7 @@ impl Script {
     async fn point(&self) {
         if self.points.fetch_add(1, Ordering::SeqCst) == self.stop_at.load(Ordering::SeqCst) {
             self.reached.notify_one();
-            std::future::pending::<()>().await;
+            self.go_on.notified().await;
         }
     }
 
@@ -175,13 +183,22 @@ impl Launcher for Gate {
     }
     async fn delete(&self, object: ObjectRef, deadline: Instant) -> Result<()> {
         self.script.holds(&object)?;
+        if self.script.keeps.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let call = Launcher::delete(&self.inner, object, deadline);
         self.script.around(call).await
     }
     async fn list(&self, scope: ListScope) -> Result<Listing> {
+        let panics = &self.script.panics_in_a_pass;
+        assert!(!panics.swap(false, Ordering::SeqCst), "a defect");
         self.script.around(Launcher::list(&self.inner, scope)).await
     }
     async fn status(&self, object: ObjectRef) -> Result<ObjectStatus> {
+        let hangs = lock(&self.script.hangs).as_ref() == Some(&object.backend);
+        if hangs {
+            std::future::pending::<()>().await;
+        }
         let status = self
             .script
             .around(Launcher::status(&self.inner, object))
@@ -243,6 +260,16 @@ struct Nobody;
 impl Lookup for Nobody {
     fn lookup(&self, _name: String) -> BoxFuture<'_, Result<LookupAnswer>> {
         Box::pin(async { Err(Error::of(ErrorCode::IdentityDirectoryUnavailable)) })
+    }
+}
+
+impl Lifecycle {
+    /// The check of the agents on every backend, one after the other.
+    async fn check_contacts(&self) -> Result<()> {
+        for (name, _) in self.parts.backends.iter() {
+            self.check_agents(name).await?;
+        }
+        Ok(())
     }
 }
 

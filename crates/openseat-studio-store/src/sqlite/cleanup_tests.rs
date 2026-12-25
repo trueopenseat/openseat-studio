@@ -241,3 +241,23 @@ async fn an_instance_without_the_lease_cleans_nothing() {
     assert_eq!(error.code, ErrorCode::StoreLeaseHeld);
     store.close().await;
 }
+
+/// The clean-up asks for the lease at every step, because it can be lost
+/// between two of them.
+#[tokio::test]
+async fn no_session_is_deleted_without_the_lease() {
+    let dir = Dir::new();
+    let store = dir.open().await.unwrap();
+    store
+        .seed(
+            "INSERT INTO sessions (id, owner_id, spec, backend, handle, state, state_reason,
+                 generation, intent, intent_attempts, created_at, state_changed_at, row_version)
+             VALUES ('gone', 'u', '{}', 'local', 'h', 'deleted', '{}', 1, 'none', 0, 0, 1, 1)",
+        )
+        .await
+        .unwrap();
+    let error = store.delete_tombstones(NOW).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::StoreLeaseHeld);
+    assert_eq!(texts(&store, "SELECT id FROM sessions").await, ["gone"]);
+    store.close().await;
+}

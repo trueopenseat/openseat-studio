@@ -2,16 +2,19 @@
 
 use super::worker::{Next, Progress};
 use super::{Lifecycle, Memory};
+use futures_util::FutureExt;
 use openseat_studio_store::model::{Lease, Retention};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::{InstanceId, SessionId};
 use openseat_studio_types::launcher::LauncherEvent;
 use openseat_studio_types::session::SessionState;
 use std::collections::hash_map::Entry;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
+use tokio::time::MissedTickBehavior;
 
 /// How often sessions with an intent are looked for. A command on the server
 /// host may write one beside the server.
@@ -35,6 +38,8 @@ const IN_PROGRESS: [SessionState; 4] = [
 enum End {
     /// Somebody else may hold the lease now.
     Lost,
+    /// The store could not be read.
+    Failed,
     Asked,
 }
 
@@ -53,7 +58,7 @@ impl Lifecycle {
                 },
                 Err(error) => {
                     tracing::error!(%error, "the sessions could not be read");
-                    End::Lost
+                    End::Failed
                 }
             };
             self.end_run();
@@ -61,12 +66,16 @@ impl Lifecycle {
             if let Err(error) = self.release(lease).await {
                 tracing::warn!(%error, "the lease was not released and has to expire");
             }
-            if matches!(end, End::Asked) {
-                break;
+            match end {
+                End::Asked => break,
+                End::Lost => tracing::error!(
+                    "this instance lost the lease and serves nothing until it has it again"
+                ),
+                End::Failed => tokio::select! {
+                    () = tokio::time::sleep(RECOVER) => {}
+                    () = self.ended() => break,
+                },
             }
-            tracing::error!(
-                "this instance lost the lease and serves nothing until it has it again"
-            );
         }
         self.running.send_replace(false);
         Ok(())
@@ -201,10 +210,24 @@ impl Lifecycle {
         super::lock(&self.working).clear();
         let mut around = JoinSet::new();
         for (name, _) in self.parts.backends.iter() {
-            around.spawn(self.clone().reconcile(name.to_owned()));
-            around.spawn(self.clone().listen(name.to_owned()));
+            // Each of them has its own task, so that a backend that hangs
+            // holds up nothing else.
+            let (life, backend) = (self.clone(), name.to_owned());
+            let again = move || life.clone().reconcile(backend.clone());
+            around.spawn(keep("the passes of a backend", again));
+            let (life, backend) = (self.clone(), name.to_owned());
+            let again = move || life.clone().listen(backend.clone());
+            around.spawn(keep("the events of a backend", again));
+            let (life, backend) = (self.clone(), name.to_owned());
+            let again = move || life.clone().watch_agents(backend.clone());
+            around.spawn(keep("the check of the agents", again));
         }
-        around.spawn(self.clone().timers());
+        let life = self.clone();
+        around.spawn(keep("the search for intents", move || {
+            life.clone().sweeps()
+        }));
+        let life = self.clone();
+        around.spawn(keep("the clean-up", move || life.clone().clean_ups()));
         let mut tasks = JoinSet::new();
         loop {
             tokio::select! {
@@ -230,7 +253,15 @@ impl Lifecycle {
     /// The task of one session. At most one call of a backend is in flight
     /// for it, because it makes one after the other and nobody else makes
     /// any for a session with an intent.
+    ///
+    /// A request that comes after the last look finds this task still here
+    /// and wakes nobody. The sweep hands its session out again.
     async fn work(self: Arc<Self>, id: SessionId, wake: Arc<Notify>) {
+        let _working = Working {
+            life: &self,
+            id,
+            wake: wake.clone(),
+        };
         let mut progress = Progress::default();
         while !*self.ending.borrow() {
             let next = match self.step(id, &mut progress).await {
@@ -249,18 +280,6 @@ impl Lifecycle {
                     () = self.ended() => {}
                 },
             }
-        }
-        super::lock(&self.working).remove(&id);
-        // A request that came after the last look found this task still here.
-        match self.parts.store.session(id).await {
-            Ok(Some(session)) if IN_PROGRESS.contains(&session.state) => {
-                if !self.is_held(&session) {
-                    self.nudge(id);
-                }
-            }
-            Ok(_) => {}
-            // The sweep finds it.
-            Err(error) => tracing::warn!(%error, session = %id, "a session could not be read"),
         }
     }
 
@@ -347,18 +366,32 @@ impl Lifecycle {
         }
     }
 
-    async fn timers(self: Arc<Self>) {
-        let mut sweep = tokio::time::interval(SWEEP);
-        let mut contacts = tokio::time::interval(CONTACTS);
-        let mut clean = tokio::time::interval(CLEAN_UP);
+    async fn sweeps(self: Arc<Self>) {
+        let mut ticks = every(SWEEP);
         loop {
-            let (what, done) = tokio::select! {
-                _ = sweep.tick() => ("the search for intents", self.sweep().await),
-                _ = contacts.tick() => ("the check of the agents", self.check_contacts().await),
-                _ = clean.tick() => ("the clean-up", self.clean_up().await),
-            };
-            if let Err(error) = done {
-                tracing::warn!(%error, "{what} failed");
+            ticks.tick().await;
+            if let Err(error) = self.sweep().await {
+                tracing::warn!(%error, "the search for intents failed");
+            }
+        }
+    }
+
+    async fn watch_agents(self: Arc<Self>, backend: String) {
+        let mut ticks = every(CONTACTS);
+        loop {
+            ticks.tick().await;
+            if let Err(error) = self.check_agents(&backend).await {
+                tracing::warn!(%error, backend, "the check of the agents failed");
+            }
+        }
+    }
+
+    async fn clean_ups(self: Arc<Self>) {
+        let mut ticks = every(CLEAN_UP);
+        loop {
+            ticks.tick().await;
+            if let Err(error) = self.clean_up().await {
+                tracing::warn!(%error, "the clean-up failed");
             }
         }
     }
@@ -390,6 +423,42 @@ impl Lifecycle {
         }
         Ok(())
     }
+}
+
+/// Says that a session has a task, for as long as it has one: also when the
+/// task ends by a panic.
+struct Working<'a> {
+    life: &'a Lifecycle,
+    id: SessionId,
+    wake: Arc<Notify>,
+}
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        // A later run may have given the session to another task.
+        if let Entry::Occupied(task) = super::lock(&self.life.working).entry(self.id)
+            && Arc::ptr_eq(task.get(), &self.wake)
+        {
+            task.remove();
+        }
+    }
+}
+
+/// Runs a loop, and begins it again after a while where a defect ended it.
+async fn keep<F: Future<Output = ()>>(what: &'static str, begin: impl Fn() -> F) {
+    // What the loops share is behind locks that are taken again after a
+    // panic, and is read anew at each turn.
+    while AssertUnwindSafe(begin()).catch_unwind().await.is_err() {
+        tracing::error!("{what} ended by a defect and will begin again");
+        tokio::time::sleep(RECOVER).await;
+    }
+}
+
+/// A tick that comes late is not made up for.
+fn every(period: Duration) -> tokio::time::Interval {
+    let mut ticks = tokio::time::interval(period);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    ticks
 }
 
 /// A task that panicked is a defect. The sweep hands its session out again.

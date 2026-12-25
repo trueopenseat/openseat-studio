@@ -19,6 +19,7 @@ openseat-studio-types.workspace = true
 axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
+futures-util.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
@@ -39,7 +40,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-futures-util.workspace = true
 uuid.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 # A test reads the audit log as `check` does, beside the store.

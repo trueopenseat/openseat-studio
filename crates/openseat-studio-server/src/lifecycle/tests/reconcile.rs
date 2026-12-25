@@ -481,3 +481,103 @@ async fn a_lost_session_of_a_disabled_owner_is_stopped_with_its_return() {
         assert!(world.objects().await.is_empty());
     }
 }
+
+/// A session of two generations whose old object may be collected at the next
+/// pass.
+async fn with_an_old_object(world: &World) -> Session {
+    let session = world.running().await;
+    world.say(&session, exit(1)).await;
+    let failed = world.session(session.id).await;
+    let resumed = world.life.resume(&world.ana, failed, origin()).await;
+    let resumed = resumed.unwrap();
+    world.drive(resumed.id).await;
+    let running = world.ready(resumed.id).await;
+    world.pass().await;
+    world.passes(seconds(299)).await;
+    world.clock.advance(seconds(1));
+    assert_eq!(world.count("delete"), 0);
+    running
+}
+
+/// RECN-03: the last look at an old object is before the call, and one that
+/// says nothing keeps the object.
+#[tokio::test]
+async fn an_old_object_without_a_status_is_not_collected() {
+    let world = World::new().await;
+    let session = with_an_old_object(&world).await;
+    world.script.unknown.store(true, Ordering::SeqCst);
+    world.pass().await;
+    assert_eq!(world.count("delete"), 0);
+    let row = world.row(&session, 1).await;
+    assert_eq!(row.status, ObjectRowStatus::Stale);
+    world.script.unknown.store(false, Ordering::SeqCst);
+    // An object that stays after its deletion is not noted as removed.
+    world.script.keeps.store(true, Ordering::SeqCst);
+    world.pass().await;
+    let row = world.row(&session, 1).await;
+    assert_eq!(row.status, ObjectRowStatus::Removing);
+    world.script.keeps.store(false, Ordering::SeqCst);
+    world.pass().await;
+    let row = world.row(&session, 1).await;
+    assert_eq!(row.status, ObjectRowStatus::Removed);
+}
+
+/// RECN-03: a session that is asked to stop while a pass looks at its old
+/// object belongs to the worker from then on.
+#[tokio::test]
+async fn an_old_object_is_left_to_the_worker_once_the_session_stops() {
+    let world = World::new().await;
+    let session = with_an_old_object(&world).await;
+    // Before and after: the listing, and then the last look.
+    world.script.stop_after(3);
+    let stop = async {
+        world.script.reached.notified().await;
+        let now = world.session(session.id).await;
+        world.life.stop(&world.ana, now, origin()).await.unwrap();
+        world.script.free();
+        world.script.go_on.notify_one();
+    };
+    let (complete, ()) = tokio::join!(world.pass(), stop);
+    assert!(complete);
+    assert_eq!(world.count("delete"), 0);
+    assert_eq!(world.drive(session.id).await.state, SessionState::Stopped);
+    assert!(world.objects().await.is_empty());
+}
+
+/// RECN-05: one listing removes no orphan. The configuration has a grace of
+/// five minutes at least, so this holds even without that rule.
+#[tokio::test]
+async fn one_listing_removes_no_orphan() {
+    let world = World::tuned(REMOVE, |config| {
+        config.lifecycle.orphan_grace =
+            openseat_studio_types::units::Duration::parse("0s").unwrap();
+    })
+    .await;
+    let (name, id) = stranger();
+    world.plant(&name, id).await;
+    world.pass().await;
+    assert_eq!(world.count("delete"), 0);
+    world.pass().await;
+    assert!(world.objects().await.is_empty());
+}
+
+/// A session whose row cannot be read is left alone, and its object is no
+/// orphan, whatever may be removed.
+#[tokio::test]
+async fn the_object_of_an_unreadable_session_is_kept() {
+    let world = World::with(REMOVE).await;
+    let broken = world.running().await;
+    world
+        .store
+        .seed("UPDATE sessions SET state_reason = 'x'")
+        .await
+        .unwrap();
+    let other = world.start().await;
+    world.life.sweep().await.unwrap();
+    assert!(lock(&world.life.working).contains_key(&other.id));
+    world.passes(seconds(7200)).await;
+    let name = broken.handle.object_name(1);
+    let objects = world.objects().await;
+    assert!(objects.iter().any(|o| o.reference.name == name));
+    assert!(world.events(AuditKind::SessionOrphanFound).await.is_empty());
+}

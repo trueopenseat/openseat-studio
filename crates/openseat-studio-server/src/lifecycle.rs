@@ -145,7 +145,7 @@ struct Memory {
     /// their intent is older than the run. The time is the one of the intent.
     held: HashMap<SessionId, Option<Timestamp>>,
     /// The findings of a dry run, which stores none.
-    seen: HashMap<String, Finding>,
+    seen: HashMap<reconcile::FindingId, Finding>,
     /// The objects of other installations, by backend.
     foreign: BTreeMap<String, u32>,
     tails: startup_log::Tails,

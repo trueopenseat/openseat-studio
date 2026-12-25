@@ -390,3 +390,127 @@ async fn a_product_that_is_never_ready_ends_the_start() {
     assert_eq!(failed.state, SessionState::Failed);
     assert_eq!(failed.reason, plain(Reason::StartTimeout));
 }
+
+/// A backend that says "deleted" is asked whether the object is gone, before
+/// anybody says that the session has stopped.
+#[tokio::test]
+async fn an_object_that_stays_after_its_deletion_ends_no_stop() {
+    let world = World::new().await;
+    let session = world.running().await;
+    world.script.keeps.store(true, Ordering::SeqCst);
+    world
+        .life
+        .stop(&world.ana, session.clone(), origin())
+        .await
+        .unwrap();
+    let failed = world.drive(session.id).await;
+    assert_eq!(failed.state, SessionState::Failed);
+    assert_eq!(failed.reason.code, Reason::LauncherError);
+    assert_eq!(world.objects().await.len(), 1);
+    let row = world.row(&session, 1).await;
+    assert_ne!(row.status, ObjectRowStatus::Removed);
+    world.script.keeps.store(false, Ordering::SeqCst);
+    world.life.stop(&world.ana, failed, origin()).await.unwrap();
+    assert_eq!(world.drive(session.id).await.state, SessionState::Stopped);
+}
+
+/// A stop that comes while a call of the start is in flight ends the start
+/// after that call.
+#[tokio::test]
+async fn a_stop_during_a_start_begins_no_other_call_of_the_start() {
+    // After the home, and after the material.
+    for (point, delivered) in [(1, 0), (3, 1)] {
+        let world = World::new().await;
+        let session = world.start().await;
+        world.script.stop_after(point);
+        let stop = async {
+            world.script.reached.notified().await;
+            let now = world.session(session.id).await;
+            world.life.stop(&world.ana, now, origin()).await.unwrap();
+            world.script.free();
+            world.script.go_on.notify_one();
+        };
+        let (stopped, ()) = tokio::join!(world.drive(session.id), stop);
+        assert_eq!(stopped.state, SessionState::Stopped);
+        assert_eq!(world.count("agent_bootstrap"), delivered);
+        assert_eq!(world.count("start"), 0);
+    }
+}
+
+/// The limits of a state and the pauses last as long as they should when the
+/// clock of the host is set back while they run.
+#[tokio::test]
+async fn a_clock_that_is_set_back_makes_no_limit_longer() {
+    let world = World::new().await;
+    let back = seconds(24 * 3600);
+    let waits = async |id, progress: &mut Progress, during: Duration| {
+        let end = world.now().plus(during);
+        while let Next::At(at) = world.drive_with(id, progress).await {
+            if at > end {
+                break;
+            }
+            let wait = at.since(world.now()).max(Duration::from_millis(1));
+            world.clock.advance(wait);
+        }
+        world.clock.set(world.now().max(end));
+        world.drive_with(id, progress).await;
+        world.session(id).await
+    };
+    // A start whose backend is away.
+    world
+        .host
+        .fail("prepare_home", ErrorCode::LauncherUnavailable, None);
+    let start = world.start().await;
+    let mut progress = Progress::default();
+    // The tries are at 0, 5, 15, 35, 75 and 155 seconds.
+    waits(start.id, &mut progress, seconds(100)).await;
+    world.clock.set(world.now().minus(back));
+    let calls = world.count("prepare_home");
+    let starting = waits(start.id, &mut progress, seconds(199)).await;
+    assert_eq!(starting.state, SessionState::Starting);
+    assert!(world.count("prepare_home") > calls);
+    let failed = waits(start.id, &mut progress, seconds(1)).await;
+    assert_eq!(failed.reason.code, Reason::StartTimeout);
+    world.host.heal("prepare_home");
+
+    // A stop, and a worker that begins anew after the clock was set back.
+    let session = world.running().await;
+    world
+        .host
+        .fail("stop", ErrorCode::LauncherUnavailable, None);
+    world
+        .life
+        .stop(&world.ana, session.clone(), origin())
+        .await
+        .unwrap();
+    world.clock.set(world.now().minus(back));
+    let mut progress = Progress::default();
+    let stopping = waits(session.id, &mut progress, seconds(119)).await;
+    assert_eq!(stopping.state, SessionState::Stopping);
+    let failed = waits(session.id, &mut progress, seconds(1)).await;
+    assert_eq!(failed.reason.code, Reason::StopTimeout);
+}
+
+/// The grace of an agent that is away, and the one of an object that is
+/// missing, after the clock was set back.
+#[tokio::test]
+async fn a_clock_that_is_set_back_makes_no_grace_longer() {
+    let world = World::new().await;
+    let silent = world.running().await;
+    let missing = world.running().await;
+    world.life.disconnected(silent.id, 1).await.unwrap();
+    world.host.vanish(&missing.handle.object_name(1));
+    world.pass().await;
+    world.clock.set(world.now().minus(seconds(24 * 3600)));
+    world.life.check_contacts().await.unwrap();
+    world.pass().await;
+    assert_eq!(world.session(silent.id).await, silent);
+    assert_eq!(world.session(missing.id).await, missing);
+    world.clock.advance(seconds(60));
+    world.pass().await;
+    assert_eq!(world.session(missing.id).await.state, SessionState::Lost);
+    world.clock.advance(seconds(60));
+    world.life.check_contacts().await.unwrap();
+    let failed = world.session(silent.id).await;
+    assert_eq!(failed.reason.code, Reason::AgentUnreachable);
+}

@@ -24,6 +24,7 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
 use sqlx::{Row, Sqlite, Transaction};
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,11 @@ const MIGRATIONS: &[Migration] = &[Migration {
 /// The version of this program.
 const PROGRAM: &str = env!("CARGO_PKG_VERSION");
 
+/// Each commit reaches the disk before it is answered. The object of a session
+/// is made after its intent is written, and an audit event says that something
+/// was done, so a power cut must take back neither.
+const DURABLE: SqliteSynchronous = SqliteSynchronous::Full;
+
 const READERS: u32 = 8;
 const CLOSE_WAIT: Duration = Duration::from_secs(10);
 
@@ -69,6 +75,8 @@ pub struct SqliteStore {
     installation: InstallationId,
     /// The epoch of the lease that this store took, and 0 for none.
     epoch: Arc<AtomicI64>,
+    /// The rows of sessions that could not be read, by column and id.
+    unreadable: Arc<Mutex<HashSet<String>>>,
 }
 
 impl SqliteStore {
@@ -83,7 +91,7 @@ impl SqliteStore {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
+            .synchronous(DURABLE)
             .foreign_keys(true)
             .busy_timeout(busy_timeout);
         let writer = SqlitePoolOptions::new()
@@ -107,6 +115,7 @@ impl SqliteStore {
                 lock: Arc::new(Mutex::new(Some(lock))),
                 installation,
                 epoch: Arc::new(AtomicI64::new(0)),
+                unreadable: Arc::default(),
             }),
             Err(error) => {
                 // The writer closes before the lock is given up.
@@ -131,7 +140,7 @@ impl SqliteStore {
         }
         let options = SqliteConnectOptions::new()
             .filename(path)
-            .synchronous(SqliteSynchronous::Normal)
+            .synchronous(DURABLE)
             .foreign_keys(true)
             .busy_timeout(busy_timeout);
         // The second connection serves a read beside an open change.
@@ -184,6 +193,7 @@ impl SqliteStore {
                 lock: Arc::new(Mutex::new(None)),
                 installation,
                 epoch: Arc::new(AtomicI64::new(0)),
+                unreadable: Arc::default(),
             }),
             Err(error) => {
                 close_pool(&pool).await;
@@ -328,6 +338,14 @@ fn version(text: &str) -> (u64, u64, u64) {
 /// Brings the schema to the version of this program, each step in one
 /// transaction with its mark, and gives the id of the installation.
 async fn migrate(writer: &SqlitePool, now: Timestamp) -> Result<InstallationId> {
+    migrate_by(MIGRATIONS, writer, now).await
+}
+
+async fn migrate_by(
+    steps: &[Migration],
+    writer: &SqlitePool,
+    now: Timestamp,
+) -> Result<InstallationId> {
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS schema_version (
              one INTEGER PRIMARY KEY CHECK (one = 1),
@@ -347,7 +365,7 @@ async fn migrate(writer: &SqlitePool, now: Timestamp) -> Result<InstallationId> 
         .as_ref()
         .map_or(Ok(0), |r| r.try_get("version"))
         .map_err(db)?;
-    let known = MIGRATIONS.last().map_or(0, |m| m.version);
+    let known = steps.last().map_or(0, |m| m.version);
     if from > known {
         let oldest: String = row
             .map_or(Ok(String::new()), |r| r.try_get("min_binary_version"))
@@ -359,7 +377,7 @@ async fn migrate(writer: &SqlitePool, now: Timestamp) -> Result<InstallationId> 
             "the store is newer than this program"
         );
     }
-    for step in MIGRATIONS.iter().filter(|m| m.version > from) {
+    for step in steps.iter().filter(|m| m.version > from) {
         apply(writer, step, now).await.map_err(|error| {
             tracing::error!(%error, version = step.version, "a migration failed");
             Error::of(ErrorCode::StoreMigrationFailed).with("version", step.version)

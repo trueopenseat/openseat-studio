@@ -171,3 +171,95 @@ async fn a_start_waits_for_the_first_pass_only_so_long() {
     world.clock.advance(world.config.lifecycle.adopt_wait.std());
     start().await.unwrap();
 }
+
+/// A run that cannot read its sessions waits before it takes the lease again.
+#[tokio::test]
+async fn a_run_that_cannot_read_its_sessions_waits() {
+    let mut world = World::new().await;
+    world.fresh().await;
+    let epoch = async || world.store.facts().await.unwrap().lease.unwrap().epoch;
+    let before = epoch().await;
+    let sql = "ALTER TABLE sessions RENAME TO away";
+    world.store.seed(sql).await.unwrap();
+    let program = tokio::spawn(world.life.clone().run());
+    tokio::time::sleep(seconds(2)).await;
+    assert_eq!(epoch().await, before + 1);
+    let sql = "ALTER TABLE away RENAME TO sessions";
+    world.store.seed(sql).await.unwrap();
+    let mut active = world.life.active();
+    let again = tokio::time::timeout(seconds(20), active.wait_for(|a| *a)).await;
+    again.unwrap().unwrap();
+    world.life.shut_down().await;
+    program.await.unwrap().unwrap();
+}
+
+/// RECN-02 rule 4: while no renewal succeeds the instance stops before the
+/// lease can be another one's.
+#[tokio::test]
+async fn an_instance_that_cannot_renew_stops_before_the_lease_ends() {
+    let mut world = World::tuned("", |config| {
+        config.lifecycle.lease_ttl = openseat_studio_types::units::Duration::parse("3s").unwrap();
+    })
+    .await;
+    world.fresh().await;
+    let program = tokio::spawn(world.life.clone().run());
+    let mut active = world.life.active();
+    active.wait_for(|a| *a).await.unwrap();
+    let sql = "ALTER TABLE leases RENAME TO away";
+    world.store.seed(sql).await.unwrap();
+    let began = Instant::now();
+    let lost = tokio::time::timeout(seconds(20), active.wait_for(|a| !*a)).await;
+    lost.unwrap().unwrap();
+    assert!(began.elapsed() < seconds(3), "{:?}", began.elapsed());
+    program.abort();
+}
+
+/// A defect in a pass ends one pass, and not the passes.
+#[tokio::test]
+async fn a_loop_that_panicked_begins_again() {
+    let mut world = World::new().await;
+    let session = world.running().await;
+    world.fresh().await;
+    let program = tokio::spawn(world.life.clone().run());
+    world.life.active().wait_for(|a| *a).await.unwrap();
+    soon("the events", async || {
+        (world.count("events") > 1).then_some(())
+    })
+    .await;
+    let panics = &world.script.panics_in_a_pass;
+    panics.store(true, Ordering::SeqCst);
+    world.host.exit(&session.handle.object_name(1), 4);
+    world.reaches(session.id, SessionState::Failed).await;
+    assert!(!panics.load(Ordering::SeqCst), "a pass panicked");
+    world.life.shut_down().await;
+    program.await.unwrap().unwrap();
+}
+
+/// A backend that hangs holds up neither the sessions of another one nor the
+/// search for intents.
+#[tokio::test]
+async fn a_backend_that_hangs_holds_up_no_other() {
+    let more = "[[backends]]\nname = \"other\"\nkind = \"systemd\"\n";
+    let mut world = World::with(more).await;
+    world.life.pass("other").await.unwrap();
+    let passed = |p: &mut BTreeSet<String>| p.insert("other".to_owned());
+    world.life.passed.send_if_modified(passed);
+    let hanging = world.running().await;
+    let mut on_other = request();
+    on_other.backend = Some("other".to_owned());
+    let started = world.life.start(&world.ana, on_other, None, origin()).await;
+    let started = started.unwrap();
+    world.drive(started.id).await;
+    let other = world.ready(started.id).await;
+    world.fresh().await;
+    let program = tokio::spawn(world.life.clone().run());
+    world.life.active().wait_for(|a| *a).await.unwrap();
+    *lock(&world.script.hangs) = Some("local".to_owned());
+    // Neither agent comes back.
+    world.clock.advance(seconds(121));
+    let failed = world.reaches(other.id, SessionState::Failed).await;
+    assert_eq!(failed.reason.code, Reason::AgentUnreachable);
+    let running = world.session(hanging.id).await;
+    assert_eq!(running.state, SessionState::Running);
+    program.abort();
+}

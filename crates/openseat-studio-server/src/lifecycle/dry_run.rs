@@ -2,7 +2,7 @@
 //! nothing, so it may run beside the server.
 
 use super::ask;
-use super::reconcile::{Class, Found, Picture};
+use super::reconcile::{Class, FindingId, Found, Picture};
 use openseat_studio_launch::Backends;
 use openseat_studio_store::Store;
 use openseat_studio_store::model::Finding;
@@ -77,11 +77,11 @@ pub async fn dry_run(
     only: Option<&str>,
 ) -> Result<DryRun> {
     let installation = store.installation_id().await?;
-    let stored: HashMap<String, Finding> = store
+    let stored: HashMap<FindingId, Finding> = store
         .findings()
         .await?
         .into_iter()
-        .map(|f| (f.key.clone(), f))
+        .map(|f| ((f.key.clone(), f.class.clone()), f))
         .collect();
     let now = clock.now();
     let mut runs = Vec::new();
@@ -101,7 +101,7 @@ pub async fn dry_run(
                 run.counts = count(&found, foreign);
                 run.findings = found
                     .iter()
-                    .map(|f| describe(f, stored.get(&f.key(name)), &config.lifecycle, now))
+                    .map(|f| describe(f, stored.get(&f.id(name)), &config.lifecycle, now))
                     .collect();
             }
             Ok(_) => {

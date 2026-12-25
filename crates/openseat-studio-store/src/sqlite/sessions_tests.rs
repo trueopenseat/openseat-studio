@@ -173,9 +173,16 @@ async fn a_session_is_read_as_it_was_written() {
     assert_eq!(by_handle.unwrap().unwrap(), new.session);
     assert_eq!(store.objects(id).await.unwrap(), vec![new.object.clone()]);
     assert_eq!(store.session_events(id).await.unwrap(), [new.event]);
-    let live = store.live_objects("local".into()).await.unwrap();
+    let live = store.live_objects("local".into()).await.unwrap().rows;
     assert_eq!(live, [(new.session, new.object)]);
-    assert!(store.live_objects("other".into()).await.unwrap().is_empty());
+    assert!(
+        store
+            .live_objects("other".into())
+            .await
+            .unwrap()
+            .rows
+            .is_empty()
+    );
     assert_eq!(count(&store, "SELECT COUNT(*) FROM audit_events").await, 1);
     assert!(store.session(SessionId::new()).await.unwrap().is_none());
     store.close().await;
@@ -771,5 +778,48 @@ async fn a_disabled_owner_resumes_nothing() {
     let refused = store.change_session(resume, vec![], NOW).await;
     assert_eq!(refused.unwrap_err().code, ErrorCode::AccessDenied);
     assert_eq!(store.session(session.id).await.unwrap().unwrap(), session);
+    store.close().await;
+}
+
+/// A row that cannot be read is left out, and a page is as long as without
+/// it: a short page means the last one.
+#[tokio::test]
+async fn a_row_that_cannot_be_read_stops_no_other_session() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let owner = UserId::new();
+    let mut ids = Vec::new();
+    for _ in 0..4 {
+        ids.push(created(&store, owner).await.id);
+    }
+    ids.sort_by_key(|id| std::cmp::Reverse(id.to_string()));
+    let broken = async |sql: &'static str, id: SessionId| {
+        let done = sqlx::query(sql).bind(id.to_string());
+        done.execute(&store.writer).await.unwrap();
+    };
+    broken(
+        "UPDATE sessions SET state_reason = 'x' WHERE id = ?",
+        ids[1],
+    )
+    .await;
+    broken(
+        "UPDATE session_objects SET needs = 'x' WHERE session_id = ?",
+        ids[2],
+    )
+    .await;
+    // The second look knows the rows already.
+    for _ in 0..2 {
+        let page = |after, limit| store.sessions(SessionFilter::default(), Page { after, limit });
+        let first = page(None, 2).await.unwrap();
+        assert_eq!([first[0].id, first[1].id], [ids[0], ids[2]]);
+        let last = page(Some(ids[2]), 2).await.unwrap();
+        assert_eq!((last.len(), last[0].id), (1, ids[3]));
+        let live = store.live_objects("local".into()).await.unwrap();
+        let mut found: Vec<_> = live.rows.iter().map(|(s, _)| s.id).collect();
+        found.sort_by_key(|id| std::cmp::Reverse(id.to_string()));
+        assert_eq!(found, [ids[0], ids[3]]);
+        let left_out = [ids[1].to_string(), ids[2].to_string()];
+        assert_eq!(live.unreadable, left_out.into());
+    }
     store.close().await;
 }

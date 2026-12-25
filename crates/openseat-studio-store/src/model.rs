@@ -18,7 +18,7 @@ use openseat_studio_types::session::{
 use openseat_studio_types::{Handle, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// A part of a list: at most `limit` entries after the one that `after`
 /// names. The order is the list's own.
@@ -472,6 +472,16 @@ pub struct StartupLog {
     pub tail: Value,
     pub truncated: bool,
     pub updated_at: Timestamp,
+}
+
+/// The object rows of a backend that are not removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveObjects {
+    /// Each with its session.
+    pub rows: Vec<(Session, SessionObject)>,
+    /// The ids of the sessions that are left out, because one of their rows
+    /// cannot be read. Their objects belong to a session all the same.
+    pub unreadable: HashSet<String>,
 }
 
 /// What a reconcile pass saw and has not acted on.

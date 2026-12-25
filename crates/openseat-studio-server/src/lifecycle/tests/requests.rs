@@ -706,3 +706,31 @@ async fn an_ended_sign_in_starts_no_session() {
     let all = world.store.sessions(SessionFilter::default(), page).await;
     assert_eq!(all.unwrap(), [stopped]);
 }
+
+/// SOPS-04: two resumes that both found a place take one.
+#[tokio::test]
+async fn two_resumes_at_one_moment_take_one_place() {
+    let world = World::with("[lifecycle]\nmax_active_per_user = 1\n").await;
+    let mut stopped = Vec::new();
+    for _ in 0..2 {
+        let session = world.running().await;
+        let stop = world.life.stop(&world.ana, session, origin()).await;
+        stopped.push(world.drive(stop.unwrap().id).await);
+    }
+    let judged = world.count("validate");
+    let counting = world.life.counting.lock().await;
+    let both = async {
+        while world.count("validate") < judged + 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        drop(counting);
+    };
+    let resume = |session: &Session| world.life.resume(&world.ana, session.clone(), origin());
+    let (first, second, ()) = tokio::join!(resume(&stopped[0]), resume(&stopped[1]), both);
+    let mut codes: Vec<_> = [first, second]
+        .into_iter()
+        .map(|r| r.err().map(|e| e.code))
+        .collect();
+    codes.sort_by_key(Option::is_some);
+    assert_eq!(codes, [None, Some(ErrorCode::SessionLimitReached)]);
+}

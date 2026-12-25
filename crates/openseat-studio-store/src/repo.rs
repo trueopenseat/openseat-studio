@@ -210,7 +210,8 @@ repository! {
         fn session(id: SessionId) -> Option<Session>;
         /// The session of a host label.
         fn session_of_handle(handle: Handle) -> Option<Session>;
-        /// Sessions, the newest first.
+        /// Sessions, the newest first. A row that cannot be read is left out
+        /// and reported once in the log, so that it stops no other session.
         fn sessions(filter: SessionFilter, page: Page<SessionId>) -> Vec<Session>;
         /// Moves a session. `None` where its row changed since it was read:
         /// the caller reads and decides again.
@@ -222,7 +223,7 @@ repository! {
         /// The object rows of a session.
         fn objects(session: SessionId) -> Vec<SessionObject>;
         /// Every object row of a backend that is not removed.
-        fn live_objects(backend: String) -> Vec<(Session, SessionObject)>;
+        fn live_objects(backend: String) -> LiveObjects;
         /// Changes the object row of a generation and leaves the session row
         /// as it is.
         fn change_object(session: SessionId, change: ObjectChange, now: Timestamp) -> ();

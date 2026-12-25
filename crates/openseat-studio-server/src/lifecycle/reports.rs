@@ -2,6 +2,7 @@
 
 use super::{Lifecycle, SYSTEM, because, by, change, plain};
 use crate::agents::Events;
+use futures_util::future::join_all;
 use openseat_studio_store::model::Step;
 use openseat_studio_types::agent::{AgentFrame, AgentLogStream, ExitReason, ExitReport};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
@@ -11,6 +12,9 @@ use openseat_studio_types::session::{
     LifecycleActor, Reason, Session, SessionState, Transition, is_starting_step,
 };
 use openseat_studio_types::time::Timestamp;
+
+/// How many objects of a backend are asked for at one time.
+const TOGETHER: usize = 8;
 
 impl Lifecycle {
     async fn agent_connected(
@@ -231,49 +235,75 @@ impl Lifecycle {
         }
     }
 
-    /// Fails the running sessions whose agent has been away for too long
-    /// while their object lives (T11). Where the backend cannot say, nothing
-    /// changes; what it says of an object that ended or is missing belongs to
-    /// the reconcile pass, except that an end is taken at once.
-    pub(super) async fn check_contacts(&self) -> Result<()> {
-        let Some(since) = self.active_since() else {
-            return Ok(());
-        };
-        let grace = self.parts.config.agent.reconnect_grace.std();
-        for session in self.sessions_in(&[SessionState::Running], None).await? {
-            let signals = self.signals(&session);
-            let away = self.memory().away.get(&session.id).copied();
-            let away = away.unwrap_or(session.state_changed_at).max(since);
-            if signals.agent_connected || self.now() < away.plus(grace) {
-                continue;
+    /// Fails the running sessions of a backend whose agent has been away for
+    /// too long while their object lives (T11). Where the backend cannot say,
+    /// nothing changes; what it says of an object that ended or is missing
+    /// belongs to the reconcile pass, except that an end is taken at once.
+    pub(super) async fn check_agents(&self, backend: &str) -> Result<()> {
+        let running = [SessionState::Running];
+        let mut late = self.sessions_in(&running, Some(backend)).await?;
+        late.retain(|session| self.is_unheard(session));
+        // One that does not answer holds up only a few others.
+        for some in late.chunks(TOGETHER) {
+            for judged in join_all(some.iter().map(|s| self.judge_unheard(s))).await {
+                judged?;
             }
-            let row = self
-                .parts
-                .store
-                .object(session.id, session.generation)
-                .await?;
-            let Some(row) = row else { continue };
-            let (transition, reason, actor) = match self.status_of(&row).await {
-                Ok(ObjectStatus::Running { .. } | ObjectStatus::Creating) => {
-                    (Transition::T11, plain(Reason::AgentUnreachable), SYSTEM)
-                }
-                Ok(ObjectStatus::Exited { code, signal, .. }) => (
-                    Transition::T10,
-                    because(Reason::ObjectExited, super::worker::ended(code, signal)),
-                    by(LifecycleActor::Launcher),
-                ),
-                Ok(ObjectStatus::Absent | ObjectStatus::Unknown { .. }) | Err(_) => continue,
-            };
-            // The agent may have come back while the backend was asked.
-            if !self.signals(&session).agent_connected {
-                let step = Step::Transition(transition, reason);
-                let failed = change(&session, step, actor);
-                let failed = self.write(&session, failed, vec![]).await?;
-                if failed.is_some() && self.signals(&session).agent_connected {
-                    // It came back at this very moment, and brings the
-                    // session back as any agent does.
-                    self.agent_connected(session.id, session.generation).await?;
-                }
+        }
+        Ok(())
+    }
+
+    /// Whether the agent of a running session is away for longer than its
+    /// grace. A time of the future is one before the clock was set back, and
+    /// where only such times are known the grace begins now.
+    fn is_unheard(&self, session: &Session) -> bool {
+        let Some(since) = self.active_since() else {
+            return false;
+        };
+        if self.signals(session).agent_connected {
+            return false;
+        }
+        let now = self.now();
+        let mut memory = self.memory();
+        let away = memory.away.get(&session.id).copied();
+        let from = [away, Some(session.state_changed_at), Some(since)]
+            .into_iter()
+            .flatten()
+            .filter(|at| *at <= now)
+            .max();
+        let from = from.unwrap_or_else(|| {
+            memory.away.insert(session.id, now);
+            now
+        });
+        now >= from.plus(self.parts.config.agent.reconnect_grace.std())
+    }
+
+    async fn judge_unheard(&self, session: &Session) -> Result<()> {
+        let row = self
+            .parts
+            .store
+            .object(session.id, session.generation)
+            .await?;
+        let Some(row) = row else { return Ok(()) };
+        let (transition, reason, actor) = match self.status_of(&row).await {
+            Ok(ObjectStatus::Running { .. } | ObjectStatus::Creating) => {
+                (Transition::T11, plain(Reason::AgentUnreachable), SYSTEM)
+            }
+            Ok(ObjectStatus::Exited { code, signal, .. }) => (
+                Transition::T10,
+                because(Reason::ObjectExited, super::worker::ended(code, signal)),
+                by(LifecycleActor::Launcher),
+            ),
+            Ok(ObjectStatus::Absent | ObjectStatus::Unknown { .. }) | Err(_) => return Ok(()),
+        };
+        // The agent may have come back while the backend was asked.
+        if !self.signals(session).agent_connected {
+            let step = Step::Transition(transition, reason);
+            let failed = change(session, step, actor);
+            let failed = self.write(session, failed, vec![]).await?;
+            if failed.is_some() && self.signals(session).agent_connected {
+                // It came back at this very moment, and brings the session
+                // back as any agent does.
+                self.agent_connected(session.id, session.generation).await?;
             }
         }
         Ok(())

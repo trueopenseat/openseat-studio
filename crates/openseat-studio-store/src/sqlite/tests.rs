@@ -224,3 +224,63 @@ async fn a_host_command_opens_a_store_that_a_server_made() {
     }
     server.close().await;
 }
+
+/// DATA-03: a step of the schema that fails half way leaves nothing of
+/// itself, and the store as it was.
+#[tokio::test]
+async fn a_migration_that_fails_changes_nothing() {
+    let dir = Dir::new();
+    let store = dir.open().await.unwrap();
+    let id = store.installation_id().await.unwrap();
+    let step = |version, sql| Migration {
+        version,
+        sql,
+        min_binary_version: Some("0.1.0"),
+    };
+    let next = MIGRATIONS.last().unwrap().version + 1;
+    let half =
+        "CREATE TABLE half (a); UPDATE meta SET created_at = 7; INSERT INTO nowhere VALUES (1)";
+    let steps = [
+        step(next, "CREATE TABLE whole (a)"),
+        step(next + 1, half),
+        step(next + 2, "CREATE TABLE late (a)"),
+    ];
+    let error = migrate_by(&steps, &store.writer, NOW).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::StoreMigrationFailed);
+    assert_eq!(error.detail["version"], next + 1);
+    let made = "SELECT name FROM sqlite_schema WHERE name IN ('whole', 'half', 'late')";
+    let made: Vec<String> = sqlx::query_scalar(made)
+        .fetch_all(&store.writer)
+        .await
+        .unwrap();
+    assert_eq!(made, ["whole"]);
+    let created: i64 = sqlx::query_scalar("SELECT created_at FROM meta")
+        .fetch_one(&store.writer)
+        .await
+        .unwrap();
+    assert_eq!(created, NOW.millis());
+    assert_eq!(store.facts().await.unwrap().schema_version, next);
+    // A repaired step goes on from there.
+    let steps = [step(next + 1, "CREATE TABLE half (a)")];
+    let again = migrate_by(&steps, &store.writer, NOW).await.unwrap();
+    assert_eq!(again, id);
+    assert_eq!(store.facts().await.unwrap().schema_version, next + 1);
+    store.close().await;
+}
+
+/// Every connection that writes waits for the disk at each commit.
+#[tokio::test]
+async fn a_commit_is_on_the_disk_when_it_is_answered() {
+    let dir = Dir::new();
+    let store = dir.open().await.unwrap();
+    let beside = SqliteStore::open_beside(&dir.file(), TTL).await.unwrap();
+    for store in [&store, &beside] {
+        let level: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&store.writer)
+            .await
+            .unwrap();
+        assert_eq!(level, 2, "FULL");
+    }
+    beside.close().await;
+    store.close().await;
+}

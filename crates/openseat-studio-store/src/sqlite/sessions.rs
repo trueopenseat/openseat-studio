@@ -3,8 +3,8 @@
 use super::sign_ins::still_admitted;
 use super::{SqliteStore, db, finish, idempotency};
 use crate::model::{
-    ContentCookie, Finding, IntentChange, NewSession, ObjectChange, Page, SessionChange,
-    SessionFilter, SessionObject, StartupLog, Step,
+    ContentCookie, Finding, IntentChange, LiveObjects, NewSession, ObjectChange, Page,
+    SessionChange, SessionFilter, SessionObject, StartupLog, Step,
 };
 use crate::repo::{Events, Sessions, unavailable};
 use openseat_studio_types::audit::{Actor, ActorKind, AuditKind, NewAuditEvent, Outcome};
@@ -21,6 +21,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{QueryBuilder, Row, Sqlite};
+use std::collections::HashMap;
+use std::sync::PoisonError;
 
 /// The start-up tails that a session keeps, the one of its generation among
 /// them (DL-226).
@@ -670,39 +672,86 @@ impl SqliteStore {
         filter: SessionFilter,
         page: Page<SessionId>,
     ) -> Result<Vec<Session>> {
-        let mut query = QueryBuilder::new(SESSION);
-        query.push("1 = 1");
-        if let Some(owner) = filter.owner {
-            query.push(" AND owner_id = ").push_bind(owner.to_string());
-        }
-        if let Some(backend) = filter.backend {
-            query.push(" AND backend = ").push_bind(backend);
-        }
-        if let Some(name) = filter.session_type {
-            query
-                .push(" AND json_extract(spec, '$.session_type') = ")
-                .push_bind(name);
-        }
-        if !filter.states.is_empty() {
-            query.push(" AND state IN (");
-            let mut list = query.separated(", ");
-            for state in &filter.states {
-                list.push_bind(state.as_str());
+        let limit = page.limit as usize;
+        let mut after = page.after.map(|id| id.to_string());
+        let mut found = Vec::new();
+        // A page is short only where it is the last one, so rows that are left
+        // out are made up for.
+        while found.len() < limit {
+            let wanted = limit - found.len();
+            let mut query = QueryBuilder::new(SESSION);
+            query.push("1 = 1");
+            if let Some(owner) = filter.owner {
+                query.push(" AND owner_id = ").push_bind(owner.to_string());
             }
-            query.push(")");
+            if let Some(backend) = &filter.backend {
+                query.push(" AND backend = ").push_bind(backend.clone());
+            }
+            if let Some(name) = &filter.session_type {
+                query
+                    .push(" AND json_extract(spec, '$.session_type') = ")
+                    .push_bind(name.clone());
+            }
+            if !filter.states.is_empty() {
+                query.push(" AND state IN (");
+                let mut list = query.separated(", ");
+                for state in &filter.states {
+                    list.push_bind(state.as_str());
+                }
+                query.push(")");
+            }
+            if let Some(after) = &after {
+                query.push(" AND id < ").push_bind(after.clone());
+            }
+            // An id begins with its time, so its order is the order of the
+            // starts.
+            query
+                .push(" ORDER BY id DESC LIMIT ")
+                .push_bind(i64::try_from(wanted).unwrap_or(i64::MAX));
+            let rows = query.build().fetch_all(&self.readers).await.map_err(db)?;
+            found.extend(
+                rows.iter()
+                    .filter_map(|row| self.readable(row, "id", session_of)),
+            );
+            match rows.last() {
+                Some(last) if rows.len() == wanted => after = Some(get(last, "id")?),
+                _ => break,
+            }
         }
-        if let Some(after) = page.after {
-            query.push(" AND id < ").push_bind(after.to_string());
-        }
-        // An id begins with its time, so its order is the order of the starts.
-        query
-            .push(" ORDER BY id DESC LIMIT ")
-            .push_bind(i64::from(page.limit));
-        let rows = query.build().fetch_all(&self.readers).await.map_err(db)?;
-        rows.iter().map(session_of).collect()
+        Ok(found)
     }
 
-    async fn unremoved(&self, backend: String) -> Result<Vec<(Session, SessionObject)>> {
+    /// Reads a row of a session. One that cannot be read is told once: the
+    /// server looks at its sessions every few seconds.
+    fn readable<T>(
+        &self,
+        row: &SqliteRow,
+        column: &str,
+        read: impl Fn(&SqliteRow) -> Result<T>,
+    ) -> Option<T> {
+        // An object row that is broken does not hide its session in a list.
+        let id: String = row.try_get(column).unwrap_or_default();
+        let place = format!("{column} {id}");
+        let mut unreadable = self
+            .unreadable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if unreadable.contains(&place) {
+            return None;
+        }
+        // The cause is in the log already.
+        let value = read(row).ok();
+        if value.is_none() {
+            tracing::error!(
+                session = id,
+                "a row of this session cannot be read; it is left alone until the next start"
+            );
+            unreadable.insert(place);
+        }
+        value
+    }
+
+    async fn unremoved(&self, backend: String) -> Result<LiveObjects> {
         // Both queries see one state of the store.
         let mut tx = self.readers.begin().await.map_err(db)?;
         let sessions = QueryBuilder::new(SESSION)
@@ -713,10 +762,11 @@ impl SqliteStore {
             .fetch_all(&mut *tx)
             .await
             .map_err(db)?;
-        let sessions: std::collections::HashMap<SessionId, Session> = sessions
+        let sessions: HashMap<SessionId, Session> = sessions
             .iter()
-            .map(|row| session_of(row).map(|s| (s.id, s)))
-            .collect::<Result<_>>()?;
+            .filter_map(|row| self.readable(row, "id", session_of))
+            .map(|s| (s.id, s))
+            .collect();
         let objects = QueryBuilder::new(OBJECT)
             .push("status <> 'removed' AND backend = ")
             .push_bind(&backend)
@@ -725,16 +775,19 @@ impl SqliteStore {
             .fetch_all(&mut *tx)
             .await
             .map_err(db)?;
-        objects
-            .iter()
-            .map(|row| {
-                let object = object_of(row)?;
-                let session = sessions
-                    .get(&object.session_id)
-                    .ok_or_else(|| unavailable("an object row has no session"))?;
-                Ok((session.clone(), object))
-            })
-            .collect()
+        let mut live = LiveObjects::default();
+        for row in &objects {
+            let object = self.readable(row, "session_id", object_of);
+            match object.and_then(|o| sessions.get(&o.session_id).map(|s| (s.clone(), o))) {
+                Some(both) => live.rows.push(both),
+                None => {
+                    live.unreadable.insert(get(row, "session_id")?);
+                }
+            }
+        }
+        let LiveObjects { rows, unreadable } = &mut live;
+        rows.retain(|(s, _)| !unreadable.contains(&s.id.to_string()));
+        Ok(live)
     }
 }
 
@@ -816,10 +869,7 @@ impl Sessions for SqliteStore {
             rows.iter().map(object_of).collect()
         })
     }
-    fn live_objects(
-        &self,
-        backend: String,
-    ) -> BoxFuture<'_, Result<Vec<(Session, SessionObject)>>> {
+    fn live_objects(&self, backend: String) -> BoxFuture<'_, Result<LiveObjects>> {
         Box::pin(self.unremoved(backend))
     }
     fn change_object(

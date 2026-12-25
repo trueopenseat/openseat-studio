@@ -74,7 +74,7 @@ impl Found {
     /// What a finding of it is stored under. Everything after the name of the
     /// backend is free of slashes, and the session of an orphan is kept for
     /// the event of its removal, when there is no label left to read.
-    pub(super) fn key(&self, backend: &str) -> String {
+    fn key(&self, backend: &str) -> String {
         match (&self.object, &self.record) {
             (Some(o), _) if matches!(self.class, Class::Orphan | Class::GarbageCollect) => {
                 let (name, nonce) = (&o.reference.name, &o.reference.nonce);
@@ -84,7 +84,15 @@ impl Found {
             _ => backend.to_owned(),
         }
     }
+
+    pub(super) fn id(&self, backend: &str) -> FindingId {
+        (self.key(backend), self.class.as_str().to_owned())
+    }
 }
+
+/// The key and the class of a finding. One object can have a finding of an old
+/// generation and then become an orphan, which is another finding.
+pub(super) type FindingId = (String, String);
 
 /// The backend, the object and the session of the key of an orphan.
 fn orphan_of(key: &str) -> Option<(&str, ObjectName, &str)> {
@@ -102,6 +110,9 @@ pub(super) struct Picture {
     /// The sessions of the backend, but for those that hold no object.
     records: Vec<Session>,
     rows: Vec<(Session, SessionObject)>,
+    /// The sessions of which the store has a row that cannot be read. What
+    /// they want is not known, so a pass leaves them and their objects alone.
+    unreadable: HashSet<String>,
 }
 
 impl Picture {
@@ -115,10 +126,14 @@ impl Picture {
             SessionState::Lost,
             SessionState::Deleting,
         ];
+        let mut records = every_session(store, &RECORDS, Some(backend)).await?;
+        let live = store.live_objects(backend.to_owned()).await?;
+        records.retain(|s| !live.unreadable.contains(&s.id.to_string()));
         Ok(Self {
             listing,
-            records: every_session(store, &RECORDS, Some(backend)).await?,
-            rows: store.live_objects(backend.to_owned()).await?,
+            records,
+            rows: live.rows,
+            unreadable: live.unreadable,
         })
     }
 
@@ -152,6 +167,9 @@ impl Picture {
         for object in &self.listing.objects {
             if object.installation_id != installation {
                 foreign = foreign.saturating_add(1);
+                continue;
+            }
+            if self.unreadable.contains(&object.session_id.to_string()) {
                 continue;
             }
             match self.row_of(object) {
@@ -232,27 +250,30 @@ impl Picture {
 
 /// The findings of one backend during a pass.
 struct Findings {
-    before: HashMap<String, Finding>,
-    /// The keys whose condition holds now.
-    held: HashSet<String>,
+    before: HashMap<FindingId, Finding>,
+    /// The ones whose condition holds now.
+    held: HashSet<FindingId>,
     now: Timestamp,
 }
 
 impl Findings {
     /// The finding as this pass leaves it.
     fn seen(&mut self, found: &Found, backend: &str) -> Finding {
-        let key = found.key(backend);
-        let mut finding = self.before.get(&key).cloned().unwrap_or_else(|| Finding {
-            key: key.clone(),
-            class: found.class.as_str().to_owned(),
+        let id = found.id(backend);
+        let mut finding = self.before.get(&id).cloned().unwrap_or_else(|| Finding {
+            key: id.0.clone(),
+            class: id.1.clone(),
             first_seen_at: self.now,
             last_seen_at: self.now,
             listings_seen: 0,
             removing_since: None,
         });
+        // The clock may have been set back since. The grace begins again then,
+        // and lasts no longer than it should.
+        finding.first_seen_at = finding.first_seen_at.min(self.now);
         finding.last_seen_at = self.now;
         finding.listings_seen = finding.listings_seen.saturating_add(1);
-        self.held.insert(key);
+        self.held.insert(id);
         finding
     }
 }
@@ -356,7 +377,7 @@ impl Lifecycle {
             before: stored
                 .into_iter()
                 .filter(|f| f.key.starts_with(&prefix))
-                .map(|f| (f.key.clone(), f))
+                .map(|f| ((f.key.clone(), f.class.clone()), f))
                 .collect(),
             held: HashSet::new(),
             now: self.now(),
@@ -496,7 +517,11 @@ impl Lifecycle {
         };
         let finding = findings.seen(found, backend);
         let grace = self.parts.config.lifecycle.lost_grace.std();
-        let due = finding.first_seen_at.max(since).plus(grace);
+        // A start of this run in the future is one before the clock was set
+        // back.
+        let since = Some(since).filter(|s| *s <= findings.now);
+        let due = since.map_or(finding.first_seen_at, |s| s.max(finding.first_seen_at));
+        let due = due.plus(grace);
         if finding.listings_seen < LISTINGS || findings.now < due {
             return self.keep(finding, vec![]).await;
         }
@@ -583,7 +608,7 @@ impl Lifecycle {
         let Some(object) = &found.object else {
             return Ok(());
         };
-        let known = findings.before.contains_key(&found.key(backend));
+        let known = findings.before.contains_key(&found.id(backend));
         // A session may have ended between the listing and the reading of
         // its rows. Then the object is gone and nothing is reported.
         if !known && self.status_at(object.reference.clone()).await? == ObjectStatus::Absent {
@@ -640,12 +665,12 @@ impl Lifecycle {
     async fn end_findings(&self, findings: Findings, backend: &str) -> Result<()> {
         let mut gone = Vec::new();
         let mut events = Vec::new();
-        for (key, finding) in findings.before {
-            if findings.held.contains(&key) {
+        for (id, finding) in findings.before {
+            if findings.held.contains(&id) {
                 continue;
             }
             if finding.removing_since.is_some()
-                && let Some((_, name, session)) = orphan_of(&key)
+                && let Some((_, name, session)) = orphan_of(&id.0)
             {
                 let event = NewAuditEvent::new(
                     AuditKind::SessionOrphanRemoved,
@@ -659,7 +684,7 @@ impl Lifecycle {
                         .with("backend", backend),
                 );
             }
-            gone.push((key, finding.class));
+            gone.push(id);
         }
         if gone.is_empty() {
             return Ok(());
@@ -682,7 +707,7 @@ impl Lifecycle {
             held: HashSet::new(),
             now,
         };
-        let mut seen: HashMap<String, Finding> = HashMap::new();
+        let mut seen: HashMap<FindingId, Finding> = HashMap::new();
         for one in found {
             let finding = findings.seen(one, backend);
             let told =
@@ -696,14 +721,14 @@ impl Lifecycle {
                 "a dry pass: {}",
                 told.why,
             );
-            seen.insert(finding.key.clone(), finding);
+            seen.insert(one.id(backend), finding);
         }
         let prefix = format!("{backend}/");
         seen.extend(
             findings
                 .before
                 .into_iter()
-                .filter(|(key, _)| !key.starts_with(&prefix)),
+                .filter(|((key, _), _)| !key.starts_with(&prefix)),
         );
         memory.seen = seen;
         tracing::info!(backend, found = found.len(), foreign, "a dry pass ended");
