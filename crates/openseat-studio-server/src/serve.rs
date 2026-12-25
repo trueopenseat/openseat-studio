@@ -21,6 +21,9 @@ use tokio::sync::{oneshot, watch};
 /// How long open requests get once the server was asked to stop.
 const STOP_LIMIT: Duration = Duration::from_secs(30);
 
+/// How often the refusals beyond the caps are summed up.
+const SUMMARIES_EVERY: Duration = Duration::from_secs(30);
+
 /// How long the agents get to take their leave.
 const AGENTS_LIMIT: Duration = Duration::from_secs(10);
 
@@ -154,6 +157,18 @@ pub async fn drive(
     let (agents, events) = (app.agents.clone(), app.lifecycle.clone());
     parts.spawn(async move { ("the agents", agents.serve(events).await) });
 
+    // The configured lengths may have changed since the last start.
+    app.auth.apply_limits().await?;
+    let auth = app.auth.clone();
+    let summaries = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(SUMMARIES_EVERY).await;
+            if let Err(e) = auth.write_summaries().await {
+                tracing::error!("the summaries of refusals are not written: {e}");
+            }
+        }
+    });
+
     let catalogue = app.catalogue.clone();
     // Asks the installed products for their versions, so that the first start
     // does not wait for it.
@@ -193,6 +208,9 @@ pub async fn drive(
     app.proxy.drain().await;
     let _ = accepting.await;
     warm.abort();
+    summaries.abort();
+    // What was counted since the last time would be lost with the process.
+    app.auth.write_summaries().await?;
     // The agents are told, and what they still report is written.
     app.agents.shut_down();
     let _ = tokio::time::timeout(AGENTS_LIMIT, async {

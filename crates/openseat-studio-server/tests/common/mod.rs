@@ -2,15 +2,22 @@
 #![allow(dead_code)] // Each test file uses a part of it.
 
 use openseat_studio_auth::identity::{Accounts, Lookup};
+use openseat_studio_auth::users::{By, NewUser};
+use openseat_studio_auth::{Browser, Origin, SignIn};
 use openseat_studio_launch::Backends;
 use openseat_studio_launch::fake::FakeHost;
-use openseat_studio_server::{App, serve};
+use openseat_studio_server::{App, Client, api, serve};
+use openseat_studio_store::model::{AuditFilter, Page};
 use openseat_studio_store::{SqliteStore, Store};
+use openseat_studio_types::audit::AuditEvent;
+use openseat_studio_types::authz::Scope;
 use openseat_studio_types::config::{Config, Tls};
 use openseat_studio_types::error::Result;
-use openseat_studio_types::id::RequestId;
+use openseat_studio_types::handle::Handle;
+use openseat_studio_types::id::{RequestId, SessionId, UserId};
 use openseat_studio_types::identity::LookupAnswer;
 use openseat_studio_types::launcher::BoxFuture;
+use openseat_studio_types::secret::Secret;
 use openseat_studio_types::time::{Clock, FakeClock, SystemClock};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -46,7 +53,7 @@ impl Studio {
         let dir = std::env::temp_dir().join(format!("studio-{}", RequestId::new()));
         std::fs::create_dir(&dir).unwrap();
         let mut config = Config::parse(
-            "[server]\nhost = \"studio.example.org\"\nlisten = \"127.0.0.1:0\"\n\
+            "[server]\nhost = \"studio.example.org\"\nlisten = \"127.0.0.1:0\"\npublic_port = 443\n\
              [[backends]]\nname = \"host\"\nkind = \"systemd\"\ndefault = true\n\
              [content]\ndomain = \"sessions.example.net\"\n",
         )
@@ -176,4 +183,226 @@ fn certificate(dir: &Path, file: &str, name: &str) -> Tls {
     std::fs::write(&tls.cert, made.cert.pem()).unwrap();
     std::fs::write(&tls.key_file, made.key_pair.serialize_pem()).unwrap();
     tls
+}
+
+/// Somebody who asks.
+#[derive(Clone)]
+pub struct Person {
+    pub id: UserId,
+    /// The `Cookie` header of their browser.
+    pub cookie: String,
+}
+
+/// What a request came back with.
+pub struct Reply {
+    pub status: u16,
+    pub headers: http::HeaderMap,
+    pub text: String,
+}
+
+impl Reply {
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.text).unwrap_or_else(|e| panic!("{e}: {}", self.text))
+    }
+
+    /// The error code of a refusal, whose status and headers must fit.
+    pub fn code(&self) -> String {
+        assert_eq!(self.headers["content-type"], "application/problem+json");
+        let body = self.json();
+        assert_eq!(body["status"], self.status);
+        assert_eq!(body["request_id"], self.id());
+        body["code"].as_str().unwrap().to_owned()
+    }
+
+    pub fn id(&self) -> &str {
+        self.headers["x-openseat-studio-request-id"]
+            .to_str()
+            .unwrap()
+    }
+
+    /// The body with the one part taken out that differs in each answer.
+    pub fn without_id(&self) -> String {
+        self.text.replace(self.id(), "")
+    }
+
+    pub fn items(&self) -> Vec<serde_json::Value> {
+        assert_eq!(self.status, 200, "{}", self.text);
+        self.json()["items"].as_array().unwrap().clone()
+    }
+}
+
+/// A request to the API.
+pub struct Ask<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub headers: Vec<(&'a str, String)>,
+    pub body: Option<serde_json::Value>,
+}
+
+/// A request of a browser, with the origin that a browser adds.
+pub fn browser<'a>(who: &Person, method: &'a str, path: &'a str) -> Ask<'a> {
+    Ask {
+        method,
+        path,
+        headers: vec![
+            ("cookie", who.cookie.clone()),
+            ("origin", "https://studio.example.org".to_owned()),
+        ],
+        body: None,
+    }
+}
+
+/// A request of a program.
+pub fn program<'a>(token: &str, method: &'a str, path: &'a str) -> Ask<'a> {
+    Ask {
+        method,
+        path,
+        headers: vec![("authorization", format!("Bearer {token}"))],
+        body: None,
+    }
+}
+
+impl Ask<'_> {
+    pub fn with(mut self, body: serde_json::Value) -> Self {
+        self.body = Some(body);
+        self
+    }
+
+    pub fn header(mut self, name: &'static str, value: &str) -> Self {
+        self.headers.push((name, value.to_owned()));
+        self
+    }
+}
+
+pub fn origin() -> Origin {
+    Origin {
+        address: [198, 51, 100, 7].into(),
+        request_id: RequestId::new(),
+    }
+}
+
+impl Studio {
+    /// Makes a user and signs them in.
+    pub async fn person(&self, name: &str, administrator: bool) -> Person {
+        let auth = &self.app.auth;
+        let new = NewUser {
+            administrator,
+            ..NewUser::local(name)
+        };
+        let made = auth.create_user(new, By::command()).await.unwrap();
+        let (first, _) = made.one_time.unwrap();
+        let none = Browser {
+            previous: None,
+            next: None,
+        };
+        let step = match auth
+            .sign_in_local(name, first, none, origin())
+            .await
+            .unwrap()
+        {
+            SignIn::ChangePassword { step } => step,
+            SignIn::Done(_) => panic!("a one-time password signs in"),
+        };
+        let password = Secret::new("a good password");
+        let done = auth.finish_password_change(&step, password, None, origin());
+        let cookie = done.await.unwrap().cookie;
+        Person {
+            id: made.user.id,
+            cookie: format!(
+                "{}={}",
+                openseat_studio_types::names::SESSION_COOKIE,
+                cookie.expose()
+            ),
+        }
+    }
+
+    /// Makes a token of a person.
+    pub async fn token(&self, who: &Person, scopes: &[Scope]) -> String {
+        let (_, value) = who.cookie.split_once('=').unwrap();
+        let admitted = self
+            .app
+            .auth
+            .admit_cookie(&Secret::new(value))
+            .await
+            .unwrap();
+        let scopes = scopes.iter().copied().collect();
+        let made =
+            self.app
+                .auth
+                .create_token(&admitted, "a test".to_owned(), scopes, None, origin());
+        made.await.unwrap().1.expose().to_owned()
+    }
+
+    /// A session that runs, as rows. No worker knows of it.
+    pub async fn running(&self, owner: &Person) -> SessionId {
+        let id = SessionId::new();
+        let handle = Handle::random().unwrap();
+        let now = self.time.now().millis();
+        let spec = serde_json::json!({
+            "owner": owner.id, "session_type": "code-server",
+            "environment": {"kind": "preset", "name": "python"},
+            "resource_profile": "small", "backend": "host",
+            "identity_source": "host", "home": {"kind": "user"},
+        });
+        // A test program is short, so its few statements may stay.
+        let sql = Box::leak(
+            format!(
+                "INSERT INTO sessions (id, owner_id, spec, backend, handle, state, state_reason,
+                     generation, intent, intent_attempts, created_at, state_changed_at, row_version)
+                 VALUES ('{id}', '{}', '{spec}', 'host', '{handle}', 'running',
+                     '{{\"code\":\"ready\",\"detail\":\"\"}}', 1, 'none', 0, {now}, {now}, 1)",
+                owner.id
+            )
+            .into_boxed_str(),
+        );
+        self.store.seed(sql).await.unwrap();
+        id
+    }
+
+    /// Asks the API without a connection between.
+    pub async fn ask(&self, ask: Ask<'_>) -> Reply {
+        use tower::ServiceExt;
+        let mut request = http::Request::builder()
+            .method(ask.method)
+            .uri(ask.path)
+            .extension(RequestId::new())
+            .extension(Client {
+                address: origin().address,
+                https: true,
+            });
+        for (name, value) in &ask.headers {
+            request = request.header(*name, value);
+        }
+        let body = match ask.body {
+            Some(body) => {
+                request = request.header("content-type", "application/json");
+                axum::body::Body::from(body.to_string())
+            }
+            None => axum::body::Body::empty(),
+        };
+        let router = api::routes().with_state(self.app.clone());
+        let answer = router.oneshot(request.body(body).unwrap()).await.unwrap();
+        let (status, headers) = (answer.status().as_u16(), answer.headers().clone());
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+        Reply {
+            status,
+            headers,
+            text: String::from_utf8(body.unwrap().to_vec()).unwrap(),
+        }
+    }
+
+    /// The events of these kinds, or of every kind for none, in their order.
+    pub async fn events(&self, kinds: &[&str]) -> Vec<AuditEvent> {
+        let filter = AuditFilter {
+            ascending: true,
+            ..AuditFilter::default()
+        };
+        let page = Page {
+            after: None,
+            limit: 1000,
+        };
+        let events = self.app.store.audit_events(filter, page).await.unwrap();
+        let named = |e: &AuditEvent| kinds.is_empty() || kinds.contains(&e.kind.as_str());
+        events.into_iter().filter(named).collect()
+    }
 }

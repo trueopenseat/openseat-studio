@@ -44,6 +44,7 @@ tokio = { workspace = true, features = ["test-util"] }
 sqlx.workspace = true
 rcgen.workspace = true
 openseat-studio-launch = { workspace = true, features = ["test-support"] }
+openseat-studio-store = { workspace = true, features = ["test-support"] }
 openseat-studio-types = { workspace = true, features = ["test-support"] }
 
 [features]
