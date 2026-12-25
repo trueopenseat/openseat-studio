@@ -718,7 +718,7 @@ impl Source<LauncherEvent> for Reported {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::conformance::{self, Report, Subject, Verdict};
     use openseat_studio_types::config::Backend;
@@ -811,13 +811,13 @@ mod tests {
         assert_eq!(host.records()[2].result, Some("launcher.unavailable"));
     }
 
-    struct FakeSubject {
+    pub(crate) struct FakeSubject {
         host: FakeHost,
         accounts: [PosixIdentity; 2],
     }
 
     impl FakeSubject {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             // Not a whole second, so that the precision of a date shows.
             let clock = FakeClock::at(Timestamp::from_millis(1_700_000_000_400));
             let host = FakeHost::new(Arc::new(clock));

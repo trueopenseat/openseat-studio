@@ -43,6 +43,7 @@ impl Backends {
                     backend.clone(),
                     installation,
                     helper,
+                    config.agent.unix_socket.clone(),
                 )),
             );
         }

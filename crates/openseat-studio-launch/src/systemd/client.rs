@@ -36,6 +36,9 @@ impl HelperClient {
         deadline: Instant,
         on_timeout: ErrorCode,
     ) -> Result<C::Answer> {
+        if Instant::now() >= deadline {
+            return Err(deadline_passed(on_timeout));
+        }
         let operation: Operation = call.into();
         let end = deadline.min(Instant::now() + operation.deadline() + MARGIN);
         let request = Request {
