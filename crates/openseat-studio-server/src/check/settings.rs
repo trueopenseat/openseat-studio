@@ -857,7 +857,10 @@ pub(super) fn idle_policy(config: &Config, catalogue: &Catalogue, tells: bool) -
             ));
         }
         if name == "code-server" {
-            notes.push("session type code-server: an open editor counts as activity".to_owned());
+            notes.push(
+                "session type code-server: an open editor counts as activity, so its idle time starts when the page is closed"
+                    .to_owned(),
+            );
         }
     }
     let of = |limit: Option<_>| limit.map_or_else(|| "off".to_owned(), |l: Span| l.to_string());

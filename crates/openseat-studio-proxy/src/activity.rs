@@ -9,8 +9,9 @@ use tokio_tungstenite::tungstenite::Message;
 /// How a product shows that a person works in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// Typing and the traffic of its extensions look the same on its
-    /// sockets, so an open editor counts (DL-249).
+    /// An open editor counts (DL-249). A limit for the size of a message does
+    /// not help: X-08 found that an untouched editor sends larger messages
+    /// than somebody who types in its terminal.
     CodeServer,
     /// ttyd.
     Terminal,

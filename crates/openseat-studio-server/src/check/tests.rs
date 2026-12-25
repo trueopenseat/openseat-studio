@@ -1176,7 +1176,7 @@ fn the_idle_policy_is_told_as_it_stands() {
         lines,
         [
             "idle policy: idle 2h, lifetime off, warning 5m before",
-            "session type code-server: an open editor counts as activity",
+            "session type code-server: an open editor counts as activity, so its idle time starts when the page is closed",
         ]
     );
     let (_, lines) = told(false, &two_hours);
