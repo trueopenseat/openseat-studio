@@ -5,7 +5,8 @@
 
 # The accounts that may run a session. An account below min_uid is refused,
 # and so are root and the ranges that systemd reserves. max_uid has no
-# default; `openseat-studio check` warns when it differs from pamd.toml.
+# default. `openseat-studio check` warns when a range that you set here or in
+# pamd.toml differs from the other one.
 #min_uid = 1000
 #max_uid = 59999
 # With names here, an account needs one of these groups.

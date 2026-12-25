@@ -5,6 +5,18 @@ set -e
 # too, and `check` says what is missing; the journal has the reason.
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
+    # What sessions left behind that have ended would keep the mount away
+    # until the next boot. A directory of the last minute may belong to a
+    # session that starts right now. Those of containers stay: nothing here
+    # says whether one still runs.
+    sessions=/run/openseat-studio/s
+    if [ -d "$sessions" ] && ! mountpoint -q /run/openseat-studio &&
+        live=$(systemctl list-units --plain --no-legend \
+            --state=active,activating,reloading,deactivating 'openseat-studio-s-*') &&
+        [ -z "$live" ] &&
+        [ -z "$(find "$sessions" -mindepth 1 -maxdepth 1 -mmin -1)" ]; then
+        find "$sessions" -mindepth 1 -maxdepth 1 -exec rm -rf --one-file-system {} +
+    fi
     systemctl start 'run-openseat\x2dstudio.mount' || true
 fi
 

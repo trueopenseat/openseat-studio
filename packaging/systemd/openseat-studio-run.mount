@@ -12,7 +12,8 @@
 Description=OpenSeat Studio session directories
 Documentation=https://github.com/trueopenseat/openseat-studio
 # It would hide the directories of sessions that live, after an upgrade from a
-# package without it. They stay where they are until the next boot.
+# package without it. They stay where they are until the next boot, or until
+# the package is configured again while no session runs.
 ConditionPathExistsGlob=!/run/openseat-studio/s/*
 ConditionPathExistsGlob=!/run/openseat-studio/user-*
 # It would take them away from every session.

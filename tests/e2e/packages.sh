@@ -242,8 +242,23 @@ apt-get purge -y -q openseat-studio >/dev/null
 [ ! -e /etc/openseat-studio ] || fail "/etc/openseat-studio is left"
 session_lives
 
+step "over the directories of a package without the mount"
+umount /run/openseat-studio
+install -d -m 711 /run/openseat-studio/s /run/openseat-studio/agent
+install -d -m 700 -o nobody /run/openseat-studio/s/e2e
+touch /run/openseat-studio/s/e2e/left
+touch -d '-2 hours' /run/openseat-studio/s/e2e
+mounted() { findmnt -n -o FSTYPE --mountpoint /run/openseat-studio || echo none; }
+apt-get install -y -q --no-install-recommends "$new" >/dev/null
+is "the file system while a session runs" none "$(mounted)"
+[ -e /run/openseat-studio/s/e2e/left ] || fail "the directory of a session that runs is gone"
 systemctl stop openseat-studio-s-e2e.service
-rmdir /run/openseat-studio/s/e2e
+dpkg -i "$new" >/dev/null
+is "the file system when no session runs" tmpfs "$(mounted)"
+is "what is in it" "agent canary s" "$(ls /run/openseat-studio | xargs)"
+is "the sessions" "" "$(ls -A /run/openseat-studio/s)"
+is "the broker" "$pong" "$(ask "$ping")"
+apt-get purge -y -q openseat-studio >/dev/null
 rm -rf "$work" /var/lib/openseat-studio-storage
 echo
 echo "The packages behave. The server was not started; sessions were not run."
