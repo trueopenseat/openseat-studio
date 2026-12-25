@@ -17,12 +17,18 @@ run([new URL(origin).hostname, `*.${content}`], async (browser, out, step) => {
   // faster, so that it does not take half a minute for each time it asks.
   const read_until = async (what) => {
     await page.evaluate(() => { window.left_open = true; });
+    const asked = [];
+    const note = (request) => asked.push(request.headers()['x-openseat-studio-unattended']);
+    page.on('request', note);
     for (let i = 0; i < 120 && !(await what.count()); i++) {
       await page.waitForTimeout(250);
       await page.clock.runFor(30_000);
     }
     await what.waitFor();
+    page.off('request', note);
     assert.equal(await page.evaluate(() => window.left_open), true);
+    // It says each time that nobody asked, so the sign-in ends as it would.
+    assert.ok(asked.length > 0 && asked.every((one) => one === '1'), String(asked));
   };
 
   await step('start a session and open it', async () => {
