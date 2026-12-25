@@ -85,8 +85,9 @@ struct Hop<S> {
     /// Since when there is no room here for more of the *other* hop. While it
     /// stands, the other hop is not read.
     full: Option<Instant>,
-    /// The number in our last ping that no pong answered.
-    asked: Option<u64>,
+    /// The number in our last ping. A pong with it or a lower one is an
+    /// answer, however late it comes.
+    asked: u64,
     /// When bytes last moved.
     read_at: Instant,
     wrote_at: Instant,
@@ -109,7 +110,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Hop<S> {
             pong: None,
             ping: None,
             full: None,
-            asked: None,
+            asked: 0,
             read_at: now,
             wrote_at: now,
             resumed_at: now,
@@ -245,18 +246,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Hop<S> {
         // One that has not left yet is enough.
         if self.ping.is_none() {
             self.ping = Some(number);
-            self.asked = Some(number);
+            self.asked = number;
         }
     }
 
     /// Ends the hop: what waits is delivered where `deliver` says so, then
-    /// the close frame goes out and the peer has a moment to answer. Each
+    /// the close frame goes out and the peer has a moment to answer. What
+    /// waits has the time of a queue, because a slow peer is not a dead one. Each
     /// wait is bounded, and in the end the stream is dropped. A message that
     /// was under way stays without its last frame.
     async fn finish(mut self, close: &[u8], deliver: bool, peer: Peer) {
         self.ping = None;
         if deliver {
-            match timeout(CLOSE_WAIT, poll_fn(|cx| self.poll_send(cx))).await {
+            match timeout(STALL, poll_fn(|cx| self.poll_send(cx))).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) | Err(_) => return,
             }
@@ -320,12 +322,17 @@ fn closed_with(payload: &[u8]) -> Result<Option<CloseFrame>, CloseCode> {
     match payload {
         [] => Ok(None),
         [_] => Err(CloseCode::Protocol),
-        [a, b, reason @ ..] => Ok(Some(CloseFrame {
-            code: u16::from_be_bytes([*a, *b]).into(),
-            reason: std::str::from_utf8(reason)
-                .map_err(|_| CloseCode::Invalid)?
-                .into(),
-        })),
+        [a, b, reason @ ..] => {
+            let reason = std::str::from_utf8(reason).map_err(|_| CloseCode::Invalid)?;
+            let code = CloseCode::from(u16::from_be_bytes([*a, *b]));
+            if !code.is_allowed() {
+                return Err(CloseCode::Protocol);
+            }
+            Ok(Some(CloseFrame {
+                code,
+                reason: reason.into(),
+            }))
+        }
     }
 }
 
@@ -406,12 +413,12 @@ where
                 return Poll::Ready(Ok(false));
             }
             Event::Pong(payload) => {
-                let answer = from
-                    .asked
-                    .is_some_and(|n| *from.reader.bytes(&payload) == n.to_be_bytes());
-                if answer {
-                    from.asked = None;
-                } else {
+                let number = from
+                    .reader
+                    .bytes(&payload)
+                    .try_into()
+                    .map(u64::from_be_bytes);
+                if !number.is_ok_and(|n| (1..=from.asked).contains(&n)) {
                     *active_at = Instant::now();
                 }
             }
@@ -421,6 +428,31 @@ where
             }
         }
     }
+}
+
+/// Reads what is left of a hop that takes nothing any more. A peer may close
+/// and go while bytes for it still wait, and its last messages and its reason
+/// are there to be read then.
+fn last_words<A, B>(
+    from: &mut Hop<A>,
+    to: &mut Hop<B>,
+    active_at: &mut Instant,
+    heard: &mut impl FnMut(bool, &[u8], bool),
+    cx: &mut Context<'_>,
+) -> Ended
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
+    // As many turns as fill the queue of the other hop.
+    for _ in 0..LIMIT / frames::READ {
+        match pump(from, to, active_at, heard, cx) {
+            Poll::Ready(Ok(false)) => {}
+            Poll::Ready(Err(ended)) => return ended,
+            Poll::Ready(Ok(true)) | Poll::Pending => break,
+        }
+    }
+    Ended::Gone
 }
 
 impl<B, P, F> Relay<B, P, F>
@@ -434,10 +466,24 @@ where
         // its clocks and for the other sockets of the thread.
         for _ in 0..64 {
             if let Poll::Ready(Err(_)) = self.browser.poll_send(cx) {
-                return Poll::Ready(Step::Ended(Side::Browser, Ended::Gone));
+                let ended = last_words(
+                    &mut self.browser,
+                    &mut self.product,
+                    &mut self.active_at,
+                    &mut self.heard,
+                    cx,
+                );
+                return Poll::Ready(Step::Ended(Side::Browser, ended));
             }
             if let Poll::Ready(Err(_)) = self.product.poll_send(cx) {
-                return Poll::Ready(Step::Ended(Side::Product, Ended::Gone));
+                let ended = last_words(
+                    &mut self.product,
+                    &mut self.browser,
+                    &mut self.active_at,
+                    &mut |_, _, _| (),
+                    cx,
+                );
+                return Poll::Ready(Step::Ended(Side::Product, ended));
             }
             let up = pump(
                 &mut self.browser,
@@ -492,8 +538,7 @@ where
             Ended::Close(frame) => {
                 let answer = match &frame {
                     None => Vec::new(),
-                    Some(f) if f.code.is_allowed() => closing(f.code, &f.reason),
-                    Some(_) => closing(CloseCode::Protocol, ""),
+                    Some(f) => closing(f.code, &f.reason),
                 };
                 let CloseFrame { code, reason } = passed_on(frame);
                 (answer, closing(code, &reason), Peer::Closed)
@@ -604,7 +649,16 @@ pub(crate) async fn run<B, P>(
             }
             step = poll_fn(|cx| relay.poll(cx)) => {
                 if let Step::Ended(side, ended) = step {
-                    return relay.ended(side, ended).await;
+                    let mut ending = std::pin::pin!(relay.ended(side, ended));
+                    // What still waits is not delivered to somebody who has
+                    // lost the access.
+                    return tokio::select! {
+                        biased;
+                        end = &mut guard => if end == End::Restart {
+                            ending.await;
+                        },
+                        () = &mut ending => {}
+                    };
                 }
             }
             () = sleep_until(next) => {
@@ -649,6 +703,7 @@ mod tests {
     use tokio::task::JoinHandle;
     use tokio::time::{advance, sleep};
     use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::error::ProtocolError;
     use tokio_tungstenite::tungstenite::protocol::frame::Frame;
     use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
     use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
@@ -1085,6 +1140,11 @@ mod tests {
             // Close frames with half a code, and with a broken reason.
             (&[0x88, 0x81, 0, 0, 0, 0, 3], 1002),
             (&[0x88, 0x83, 0, 0, 0, 0, 3, 0xe8, 0xff], 1007),
+            // Codes that no close frame may have: 999, 1005, 1006 and 5000.
+            (&[0x88, 0x82, 0, 0, 0, 0, 3, 0xe7], 1002),
+            (&[0x88, 0x82, 0, 0, 0, 0, 3, 0xed], 1002),
+            (&[0x88, 0x82, 0, 0, 0, 0, 3, 0xee], 1002),
+            (&[0x88, 0x82, 0, 0, 0, 0, 0x13, 0x88], 1002),
         ] {
             let mut rig = rig(4096).await;
             rig.browser.get_mut().write_all(bytes).await.unwrap();
@@ -1237,5 +1297,327 @@ mod tests {
         let long = "ä ".repeat(100);
         let clean = clean_reason(&long);
         assert!(clean.len() <= REASON && long.starts_with(&clean));
+    }
+
+    /// What a product said last is delivered with its close, also where the
+    /// proxy still has bytes for it that nobody takes any more.
+    #[tokio::test(start_paused = true)]
+    async fn the_last_words_count_although_writing_fails_first() {
+        let mut rig = rig(4096).await;
+        rig.browser
+            .send(Message::binary(vec![1; 20_000]))
+            .await
+            .unwrap();
+        sleep(Duration::from_millis(1)).await;
+        let mut bytes = frame(Sort::Text, true, false, b"last words");
+        let close = closing(CloseCode::Normal, "done");
+        bytes.extend(frame(Sort::Close, true, false, &close));
+        rig.product.get_mut().write_all(&bytes).await.unwrap();
+        drop(rig.product);
+        assert_eq!(
+            rig.browser.next().await.unwrap().unwrap(),
+            Message::text("last words")
+        );
+        assert_eq!(closed(&mut rig.browser).await, (1000, "done".to_owned()));
+    }
+
+    /// What waits when a peer closes gets the time of a queue, not that of a
+    /// close: a browser on a slow line loses nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_reader_gets_the_rest_after_a_close() {
+        const COUNT: usize = 10;
+        let mut rig = rig(64 * 1024).await;
+        let send = async {
+            for _ in 0..COUNT {
+                let part = Message::binary(vec![5; 1 << 20]);
+                rig.product.send(part).await.unwrap();
+            }
+            rig.product.close(None).await.unwrap();
+        };
+        let receive = async {
+            for _ in 0..COUNT {
+                sleep(Duration::from_secs(1)).await;
+                let got = rig.browser.next().await.unwrap().unwrap();
+                assert_eq!(got.len(), 1 << 20);
+            }
+            assert_eq!(closed(&mut rig.browser).await.0, 1000);
+        };
+        tokio::join!(send, receive);
+    }
+
+    /// AT-PRXY-06-3: the access ends while the rest of a closed socket is
+    /// still being delivered.
+    #[tokio::test(start_paused = true)]
+    async fn a_revocation_stops_the_delivery_of_the_rest() {
+        let mut rig = rig(4096).await;
+        let part = Message::binary(vec![5; 1 << 20]);
+        rig.product.send(part).await.unwrap();
+        rig.product.close(None).await.unwrap();
+        sleep(Duration::from_millis(1)).await;
+        rig.end.take().unwrap().send(End::Revoked).unwrap();
+        sleep(Duration::from_millis(1)).await;
+        let mut rest = Vec::new();
+        let _ = rig.browser.get_mut().read_to_end(&mut rest).await;
+        assert!(rest.len() <= CHUNK, "{} bytes came", rest.len());
+    }
+
+    /// AT-PRXY-02-3: a pong that comes after our next ping is still only an
+    /// answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_pong_is_no_activity() {
+        let Rig {
+            mut browser,
+            mut product,
+            end: _end,
+            relay: _relay,
+        } = rig(4096).await;
+        tokio::spawn(async move { while product.next().await.is_some() {} });
+        let began = Instant::now();
+        sleep(Duration::from_secs(10)).await;
+        let io = browser.get_mut();
+        io.write_all(&frame(Sort::Binary, true, true, b"x"))
+            .await
+            .unwrap();
+        let mut reader = Reader::new(false);
+        let mut late: VecDeque<(Instant, Vec<u8>)> = VecDeque::new();
+        let code = 'all: loop {
+            let due = late.front().map_or(began + LIFETIME, |(at, _)| *at);
+            tokio::select! {
+                n = io.read(reader.room()) => reader.arrived(n.unwrap()),
+                () = sleep_until(due) => {
+                    let (_, payload) = late.pop_front().unwrap();
+                    io.write_all(&frame(Sort::Pong, true, true, &payload)).await.unwrap();
+                }
+            }
+            while let Some(event) = reader.next().unwrap() {
+                match event {
+                    Event::Ping(p) => {
+                        let at = Instant::now() + PING + Duration::from_secs(1);
+                        late.push_back((at, reader.bytes(&p).to_vec()));
+                    }
+                    Event::Close(p) => {
+                        break 'all closed_with(reader.bytes(&p)).unwrap().unwrap();
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        assert_eq!(
+            (code.code.into(), code.reason.as_str()),
+            (1012, "idle"),
+            "after {:?}",
+            began.elapsed()
+        );
+        assert_eq!(began.elapsed(), IDLE + Duration::from_secs(10));
+    }
+
+    /// What a parser makes of a stream: the whole messages and the control
+    /// frames, and the code of the fault that ended it.
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        Data(bool, Vec<u8>),
+        Ping(Vec<u8>),
+        Pong(Vec<u8>),
+        Close(Option<(u16, String)>),
+    }
+
+    /// The last value says that the fault is a control frame whose length has
+    /// a long form, which the library takes where the number is small.
+    fn ours(masked: bool, bytes: &[u8], piece: usize) -> (Vec<Seen>, Option<u16>, bool) {
+        let (mut reader, mut seen, mut open) = (Reader::new(masked), vec![], vec![]);
+        for piece in bytes.chunks(piece) {
+            reader.room()[..piece.len()].copy_from_slice(piece);
+            reader.arrived(piece.len());
+            loop {
+                let event = match reader.next() {
+                    Ok(Some(event)) => event,
+                    Ok(None) => break,
+                    Err(code) => {
+                        // This puts the head at the beginning.
+                        reader.room();
+                        let head = reader.bytes(&(0..2));
+                        let long = head[0] & 0x0f >= 8 && head[1] & 0x7f > 125;
+                        return (seen, Some(code.into()), long);
+                    }
+                };
+                match event {
+                    Event::Part {
+                        text,
+                        last,
+                        payload,
+                    } => {
+                        open.extend_from_slice(reader.bytes(&payload));
+                        if last {
+                            seen.push(Seen::Data(text, std::mem::take(&mut open)));
+                        }
+                    }
+                    Event::Ping(p) => seen.push(Seen::Ping(reader.bytes(&p).to_vec())),
+                    Event::Pong(p) => seen.push(Seen::Pong(reader.bytes(&p).to_vec())),
+                    Event::Close(p) => match closed_with(reader.bytes(&p)) {
+                        Ok(frame) => {
+                            let frame = frame.map(|f| (f.code.into(), f.reason.to_string()));
+                            seen.push(Seen::Close(frame));
+                            return (seen, None, false);
+                        }
+                        Err(code) => return (seen, Some(code.into()), false),
+                    },
+                }
+            }
+        }
+        (seen, None, false)
+    }
+
+    /// The same of the library. The last value says that it had not enough
+    /// bytes for a verdict.
+    fn theirs(masked: bool, bytes: &[u8]) -> (Vec<Seen>, Option<u16>, bool) {
+        use tokio_tungstenite::tungstenite::{Error, WebSocket, error::CapacityError};
+        struct Stream<'a>(&'a [u8]);
+        impl io::Read for Stream<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                io::Read::read(&mut self.0, buf)
+            }
+        }
+        impl io::Write for Stream<'_> {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let role = if masked { Role::Server } else { Role::Client };
+        let config = WebSocketConfig::default().max_frame_size(Some(1 << 20));
+        let mut socket = WebSocket::from_raw_socket(Stream(bytes), role, Some(config));
+        let mut seen = vec![];
+        loop {
+            seen.push(match socket.read() {
+                Ok(Message::Text(t)) => Seen::Data(true, t.as_bytes().to_vec()),
+                Ok(Message::Binary(b)) => Seen::Data(false, b.to_vec()),
+                Ok(Message::Ping(b)) => Seen::Ping(b.to_vec()),
+                Ok(Message::Pong(b)) => Seen::Pong(b.to_vec()),
+                // It puts this in the place of a code that is not allowed.
+                Ok(Message::Close(Some(f))) if f.reason.as_str() == "Protocol violation" => {
+                    return (seen, Some(1002), false);
+                }
+                Ok(Message::Close(f)) => {
+                    let frame = f.map(|f| (f.code.into(), f.reason.to_string()));
+                    seen.push(Seen::Close(frame));
+                    return (seen, None, false);
+                }
+                Ok(Message::Frame(_)) => unreachable!(),
+                Err(Error::Utf8(_)) => return (seen, Some(1007), false),
+                Err(Error::Capacity(CapacityError::MessageTooLong { .. })) => {
+                    return (seen, None, true);
+                }
+                Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)) => {
+                    return (seen, None, true);
+                }
+                Err(Error::Protocol(_)) => return (seen, Some(1002), false),
+                Err(error) => panic!("{error:?}"),
+            });
+        }
+    }
+
+    /// Bytes that are nearly a good stream are read as the library reads them.
+    #[test]
+    fn hostile_bytes_are_read_as_the_library_reads_them() {
+        let cases: u64 = std::env::var("FRAME_CASES").map_or(20_000, |n| n.parse().unwrap());
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as usize % below
+        };
+        let (mut good, mut faults, mut short, mut strict) = (0, 0, 0, 0);
+        for case in 0..cases {
+            let masked = random(2) == 0;
+            let mut bytes = Vec::new();
+            let mut open = false;
+            for _ in 0..=random(8) {
+                let sort = [0, 1, 1, 2, 8, 9, 10][random(7)];
+                let mut sort = if sort < 3 && open { 0 } else { sort };
+                if sort == 0 && !open {
+                    sort = 1;
+                }
+                let mut last = random(2) == 0;
+                if sort >= 8 {
+                    last = true;
+                } else {
+                    open = !last;
+                }
+                let size = [0, 1, 2, 5, 60, 125, 126, 300][random(8)];
+                let size = if sort >= 8 { size.min(125) } else { size };
+                let mut payload: Vec<u8> = match random(4) {
+                    0 => (0..size).map(|_| random(256) as u8).collect(),
+                    _ => "a\u{e4}\u{20ac}\u{1f980}"
+                        .bytes()
+                        .cycle()
+                        .take(size)
+                        .collect(),
+                };
+                if sort == 8 && size >= 2 {
+                    let code = [
+                        1000, 1001, 1004, 1005, 1006, 1011, 1015, 2999, 3000, 5000, 0,
+                    ];
+                    payload[..2].copy_from_slice(&u16::to_be_bytes(code[random(11)]));
+                }
+                let key = masked.then(|| std::array::from_fn(|_| random(256) as u8));
+                let at = bytes.len();
+                // Any form of the length, not the shortest only.
+                let bit = if masked { 0x80 } else { 0 };
+                match if sort >= 8 { 0 } else { random(12) } {
+                    0..=9 => frames::write(&mut bytes, Sort::Binary, last, key, &payload),
+                    form => {
+                        bytes.push(if last { 0x80 } else { 0 });
+                        bytes.push(bit | (form + 116) as u8);
+                        let long = (size as u64).to_be_bytes();
+                        bytes.extend_from_slice(if form == 10 { &long[6..] } else { &long });
+                        bytes.extend(key.iter().flatten());
+                        let mask = key.unwrap_or_default();
+                        bytes.extend(payload.iter().zip(mask.iter().cycle()).map(|(b, k)| b ^ k));
+                    }
+                }
+                bytes[at] = bytes[at] & 0xf0 | sort;
+                // Faults in the head.
+                if random(12) == 0 {
+                    bytes[at + random(2)] ^= 1 << random(8);
+                }
+            }
+            if random(4) == 0 {
+                let at = random(bytes.len());
+                bytes[at] = random(256) as u8;
+            }
+            // So that nearly every frame has an end.
+            bytes.resize(bytes.len() + [0, 1000][random(2)], 0);
+            let piece = [1, 3, 100, 16_000][random(4)];
+            let (mine, code, long) = ours(masked, &bytes, piece);
+            let (library, wanted, unfinished) = theirs(masked, &bytes);
+            if long && code == Some(1002) {
+                assert!(library.starts_with(&mine), "case {case}: {bytes:x?}");
+                strict += 1;
+                continue;
+            }
+            // We see a fault at its first byte, the library after the frame
+            // or the message: what it still gives before must be the same.
+            assert_eq!(mine, library, "case {case}: {code:?} {wanted:?} {bytes:x?}");
+            if unfinished {
+                short += 1;
+            } else {
+                assert_eq!(code.is_some(), wanted.is_some(), "case {case}: {bytes:x?}");
+                // A bad text may stand before a broken head.
+                assert!(
+                    code == wanted || code == Some(1007),
+                    "case {case}: {bytes:x?}"
+                );
+                *if code.is_some() {
+                    &mut faults
+                } else {
+                    &mut good
+                } += 1;
+            }
+        }
+        println!("{good} good, {faults} faults, {short} unfinished, {strict} strict");
+        assert!(good > cases / 50 && faults > cases / 50);
     }
 }
