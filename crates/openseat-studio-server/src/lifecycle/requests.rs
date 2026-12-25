@@ -7,8 +7,8 @@ use openseat_studio_auth::{Admitted, Origin};
 use openseat_studio_launch::{Capabilities, DynLauncher, Protection};
 use openseat_studio_proxy::Resume;
 use openseat_studio_store::model::{
-    IntentChange, KeptAnswer, NewSession, ObjectChange, Page, SessionChange, SessionFilter,
-    SessionObject, Step,
+    ContentCookie, IntentChange, KeptAnswer, NewSession, ObjectChange, Page, SessionChange,
+    SessionFilter, SessionObject, Step,
 };
 use openseat_studio_types::api::{ForceDeleted, SessionView, StartSession};
 use openseat_studio_types::audit::{Actor, ActorKind, AuditKind, NewAuditEvent, Outcome};
@@ -489,7 +489,7 @@ impl Lifecycle {
             identity: Some(identity),
             ..ObjectChange::default()
         });
-        resume.end_content_access = Some("resume".to_owned());
+        resume.end_content_access = Some(ContentCookie::RESUMED.to_owned());
         resume.revoke_agent = true;
         let counting = self.counting.lock().await;
         self.has_room(session.spec.owner, Some(session.id)).await?;
@@ -538,7 +538,7 @@ impl Lifecycle {
             };
             let step = Step::Transition(Transition::for_stop(session.state)?, plain(reason));
             let mut stop = change(session, step, actor);
-            stop.end_content_access = Some("stop".to_owned());
+            stop.end_content_access = Some(ContentCookie::STOPPED.to_owned());
             let event = asker
                 .event_of(kind, Outcome::Success, session)
                 .with("generation", session.generation)

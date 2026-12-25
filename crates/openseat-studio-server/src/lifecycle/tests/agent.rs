@@ -79,6 +79,10 @@ impl World {
 #[tokio::test]
 async fn a_silent_agent_fails_the_session_and_its_return_brings_it_back() {
     let mut served = Served::new("100ms").await;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let heard = told.clone();
+    let hear = move |id| lock(&heard).push(id);
+    served.world.life.on_left_running(hear);
     assert_eq!(served.agent.closed().await, "normal");
     served.gone().await;
     let world = &served.world;
@@ -90,6 +94,8 @@ async fn a_silent_agent_fails_the_session_and_its_return_brings_it_back() {
     let failed = served.now().await;
     assert_eq!(failed.state, SessionState::Failed);
     assert_eq!(failed.reason.code, Reason::AgentUnreachable);
+    // The proxy learns at once of an end that no request asked for.
+    assert_eq!(*lock(&told), [failed.id]);
     assert_eq!(world.objects().await.len(), 1);
     assert_eq!(world.count("stop") + world.count("delete"), 0);
 
@@ -100,6 +106,7 @@ async fn a_silent_agent_fails_the_session_and_its_return_brings_it_back() {
     let back = served.now().await;
     assert_eq!(back.state, SessionState::Running);
     assert_eq!(back.reason.code, Reason::AgentReconnected);
+    assert_eq!(lock(&told).len(), 1);
     assert!(world.life.signals(&back).agent_connected);
 }
 

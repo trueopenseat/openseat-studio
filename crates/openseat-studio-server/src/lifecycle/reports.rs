@@ -188,12 +188,9 @@ impl Lifecycle {
     }
 
     async fn product_ended(&self, id: SessionId, generation: u32, exit: &ExitReport) -> Result<()> {
-        let how = match (exit.reason, exit.code, &exit.signal) {
-            (Some(ExitReason::ReadinessTimeout), ..) => {
-                "It did not become ready in time.".to_owned()
-            }
-            (None, Some(code), _) => format!("Its exit code was {code}."),
-            (None, None, Some(signal)) => {
+        let how = match (exit.code, &exit.signal) {
+            (Some(code), _) => format!("Its exit code was {code}."),
+            (None, Some(signal)) => {
                 // The text comes from the session, so it is held to a name.
                 let name: String = signal
                     .chars()
@@ -202,9 +199,14 @@ impl Lifecycle {
                     .collect();
                 format!("The signal {name} ended it.")
             }
-            (None, None, None) => String::new(),
+            (None, None) => String::new(),
         };
-        let reason = Reason::ProductExited;
+        // A product that was ended because it was never ready did not end by
+        // itself.
+        let reason = match exit.reason {
+            Some(ExitReason::ReadinessTimeout) => Reason::StartTimeout,
+            None => Reason::ProductExited,
+        };
         let detail = format!("{} {how}", reason.sentence());
         let detail = detail.trim_end();
         loop {
@@ -220,7 +222,7 @@ impl Lifecycle {
                     self.log_note(&session, detail.to_owned()).await;
                     Transition::T5
                 }
-                SessionState::Running => Transition::T10,
+                SessionState::Running if reason == Reason::ProductExited => Transition::T10,
                 // It was asked to end, or the end is known.
                 _ => return Ok(()),
             };

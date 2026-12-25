@@ -49,6 +49,16 @@ fn only(more: &str) -> (ErrorCode, String) {
     found.into_iter().next().unwrap()
 }
 
+/// AT-LNCH-06-3, the part of the file.
+#[test]
+fn an_unknown_role_is_an_error_that_names_its_key() {
+    let (code, text) = only(
+        "[[backends]]\nname = \"host\"\nkind = \"systemd\"\ndefault = true\nallow_roles = [\"operator\"]",
+    );
+    assert_eq!(code, ErrorCode::ConfigBadValue);
+    assert!(text.contains("allow_roles"), "{text}");
+}
+
 #[test]
 fn a_small_file_gives_every_default() {
     let c = Config::parse(SMALL).unwrap();

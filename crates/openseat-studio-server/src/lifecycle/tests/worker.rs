@@ -388,5 +388,5 @@ async fn a_product_that_is_never_ready_ends_the_start() {
     world.say(&session, frame).await;
     let failed = world.session(session.id).await;
     assert_eq!(failed.state, SessionState::Failed);
-    assert!(failed.reason.detail.contains("ready in time"));
+    assert_eq!(failed.reason, plain(Reason::StartTimeout));
 }

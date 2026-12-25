@@ -92,6 +92,13 @@ impl App {
             channels: agents.clone(),
             ladder: Ladder::of(&config),
         }));
+        // The proxy holds the lifecycle, so this way back must not hold it.
+        let told = Arc::downgrade(&proxy);
+        lifecycle.on_left_running(move |id| {
+            if let Some(proxy) = told.upgrade() {
+                proxy.access_changed(openseat_studio_proxy::Changed::Session(id));
+            }
+        });
         let auth = Auth::new(config.clone(), store.clone(), clock.clone());
         Self {
             config,

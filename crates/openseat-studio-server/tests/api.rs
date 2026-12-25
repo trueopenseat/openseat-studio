@@ -249,6 +249,57 @@ async fn at_accs_03_9_reads_of_an_administrator_are_audited() {
     }
 }
 
+/// The output of the product is the owner's alone; what the start of the
+/// session said is for an administrator too, and the read is audited.
+#[tokio::test]
+async fn at_sess_06_2_and_3_an_administrator_reads_start_up_logs_only() {
+    let studio = Studio::prepare(|_| {}).await;
+    let (ana, adm) = (
+        studio.person("ana", false).await,
+        studio.person("adm", true).await,
+    );
+    let id = studio.running(&ana).await;
+    let now = studio.app.clock.now();
+    let line = json!([{"at": now, "stream": "stderr", "text": "unit started"}]);
+    // A test program is short, so its few statements may stay.
+    let sql = Box::leak(
+        format!(
+            "INSERT INTO session_startup_log (session_id, generation, tail, truncated, updated_at)
+             VALUES ('{id}', 1, '{line}', 0, {})",
+            now.millis()
+        )
+        .into_boxed_str(),
+    );
+    studio.store.seed(sql).await.unwrap();
+
+    // Without a source it is the one of a running session, `runtime`.
+    for query in ["?source=runtime", ""] {
+        let path = format!("{}/logs{query}", at(id));
+        let reply = studio.ask(browser(&adm, "GET", &path)).await;
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (403, "access.denied")
+        );
+    }
+    let path = format!("{}/logs?source=startup", at(id));
+    let reply = studio.ask(browser(&adm, "GET", &path)).await;
+    assert_eq!(reply.status, 200, "{}", reply.text);
+    assert_eq!(reply.json()["lines"][0]["text"], "unit started");
+    // The read of the owner is no event.
+    let own = studio.ask(browser(&ana, "GET", &path)).await;
+    assert_eq!(own.json()["lines"], reply.json()["lines"]);
+
+    let viewed = studio.events(&["session.viewed"]).await;
+    assert_eq!(viewed.len(), 3);
+    for event in &viewed[..2] {
+        is_by(event, &adm, Outcome::Denied, Some("access.denied"));
+        assert_eq!(event.detail["requested"], "product_output");
+    }
+    is_by(&viewed[2], &adm, Outcome::Success, Some("launch_log"));
+    assert_eq!(viewed[2].detail["log_source"], "startup");
+    assert_eq!(viewed[2].detail["owner"], json!(ana.id));
+}
+
 #[tokio::test]
 async fn at_accs_03_10_an_unknown_id_is_refused_and_audited() {
     let studio = Studio::prepare(|_| {}).await;

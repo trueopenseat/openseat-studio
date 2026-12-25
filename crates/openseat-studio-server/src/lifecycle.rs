@@ -47,7 +47,7 @@ use openseat_studio_types::session::{
 use openseat_studio_types::time::{Clock, Timestamp};
 use people::{Directory, People};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, watch};
 
@@ -111,6 +111,8 @@ pub struct Lifecycle {
     running: watch::Sender<bool>,
     /// A write found another holder of the lease.
     lost: Notify,
+    /// Who is told of a session that runs no more.
+    left_running: OnceLock<Box<dyn Fn(SessionId) + Send + Sync>>,
     memory: Mutex<Memory>,
     /// One start or resume counts the sessions of its owner at a time, so
     /// that two of them cannot take one place.
@@ -222,6 +224,7 @@ impl Lifecycle {
             ending: watch::Sender::new(false),
             running: watch::Sender::new(false),
             lost: Notify::new(),
+            left_running: OnceLock::new(),
             memory: Mutex::default(),
             counting: tokio::sync::Mutex::default(),
             capabilities: Mutex::default(),
@@ -237,6 +240,13 @@ impl Lifecycle {
     #[must_use]
     pub fn active(&self) -> watch::Receiver<bool> {
         self.active.subscribe()
+    }
+
+    /// Has `tell` called after each committed change that takes a session out
+    /// of `running`, whoever asked for it, so that open connections do not
+    /// wait for their next check. The first call counts.
+    pub fn on_left_running(&self, tell: impl Fn(SessionId) + Send + Sync + 'static) {
+        let _ = self.left_running.set(Box::new(tell));
     }
 
     /// What is known about a session beside its record.
@@ -316,7 +326,16 @@ impl Lifecycle {
             );
         }
         let now = self.now();
-        self.watched(self.parts.store.change_session(change, events, now).await)
+        let written = self.watched(self.parts.store.change_session(change, events, now).await)?;
+        if session.state == SessionState::Running
+            && written
+                .as_ref()
+                .is_some_and(|s| s.state != SessionState::Running)
+            && let Some(tell) = self.left_running.get()
+        {
+            tell(session.id);
+        }
+        Ok(written)
     }
 
     /// Every session of these states, page by page.
