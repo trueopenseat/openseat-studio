@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use openseat_studio_proxy::framing::FramingWatch;
 use openseat_studio_proxy::{Changed, Peer};
-use openseat_studio_types::error::ErrorCode;
+use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::id::RequestId;
 use openseat_studio_types::secret::ApiToken;
 use std::sync::atomic::Ordering;
@@ -460,10 +460,14 @@ async fn a_store_that_cannot_be_read_admits_nobody() {
 async fn without_an_agent_there_is_no_way() {
     let (studio, _, session, cookie) = opened().await;
     let ask = || get(&session.host(), "/").cookie(&cookie).send(&studio);
-    studio.product.manner.lock().unwrap().refuse = Some(ErrorCode::AgentNotConnected);
+    studio.product.manner.lock().unwrap().refuse = Some(Error::of(ErrorCode::AgentNotConnected));
     ask().await.assert(503, "agent.not_connected");
-    studio.product.manner.lock().unwrap().refuse = Some(ErrorCode::AgentStreamRefused);
+    studio.product.manner.lock().unwrap().refuse = Some(Error::of(ErrorCode::AgentStreamRefused));
     ask().await.assert(502, "agent.stream_refused");
+    // At the limit of streams the session is there and out of reach.
+    let full = Error::of(ErrorCode::AgentStreamRefused).with("reason", "limit_reached");
+    studio.product.manner.lock().unwrap().refuse = Some(full);
+    ask().await.assert(503, "agent.not_connected");
     *studio.product.manner.lock().unwrap() = Manner {
         hang: true,
         ..Manner::default()
@@ -471,7 +475,7 @@ async fn without_an_agent_there_is_no_way() {
     let clock = Hold::clock();
     let asked = async {
         eventually("the agent is asked", || {
-            studio.product.opened.lock().unwrap().len() == 3
+            studio.product.opened.lock().unwrap().len() == 4
         })
         .await;
         clock.pass(11).await;

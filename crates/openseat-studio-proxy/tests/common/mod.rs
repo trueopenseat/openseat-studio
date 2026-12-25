@@ -17,7 +17,7 @@ use openseat_studio_store::model::AuditFilter;
 use openseat_studio_store::{SqliteStore, Store};
 use openseat_studio_types::agent::{StreamOpen, StreamTarget};
 use openseat_studio_types::config::Config;
-use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::error::{Error, Result};
 use openseat_studio_types::id::{RequestId, SessionId, SignInSessionId, UserId};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::Secret;
@@ -72,8 +72,8 @@ impl Seen {
 /// How the fake agent and its product behave.
 #[derive(Clone, Debug, Default)]
 pub struct Manner {
-    /// The agent refuses each stream with this code.
-    pub refuse: Option<ErrorCode>,
+    /// The agent refuses each stream with this error.
+    pub refuse: Option<Error>,
     /// The agent never answers.
     pub hang: bool,
     /// The socket of a real product, which then answers.
@@ -118,8 +118,8 @@ impl Channels for Agents {
             if manner.hang {
                 std::future::pending::<()>().await;
             }
-            if let Some(code) = manner.refuse {
-                return Err(Error::of(code));
+            if let Some(error) = manner.refuse {
+                return Err(error);
             }
             if let Some(socket) = manner.socket {
                 let stream = tokio::net::UnixStream::connect(socket).await.unwrap();

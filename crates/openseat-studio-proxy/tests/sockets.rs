@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use futures_util::{SinkExt, StreamExt};
 use openseat_studio_proxy::Changed;
-use openseat_studio_types::error::ErrorCode;
+use openseat_studio_types::error::{Error, ErrorCode};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -205,7 +205,7 @@ async fn a_handshake_that_the_product_fails_opens_nothing() {
     );
     ask().await.assert(502, "proxy.upstream_invalid");
     *studio.product.manner.lock().unwrap() = Manner {
-        refuse: Some(ErrorCode::AgentNotConnected),
+        refuse: Some(Error::of(ErrorCode::AgentNotConnected)),
         ..Manner::default()
     };
     ask().await.assert(503, "agent.not_connected");

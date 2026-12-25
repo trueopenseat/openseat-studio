@@ -17,7 +17,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Body as _;
 use hyper_util::rt::TokioIo;
 use openseat_studio_store::model::{ContentCookie, ContentQuery, FlowStep, FlowStepKind};
-use openseat_studio_types::agent::{StreamOpen, StreamTarget};
+use openseat_studio_types::agent::{RefusalReason, StreamOpen, StreamTarget};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::{RequestId, SessionId, SignInSessionId};
@@ -238,7 +238,19 @@ async fn open_stream(
         path: grant.socket(),
     };
     let open = StreamOpen { target, request_id };
-    core.parts.channels.open(grant.parties.session, open).await
+    let opened = core.parts.channels.open(grant.parties.session, open).await;
+    opened.map_err(|error| {
+        // At the limit of streams the product is out of reach for a moment,
+        // which is no refusal of its own (part 41).
+        let reason = error.detail.get("reason").and_then(Value::as_str);
+        if error.code == ErrorCode::AgentStreamRefused
+            && reason == Some(RefusalReason::LimitReached.as_str())
+        {
+            no_agent()
+        } else {
+            error
+        }
+    })
 }
 
 /// An admitted upgrade: the stream, the handshake with the product, and only
