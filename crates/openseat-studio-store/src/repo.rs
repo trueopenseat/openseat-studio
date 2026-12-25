@@ -2,7 +2,7 @@
 //! code; `store.unavailable` is the store's own.
 
 use crate::model::*;
-use openseat_studio_types::audit::{AuditEvent, NewAuditEvent};
+use openseat_studio_types::audit::{Actor, AuditEvent, NewAuditEvent};
 use openseat_studio_types::error::{Error, Result};
 use openseat_studio_types::id::{
     AgentCredentialId, AuditEventId, DeviceGrantId, InstallationId, InstanceId, LoginIdentityId,
@@ -83,33 +83,51 @@ repository! {
         fn link_identity(identity: LoginIdentity, events: Events, now: Timestamp) -> ();
         /// Removes one. The last one stays.
         fn unlink_identity(user: UserId, identity: LoginIdentityId, events: Events, now: Timestamp) -> ();
-        /// Sets a password and ends the sign-in sessions of the user but one.
-        fn set_password(identity: LoginIdentityId, password: NewPassword, keep: Option<SignInSessionId>, events: Events, now: Timestamp) -> ();
+        /// Sets a password. One that its owner chose also ends the live
+        /// sign-in sessions of the user and revokes the tokens; a one-time
+        /// password ends nothing until its owner has used it.
+        fn set_password(change: PasswordChange, events: Events, now: Timestamp) -> ();
+        /// Replaces the hash of an unchanged password. Nothing happens where
+        /// the stored hash is not `old` any more.
+        fn rehash_password(identity: LoginIdentityId, old: String, new: String) -> ();
         /// Removes a user and writes the tombstone, with everything that
         /// DATA-05 puts into the same transaction.
-        fn delete_user(tombstone: DeletedUser, events: Events, now: Timestamp) -> ();
+        fn delete_user(user: UserId, actor: Actor, grace: std::time::Duration, events: Events, now: Timestamp) -> DeletedUser;
         /// The tombstone of a deleted user.
         fn deleted_user(id: UserId) -> Option<DeletedUser>;
     }
 
     /// Browser sign-ins, their counters and their single steps.
     trait SignIns {
-        /// Adds a sign-in session; above `most` live ones the oldest ends.
-        fn create_sign_in(session: SignInSession, id_hash: SecretHash, most: u32, events: Events, now: Timestamp) -> ();
+        /// Adds a sign-in session with its roles and groups, and names the
+        /// roles in the first event. The session of the same browser ends,
+        /// and above `most` live ones the oldest. A user who is disabled is
+        /// `auth.not_permitted`, and a password that was changed since it was
+        /// checked is `auth.invalid_credentials`.
+        fn create_sign_in(new: NewSignIn, events: Events, now: Timestamp) -> SignInSession;
         /// The sign-in session of a cookie, also an ended one.
         fn sign_in(id_hash: SecretHash) -> Option<(SignInSession, User)>;
         /// Moves the idle end of a session.
         fn touch_sign_in(id: SignInSessionId, last_active_at: Timestamp, expires_at: Timestamp) -> ();
-        /// Ends one session of a user, and its content cookies.
-        fn end_sign_in(user: UserId, id: SignInSessionId, reason: String, events: Events, now: Timestamp) -> bool;
-        /// Ends every session of a user.
+        /// Ends one session of a user, and its content cookies. `None` where
+        /// the user has no such session, `false` where it had ended.
+        fn end_sign_in(user: UserId, id: SignInSessionId, reason: String, events: Events, now: Timestamp) -> Option<bool>;
+        /// Ends every live session of a user. The one event that is given is
+        /// written for each of them.
         fn end_sign_ins(user: UserId, reason: String, events: Events, now: Timestamp) -> u32;
         /// The live sessions of a user, the newest first.
         fn sign_ins(user: UserId, now: Timestamp, page: Page<SignInSessionId>) -> Vec<SignInSession>;
-        /// The failures that a counter holds.
-        fn failures(kind: ThrottleKind, subject: String) -> Vec<Timestamp>;
-        /// Adds a failure and drops those before `keep_from`.
-        fn add_failure(kind: ThrottleKind, subject: String, at: Timestamp, keep_from: Timestamp) -> Vec<Timestamp>;
+        /// Computes the stored end of every session that has not ended again,
+        /// for limits that may have changed.
+        fn recompute_sign_in_ends(idle: std::time::Duration, max: std::time::Duration) -> ();
+        /// Counts an attempt in every counter at once, before it is judged.
+        /// Where one of them says to wait, the answer is the seconds and
+        /// nothing is counted (SIGN-11).
+        fn reserve_attempt(counters: Vec<Counter>, now: Timestamp) -> Option<u64>;
+        /// Takes back what [`SignIns::reserve_attempt`] counted at `at`.
+        fn undo_attempt(counters: Vec<Counter>, at: Timestamp) -> ();
+        /// Counts a failure that nothing delays.
+        fn add_failure(counter: Counter, at: Timestamp) -> ();
         /// Forgets the failures of a counter.
         fn clear_failures(kind: ThrottleKind, subject: String) -> ();
         /// Keeps a step.
@@ -124,10 +142,13 @@ repository! {
 
     /// API tokens and the device flow.
     trait Tokens {
-        /// Adds a token. Above `most` live ones it is `request.invalid`.
-        fn create_token(token: ApiTokenRow, most: u32, events: Events, now: Timestamp) -> ();
-        /// The token of an id with its owner.
-        fn token(id: ApiTokenId) -> Option<(ApiTokenRow, User)>;
+        /// Adds a token, unless the owner has `most` live ones.
+        fn create_token(token: ApiTokenRow, most: u32, events: Events, now: Timestamp) -> TokenAdded;
+        /// The token of an id with its owner, and whether the owner is an
+        /// administrator now, by hand or by a live sign-in session.
+        fn token(id: ApiTokenId, now: Timestamp) -> Option<(ApiTokenRow, User, bool)>;
+        /// How many live tokens a user has.
+        fn live_tokens(user: UserId, now: Timestamp) -> u32;
         /// Notes a use.
         fn touch_token(id: ApiTokenId, at: Timestamp) -> ();
         /// Revokes a token of a user. `false` where it was revoked before.
@@ -135,18 +156,19 @@ repository! {
         /// The tokens of a user, the newest first.
         fn tokens(user: UserId, page: Page<ApiTokenId>) -> Vec<ApiTokenRow>;
         /// Adds a device grant, within a cap for all and one for an address.
-        fn create_grant(grant: DeviceGrant, most: u32, most_of_address: u32, now: Timestamp) -> ();
-        /// The grant of a device code.
-        fn grant_of_device(device_code_hash: SecretHash) -> Option<DeviceGrant>;
+        /// `false` where another pending grant has the user code.
+        fn create_grant(grant: DeviceGrant, most: u32, most_of_address: u32, now: Timestamp) -> bool;
+        /// The grant of a device code, and whether this poll came too early.
+        /// The poll is noted, and an early one makes the interval longer.
+        fn poll_grant(device_code_hash: SecretHash, now: Timestamp) -> Option<(DeviceGrant, bool)>;
         /// The pending grant of a user code.
         fn grant_of_code(user_code: String, now: Timestamp) -> Option<DeviceGrant>;
         /// Approves or denies a pending grant. `false` where it is not
         /// pending any more.
         fn decide_grant(id: DeviceGrantId, approver: UserId, approve: bool, events: Events, now: Timestamp) -> bool;
-        /// Notes a poll and the interval from then on.
-        fn note_poll(id: DeviceGrantId, at: Timestamp, interval_secs: u32) -> ();
-        /// Turns an approved grant into a token, once.
-        fn consume_grant(id: DeviceGrantId, token: ApiTokenRow, most: u32, events: Events, now: Timestamp) -> bool;
+        /// Turns an approved grant into a token, once. Where the approver may
+        /// not have the token any more, the grant ends as denied.
+        fn consume_grant(id: DeviceGrantId, token: ApiTokenRow, most: u32, events: Events, now: Timestamp) -> TokenAdded;
     }
 
     /// The host accounts of users.

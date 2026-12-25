@@ -1,0 +1,212 @@
+//! What slows guessing down (SIGN-11): the counters of the store, the
+//! address that is counted, and the cap on the events of refusals.
+
+use crate::{Auth, Origin};
+use openseat_studio_store::model::{Counter, ThrottleKind, ThrottleRule};
+use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
+use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::id::UserId;
+use openseat_studio_types::secret::SecretHash;
+use openseat_studio_types::time::Timestamp;
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Mutex, PoisonError};
+
+/// How long the failures of an address and of a person count, in seconds.
+const WINDOW: u64 = 600;
+/// The wrong user codes that a person may type in a window.
+const WRONG_CODES: u32 = 5;
+/// The refusals of an address in a minute that get an event of their own.
+const EVENTS_A_MINUTE: u32 = 10;
+
+/// Whether the text can be the name of a local user.
+pub(crate) fn is_user_name(text: &str) -> bool {
+    text.len() <= 64
+        && text.starts_with(|c: char| c.is_ascii_lowercase())
+        && text
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+}
+
+/// The address that is counted. One subscriber holds a whole /64 of IPv6 and
+/// could change the address at will, so all of it is one.
+pub(crate) fn counted(address: IpAddr) -> String {
+    match address.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let mut parts = v6.segments();
+            parts[4..].fill(0);
+            format!("{}/64", std::net::Ipv6Addr::from(parts))
+        }
+    }
+}
+
+/// The refusals of one address and kind in the minute that runs.
+struct Minute {
+    began: Timestamp,
+    written: u32,
+    suppressed: u32,
+}
+
+/// The refusals of the running minute.
+#[derive(Default)]
+pub(crate) struct Refusals(Mutex<HashMap<(AuditKind, String), Minute>>);
+
+impl Refusals {
+    /// Whether this refusal still gets an event of its own.
+    fn admit(&self, kind: AuditKind, address: &str, now: Timestamp) -> bool {
+        let mut minutes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let minute = minutes.entry((kind, address.to_owned())).or_insert(Minute {
+            began: now,
+            written: 0,
+            suppressed: 0,
+        });
+        if minute.written < EVENTS_A_MINUTE {
+            minute.written += 1;
+            true
+        } else {
+            minute.suppressed += 1;
+            false
+        }
+    }
+
+    /// Takes the minutes that are over, with the summaries that they need.
+    fn over(&self, now: Timestamp) -> Vec<NewAuditEvent> {
+        let mut events = Vec::new();
+        let mut minutes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        minutes.retain(|(kind, address), minute| {
+            // A clock that was set back ends the minute too.
+            if (0..60).contains(&(now.seconds() - minute.began.seconds())) {
+                return true;
+            }
+            if minute.suppressed > 0 {
+                let mut event = NewAuditEvent::new(*kind, Actor::ANONYMOUS, Outcome::Denied)
+                    .because(ErrorCode::AuthRateLimited)
+                    .with("suppressed", minute.suppressed);
+                event.source_addr = Some(address.clone());
+                events.push(event);
+            }
+            false
+        });
+        events
+    }
+}
+
+impl Auth {
+    /// The counters of a sign-in with a password.
+    pub(crate) fn password_counters(&self, name: &str, origin: Origin) -> Vec<Counter> {
+        let address = counted(origin.address);
+        let name = if is_user_name(name) {
+            name.to_owned()
+        } else {
+            // A long value that a sender chose is never kept.
+            format!("sha256:{}", SecretHash::of(name).to_hex())
+        };
+        vec![
+            Counter {
+                kind: ThrottleKind::Pair,
+                subject: format!("{name} {address}"),
+                rule: ThrottleRule::Delay {
+                    free: self.config.auth.throttle_free_failures,
+                    max_delay: self.max_delay(),
+                    window: None,
+                },
+            },
+            self.address_counter(origin),
+        ]
+    }
+
+    fn max_delay(&self) -> u64 {
+        self.config.auth.throttle_max_delay.std().as_secs().max(1)
+    }
+
+    pub(crate) fn address_counter(&self, origin: Origin) -> Counter {
+        Counter {
+            kind: ThrottleKind::Address,
+            subject: counted(origin.address),
+            rule: ThrottleRule::Delay {
+                free: self.config.auth.throttle_address_failures,
+                max_delay: self.max_delay(),
+                window: Some(WINDOW),
+            },
+        }
+    }
+
+    /// The counter of the wrong user codes of a person.
+    pub(crate) fn code_counter(user: UserId) -> Counter {
+        Counter {
+            kind: ThrottleKind::UserCode,
+            subject: user.to_string(),
+            rule: ThrottleRule::Cap {
+                most: WRONG_CODES,
+                window: WINDOW,
+            },
+        }
+    }
+
+    /// Counts an attempt before it is judged, or says how long to wait.
+    pub(crate) async fn reserve(&self, counters: &[Counter], now: Timestamp) -> Result<()> {
+        match self.store.reserve_attempt(counters.to_vec(), now).await? {
+            None => Ok(()),
+            Some(seconds) => Err(Error::of(ErrorCode::AuthRateLimited).retry_after(seconds.max(1))),
+        }
+    }
+
+    /// Writes the event of a refusal. The refusals of a delay are capped, so
+    /// that a flood of attempts cannot fill the log.
+    pub(crate) async fn record_refusal(&self, event: NewAuditEvent, origin: Origin) -> Result<()> {
+        let now = self.clock.now();
+        let mut events = self.refusals.over(now);
+        let capped = event.reason.as_deref() == Some(ErrorCode::AuthRateLimited.as_str());
+        if !capped
+            || self
+                .refusals
+                .admit(event.kind, &counted(origin.address), now)
+        {
+            events.push(event);
+        }
+        if events.is_empty() {
+            return Ok(());
+        }
+        self.store.record(events, now).await
+    }
+
+    /// Writes the summaries of the refusals that got no event of their own.
+    /// The server calls it a few times in a minute, and once at its end.
+    pub async fn write_summaries(&self) -> Result<()> {
+        let now = self.clock.now();
+        let events = self.refusals.over(now);
+        if events.is_empty() {
+            return Ok(());
+        }
+        self.store.record(events, now).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_is_counted_by_its_subscriber() {
+        for (address, expected) in [
+            ("198.51.100.7", "198.51.100.7"),
+            ("::ffff:198.51.100.7", "198.51.100.7"),
+            ("2001:db8:1:2::1", "2001:db8:1:2::/64"),
+            ("2001:db8:1:2:ffff::9", "2001:db8:1:2::/64"),
+            ("2001:db8:1:3::1", "2001:db8:1:3::/64"),
+        ] {
+            assert_eq!(counted(address.parse().unwrap()), expected);
+        }
+    }
+
+    #[test]
+    fn a_user_name_follows_its_rule() {
+        for good in ["a", "ana", "a.b_c-9", &"a".repeat(64)] {
+            assert!(is_user_name(good), "{good}");
+        }
+        for bad in ["", "Ana", "9a", ".a", "a b", "a\n", "é", &"a".repeat(65)] {
+            assert!(!is_user_name(bad), "{bad:?}");
+        }
+    }
+}

@@ -1,5 +1,5 @@
 use super::*;
-use crate::repo::{Audit, Installation, Users};
+use crate::repo::{Audit, Installation};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::id::InstanceId;
 
@@ -144,18 +144,6 @@ async fn events_are_numbered_in_order_and_never_changed() {
             "{sql}"
         );
     }
-    store.close().await;
-}
-
-#[tokio::test]
-async fn a_query_that_is_not_written_is_a_failure() {
-    let dir = Dir::new();
-    let store = dir.open().await.unwrap();
-    let error = store
-        .user(openseat_studio_types::id::UserId::new())
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::InternalUnexpected);
     store.close().await;
 }
 

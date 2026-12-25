@@ -11,14 +11,14 @@ pub mod request;
 mod sessions;
 mod users;
 
-use crate::App;
+use crate::{App, Client};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, any, on};
 use http::{HeaderValue, StatusCode, header};
-use openseat_studio_auth::Admitted;
+use openseat_studio_auth::{Admitted, Origin};
 use openseat_studio_types::api::Problem;
 use openseat_studio_types::authz::{Access, Target};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
@@ -137,6 +137,17 @@ fn request_id(extensions: &http::Extensions) -> RequestId {
         .unwrap_or_else(RequestId::new)
 }
 
+/// Where a request comes from. The listener says so for every request. Without
+/// it all callers would share one limit, so there is no value to fall back to.
+pub fn origin(extensions: &http::Extensions) -> Result<Origin> {
+    let client = extensions.get::<Client>();
+    let client = client.ok_or_else(|| Error::of(ErrorCode::InternalUnexpected))?;
+    Ok(Origin {
+        address: client.address,
+        request_id: request_id(extensions),
+    })
+}
+
 const fn filter(method: Method) -> MethodFilter {
     match method {
         Method::Get => MethodFilter::GET,
@@ -165,7 +176,7 @@ async fn serve(
     let answer = async {
         let who = match operation.access {
             Access::Public => None,
-            _ => Some(admit(&app, &head.headers).await?),
+            _ => Some(admit(&app, &head.headers, origin(&head.extensions)?).await?),
         };
         let mut call = Call::new(operation, request_id, who, path, head, body);
         call.studio_origin = app.config.studio_origin();
@@ -205,13 +216,13 @@ fn with_id(mut response: Response, request_id: RequestId) -> Response {
 /// Finds out who asks: a token in `Authorization`, else the cookie of a
 /// browser. Whether they may is decided by the area with
 /// `openseat_studio_types::authz::authorize`.
-pub async fn admit(app: &App, headers: &http::HeaderMap) -> Result<Admitted> {
+pub async fn admit(app: &App, headers: &http::HeaderMap, origin: Origin) -> Result<Admitted> {
     if let Some(value) = headers.get(header::AUTHORIZATION) {
         let second = headers.get_all(header::AUTHORIZATION).iter().nth(1);
         let token = value.to_str().ok().and_then(|v| v.strip_prefix("Bearer "));
         let token = token.filter(|_| second.is_none());
         let token = token.ok_or_else(|| Error::of(ErrorCode::AuthInvalidToken))?;
-        return app.auth.admit_token(&Secret::new(token)).await;
+        return app.auth.admit_token(&Secret::new(token), origin).await;
     }
     let mut found = headers
         .get_all(header::COOKIE)
@@ -349,6 +360,12 @@ mod tests {
                 assert!(response.headers().contains_key(REQUEST_ID_HEADER));
             }
         }
+        // A request without its client is a defect, not an unknown address.
+        let request = Request::get("/api/v1/me").header("authorization", "Bearer x");
+        let request = request.body(Body::empty()).unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status().as_u16(), 500);
+
         // AT-INTF-04-2: what no row names is refused, and an unknown version
         // by its name.
         for (method, path, code) in [
