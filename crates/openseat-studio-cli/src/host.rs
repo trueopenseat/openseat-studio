@@ -3,6 +3,7 @@
 
 use crate::client::show;
 use crate::output::{Failure, Form, Result, clean, confirm, opt, say, say_json, table};
+use openseat_studio_auth::identity::{Accounts, ChildLookup, Clearer};
 use openseat_studio_auth::{Auth, By, NewUser};
 use openseat_studio_server::lifecycle::DryRun;
 use openseat_studio_server::{check, serve};
@@ -243,8 +244,16 @@ pub async fn run(command: Command, json: bool) -> Result<()> {
             }
             Ok(())
         }
-        Command::Identity(Identity::ClearPin { .. }) => {
-            Err(Error::unfinished("The command identity clear-pin").into())
+        Command::Identity(Identity::ClearPin {
+            user,
+            backend,
+            reason,
+            file,
+        }) => {
+            let studio = Studio::open(&file).await?;
+            let done = studio.clear_pin(&user, &backend, &reason, form).await;
+            studio.store.close().await;
+            done
         }
         Command::ResolveIdentity { name } => {
             // The name service may block this process. The parent ends it.
@@ -296,6 +305,7 @@ fn dry_run(run: &DryRun) -> String {
 
 /// The store of this host, beside a server that may run.
 struct Studio {
+    config: Arc<Config>,
     auth: Auth,
     store: SqliteStore,
 }
@@ -315,10 +325,33 @@ impl Studio {
         }
         let store = SqliteStore::open_beside(path, config.store.busy_timeout.std()).await?;
         let shared: Arc<dyn Store> = Arc::new(store.clone());
+        let config = Arc::new(config);
         Ok(Self {
-            auth: Auth::new(Arc::new(config), shared, Arc::new(SystemClock)),
+            auth: Auth::new(config.clone(), shared, Arc::new(SystemClock)),
+            config,
             store,
         })
+    }
+
+    /// Clears a pin. The right to the store is the right to do it (DL-083).
+    async fn clear_pin(&self, name: &str, backend: &str, reason: &str, form: Form) -> Result<()> {
+        let (user, mut pins) = self.find(name).await?;
+        // Nothing is looked up here: the next start does that.
+        let lookup = ChildLookup {
+            program: PathBuf::new(),
+            timeout: self.config.identity.lookup_timeout.std(),
+        };
+        let accounts = Accounts::new(
+            self.config.clone(),
+            Arc::new(self.store.clone()),
+            Arc::new(SystemClock),
+            Arc::new(lookup),
+        );
+        accounts
+            .clear_pin(Clearer::Command, user, backend, reason, None)
+            .await?;
+        pins.retain(|pin| pin.backend != backend);
+        self.show(self.auth.present(user).await?, pins, form).await
     }
 
     /// Finds the user of a change, with the pins, which the change leaves as

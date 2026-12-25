@@ -448,32 +448,325 @@ async fn users_are_changed_beside_the_server_and_ask_it() {
     assert_eq!(status(&output), 0, "{}", text(&output.stderr));
 }
 
-/// CLI-06: the commands that answer with the user.
-#[test]
-#[ignore = "the answer needs the pins of a user, which the store does not have yet"]
-fn a_change_of_a_user_answers_with_the_user() {
-    let mut host = Host::new();
-    host.serve();
-    host.json(&["user", "add", "ana", "--admin", "--json"]);
-    host.json(&["user", "add", "bob", "--json"]);
-    for args in [
-        &["user", "disable", "ana", "--yes"][..],
-        &["user", "role", "ana", "--remove", "administrator"],
-    ] {
-        let output = host.run(args);
-        assert_eq!(status(&output), 1, "{args:?}");
-        assert!(text(&output.stderr).contains("role.last_administrator"));
+/// A server that runs, with an administrator and somebody else, both with a
+/// token, and the commands of the host beside it.
+struct Beside {
+    host: Host,
+    /// Where the server listens.
+    address: String,
+    /// The same as the client reaches it.
+    server: String,
+}
+
+/// The password that [`Host::token`] sets.
+const PASSWORD: &str = "a long enough password";
+
+impl Beside {
+    async fn new(more: &str) -> (Self, [String; 2]) {
+        let mut host = Host::new();
+        host.configure(more);
+        // The sign-in pages are asked here without TLS.
+        let file = std::fs::read_to_string(host.file()).unwrap();
+        let file = file.replace("[server]\n", "[server]\nallow_insecure_cookies = true\n");
+        std::fs::write(host.file(), file).unwrap();
+        let address = host.serve();
+        let mut tokens = Vec::new();
+        for (name, scopes) in [
+            ("ana", &[Scope::Read, Scope::Admin][..]),
+            ("bob", &[Scope::Read, Scope::Session]),
+        ] {
+            let mut args = vec!["user", "add", name, "--json"];
+            args.extend((name == "ana").then_some("--admin"));
+            let made = host.json(&args);
+            let password = made["one_time_password"].as_str().unwrap();
+            tokens.push(host.token(name, password, scopes).await);
+        }
+        let server = named(address.clone());
+        let beside = Self {
+            host,
+            address,
+            server,
+        };
+        (beside, tokens.try_into().unwrap())
     }
-    let bob = host.json(&["user", "set-display-name", "bob", "Bob B", "--json"]);
-    assert_eq!(bob["display_name"], "Bob B");
+
+    /// Asks the server as a client with a token: the status, the answer and
+    /// the error.
+    fn ask(&self, token: &str, args: &[&str]) -> (i32, Value, String) {
+        let output = self
+            .host
+            .command(args)
+            .args(["--server", &self.server, "--json"])
+            .env("OPENSEAT_STUDIO_TOKEN", token)
+            .output()
+            .unwrap();
+        let body = serde_json::from_slice(&output.stdout).unwrap_or_default();
+        (status(&output), body, text(&output.stderr))
+    }
+
+    /// Signs in at the page of the server: 303 with a password, 200 with a
+    /// one-time password, which has to be changed first.
+    fn sign_in(&self, name: &str, password: &str) -> u16 {
+        use std::io::{Read, Write};
+        let origin = Config::load(&self.host.file()).unwrap().studio_origin();
+        let body = format!(
+            "method=local&name={name}&password={}",
+            password.replace(' ', "+")
+        );
+        let mut server = std::net::TcpStream::connect(&self.address).unwrap();
+        write!(
+            server,
+            "POST /auth/sign-in HTTP/1.1\r\nhost: studio.localhost\r\norigin: {origin}\r\n\
+             content-type: application/x-www-form-urlencoded\r\ncontent-length: {}\r\n\
+             connection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut answer = String::new();
+        server.read_to_string(&mut answer).unwrap();
+        let (_, status) = answer.split_once(' ').unwrap();
+        status[..3].parse().unwrap()
+    }
+
+    /// A command that is refused with this code.
+    fn refused(&self, args: &[&str], code: &str) {
+        let output = self.host.run(args);
+        let error = text(&output.stderr);
+        assert_eq!(status(&output), 1, "{args:?}: {error}");
+        assert!(error.contains(code), "{args:?}: {error}");
+    }
+
+    /// The events of a kind, the newest first, as the server tells them.
+    fn events(&self, token: &str, kind: &str) -> Vec<Value> {
+        let (code, list, error) = self.ask(token, &["audit", "list", "--kind", kind]);
+        assert_eq!(code, 0, "{error}");
+        list["items"].as_array().unwrap().clone()
+    }
+}
+
+/// CLI-06: a user who was disabled beside the running server is refused by
+/// it with the token and with the password, and enabling gives back the
+/// password alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_refuses_whom_a_command_disabled() {
+    let (beside, [ana, bob]) = Beside::new("").await;
+    let host = &beside.host;
+    assert_eq!(beside.ask(&bob, &["whoami"]).0, 0);
+    assert_eq!(beside.sign_in("bob", PASSWORD), 303);
+    beside.refused(
+        &["user", "disable", "ana", "--yes"],
+        "role.last_administrator",
+    );
+    assert_eq!(status(&host.run(&["user", "disable", "bob"])), 2, "unasked");
+    assert_eq!(beside.ask(&bob, &["whoami"]).0, 0);
+
+    let user = host.json(&["user", "disable", "bob", "--yes", "--json"]);
+    assert!(user["disabled_at"].is_string());
+    assert_eq!(beside.ask(&bob, &["whoami"]).0, 3);
+    let refused = beside.sign_in("bob", PASSWORD);
+    assert!(refused >= 400, "{refused}");
+
+    let user = host.json(&["user", "enable", "bob", "--json"]);
+    assert!(user["disabled_at"].is_null());
+    assert_eq!(beside.ask(&bob, &["whoami"]).0, 3, "the token stays ended");
+    assert_eq!(beside.sign_in("bob", PASSWORD), 303);
+
+    let events = beside.events(&ana, "user.disabled");
+    let told: Vec<_> = events
+        .iter()
+        .filter(|e| e["outcome"] == "success")
+        .map(|e| (&e["reason"], &e["detail"]["via"], &e["actor"]["kind"]))
+        .collect();
+    let told = serde_json::json!(told);
+    assert_eq!(
+        told,
+        serde_json::json!([
+            ["enabled", "command", "anonymous"],
+            ["disabled", "command", "anonymous"]
+        ])
+    );
+}
+
+/// CLI-06: the role decides at the next request to the running server, also
+/// for a token that was made before.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_follows_a_role_that_a_command_changed() {
+    let (beside, [ana, _]) = Beside::new("").await;
+    let host = &beside.host;
+    let remove = ["user", "role", "ana", "--remove", "administrator", "--json"];
+    beside.refused(&remove, "role.last_administrator");
     let bob = host.json(&["user", "role", "bob", "--add", "administrator", "--json"]);
-    assert_eq!(bob["roles"][0], "administrator");
-    let bob = host.json(&["user", "disable", "bob", "--yes", "--json"]);
-    assert!(bob["disabled_at"].is_string());
-    let bob = host.json(&["user", "enable", "bob", "--json"]);
-    assert!(bob["disabled_at"].is_null());
-    let again = host.json(&["user", "reset-password", "bob", "--json"]);
-    assert!(again["one_time_password"].is_string());
+    assert_eq!(bob["roles"], serde_json::json!(["administrator", "user"]));
+
+    let status_of = |token| beside.ask(token, &["admin", "store", "status"]);
+    assert_eq!(status_of(&ana).0, 0);
+    assert_eq!(host.json(&remove)["roles"], serde_json::json!(["user"]));
+    let (code, _, error) = status_of(&ana);
+    assert_eq!(code, 3, "{error}");
+    assert!(error.contains("access.denied"), "{error}");
+    let (code, me, error) = beside.ask(&ana, &["whoami"]);
+    assert_eq!(code, 0, "{error}");
+    assert_eq!(me["roles"], serde_json::json!(["user"]));
+    host.json(&["user", "role", "ana", "--add", "administrator", "--json"]);
+    assert_eq!(status_of(&ana).0, 0);
+    // One of the two forms, and one only.
+    assert_eq!(status(&host.run(&["user", "role", "ana"])), 2);
+}
+
+/// CLI-06: the name that is shown changes at the running server, and an empty
+/// one removes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_shows_the_name_that_a_command_set() {
+    let (beside, [_, bob]) = Beside::new("").await;
+    let set = |text: &str| {
+        let args = ["user", "set-display-name", "bob", text, "--json"];
+        beside.host.json(&args)["display_name"].clone()
+    };
+    let shown = || beside.ask(&bob, &["whoami"]).1["display_name"].clone();
+    assert_eq!(set("Bob B"), "Bob B");
+    assert_eq!(shown(), "Bob B");
+    let long = "x".repeat(81);
+    beside.refused(
+        &["user", "set-display-name", "bob", &long],
+        "request.invalid",
+    );
+    assert_eq!(shown(), "Bob B");
+    assert!(set("").is_null());
+    assert!(shown().is_null());
+}
+
+/// CLI-06, SIGN-02: after a reset the running server takes the new one-time
+/// password and neither the old password nor a token from before.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_takes_the_password_that_a_command_reset() {
+    let (beside, [ana, bob]) = Beside::new("").await;
+    assert_eq!(beside.sign_in("bob", PASSWORD), 303);
+    let answer = beside
+        .host
+        .json(&["user", "reset-password", "bob", "--json"]);
+    assert_eq!(answer["name"], "bob");
+    assert!(answer["one_time_expires_at"].is_string());
+    let password = answer["one_time_password"].as_str().unwrap();
+    assert_eq!(beside.sign_in("bob", PASSWORD), 401);
+    assert_eq!(beside.ask(&bob, &["whoami"]).0, 3);
+    assert_eq!(beside.sign_in("bob", password), 200);
+    let events = beside.events(&ana, "user.password_changed");
+    assert_eq!(events[0]["reason"], "administrator_reset");
+    assert_eq!(events[0]["detail"]["via"], "command");
+    assert!(!serde_json::to_string(&events).unwrap().contains(password));
+    beside.refused(&["user", "reset-password", "nobody"], "request.invalid");
+}
+
+/// CLI-06, SIGN-16: a linked name signs in at the running server, and one that
+/// was unlinked does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_knows_the_name_that_a_command_linked() {
+    let (beside, [ana, _]) = Beside::new("").await;
+    let host = &beside.host;
+    let link = |name: &'static str| {
+        [
+            "user",
+            "link",
+            "bob",
+            "--method",
+            "local",
+            "--subject",
+            name,
+            "--json",
+        ]
+    };
+    beside.refused(&link("ana"), "user.identity_taken");
+    let bob = host.json(&link("robert"));
+    let logins = bob["login_identities"].as_array().unwrap();
+    assert_eq!(logins.len(), 2);
+    let old = logins.iter().find(|l| l["account_key"] == "bob").unwrap();
+    let old = old["id"].as_str().unwrap();
+    assert_eq!(beside.sign_in("robert", PASSWORD), 401, "it has none yet");
+
+    let output = host.run(&["user", "unlink", "bob", "--identity", old]);
+    assert_eq!(status(&output), 0, "{}", text(&output.stderr));
+    let answer = host.json(&["user", "reset-password", "bob", "--json"]);
+    let password = answer["one_time_password"].as_str().unwrap();
+    assert_eq!(beside.sign_in("bob", PASSWORD), 401);
+    assert_eq!(beside.sign_in("robert", password), 200);
+    let events = beside.events(&ana, "user.linked");
+    assert_eq!(events[0]["reason"], "unlinked");
+    assert_eq!(events[1]["reason"], "linked");
+    assert_eq!(events[1]["detail"]["via"], "command");
+}
+
+/// AT-IDEN-01-8, the part of the command: it clears the pin that the running
+/// server made, and the next start there makes another one. No helper is
+/// here, so each start ends after its account is found.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_pins_anew_what_a_command_cleared() {
+    let (beside, [ana, bob]) = Beside::new(
+        "[lifecycle]\nadopt_wait = \"5s\"\n\
+         [[identity.mapping]]\nmethod = \"local\"\nsubject = \"bob\"\naccount = \"nobody\"\n\
+         [[profiles]]\nname = \"small\"\n\
+         [[presets]]\nname = \"team\"\ntitle = \"Team\"\nbase = \"host\"\n\
+         session_types = [\"terminal\"]\nresource_profiles = [\"small\"]\n\
+         principals = [\"role:user\"]\n",
+    )
+    .await;
+    let start = || {
+        let (code, _, error) = beside.ask(&bob, &["session", "start", "--preset", "team"]);
+        assert_ne!(code, 0, "nothing starts without a helper");
+        assert!(!error.contains("identity."), "{error}");
+    };
+    let clear = |backend: &str, reason: &str| {
+        let args = [
+            "identity",
+            "clear-pin",
+            "bob",
+            "--backend",
+            backend,
+            "--reason",
+            reason,
+            "--json",
+        ];
+        beside.host.run(&args)
+    };
+    let refused = |output: Output| {
+        assert_eq!(status(&output), 1);
+        let error = text(&output.stderr);
+        assert!(error.contains("request.invalid"), "{error}");
+    };
+    refused(clear("host", "there is none yet"));
+    start();
+    start();
+    let pinned = beside.events(&ana, "identity.pinned");
+    assert_eq!(pinned.len(), 1, "the second start finds the pin");
+    assert_eq!(pinned[0]["detail"]["name"], "nobody");
+
+    refused(clear("host", ""));
+    refused(clear("host", &"x".repeat(501)));
+    refused(clear("other", "test"));
+    assert!(beside.events(&ana, "identity.pin_cleared").is_empty());
+    let pins = || {
+        let user = beside.host.json(&["user", "enable", "bob", "--json"]);
+        user["identity_pins"].clone()
+    };
+    assert_eq!(pins()[0]["backend"], "host");
+    let output = clear("host", "test");
+    assert_eq!(status(&output), 0, "{}", text(&output.stderr));
+    let user: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(user["name"], "bob");
+    // A user without a pin has no such member.
+    assert!(user["identity_pins"].is_null() && pins().is_null());
+    let cleared = beside.events(&ana, "identity.pin_cleared");
+    assert_eq!(cleared.len(), 1);
+    assert_eq!(cleared[0]["outcome"], "success");
+    assert_eq!(cleared[0]["actor"]["kind"], "anonymous");
+    assert!(cleared[0]["actor"]["id"].is_null());
+    let detail = &cleared[0]["detail"];
+    assert_eq!(detail["via"], "command");
+    assert_eq!(detail["note"], "test");
+    assert_eq!(detail["uid"], pinned[0]["detail"]["uid"]);
+    refused(clear("host", "again"));
+
+    start();
+    assert_eq!(beside.events(&ana, "identity.pinned").len(), 2);
 }
 
 /// RECN-07: a dry run beside the server ends with 0 also where a backend gives
