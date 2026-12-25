@@ -1,5 +1,6 @@
 //! Users and their login identities.
 
+use super::sessions::end_sessions_of;
 use super::sign_ins::{end_live_sign_ins, use_step_in};
 use super::tokens::revoke_live_tokens;
 use super::{SqliteStore, db, finish};
@@ -347,6 +348,8 @@ impl Users for SqliteStore {
             match change {
                 UserChange::Disable => {
                     end_access(&mut tx, id, &mut events, now).await?;
+                    let actor = events.first().map_or(Actor::SYSTEM, |e| e.actor);
+                    events.extend(end_sessions_of(&mut tx, id, actor, now).await?);
                     if before.administrator {
                         keep_an_administrator(&mut tx).await?;
                     }
@@ -583,6 +586,7 @@ impl Users for SqliteStore {
                     .insert("home_cleanup_deadline".to_owned(), deadline.into());
             }
             end_access(&mut tx, id, &mut events, now).await?;
+            events.extend(end_sessions_of(&mut tx, id, actor, now).await?);
             for sql in [
                 "DELETE FROM user_roles WHERE user_id = ?",
                 "DELETE FROM login_identities WHERE user_id = ?",

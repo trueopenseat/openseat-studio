@@ -434,7 +434,6 @@ async fn change_in(
 ///
 /// It asks for no lease, because a command on the server host does this
 /// beside the server; the server's own changes see another `row_version`.
-#[allow(dead_code)] // The queries of users call it.
 pub(super) async fn end_sessions_of(
     tx: &mut SqliteConnection,
     user: UserId,

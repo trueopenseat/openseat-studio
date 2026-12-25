@@ -9,6 +9,8 @@ fn external(key: &str, groups: &[&str]) -> ExternalIdentity {
         account_key: key.to_owned(),
         groups: groups.iter().map(|g| (*g).to_owned()).collect(),
         posix_name_proposals: Vec::new(),
+        display_name: Some("Ana".to_owned()),
+        proposed_ids: None,
     }
 }
 

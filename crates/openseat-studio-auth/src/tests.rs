@@ -13,6 +13,7 @@ use openseat_studio_types::time::{FakeClock, Timestamp};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering::SeqCst};
 
 mod flows;
 mod people;
@@ -32,6 +33,8 @@ struct Studio {
     clock: Arc<FakeClock>,
     /// A second view of the database, to see what is stored.
     rows: SqlitePool,
+    /// The events up to this one belong to what a test prepared.
+    seen: AtomicI64,
 }
 
 /// An event as a test compares it: outcome, reason, actor and subject.
@@ -68,6 +71,7 @@ impl Studio {
             auth,
             clock,
             rows,
+            seen: AtomicI64::new(0),
         }
     }
 
@@ -161,9 +165,10 @@ impl Studio {
     async fn events(&self, kind: &str) -> Vec<Event> {
         sqlx::query_as(
             "SELECT outcome, reason, actor_id, subject_id FROM audit_events
-             WHERE kind = ? ORDER BY seq",
+             WHERE kind = ? AND seq > ? ORDER BY seq",
         )
         .bind(kind.to_owned())
+        .bind(self.seen.load(SeqCst))
         .fetch_all(&self.rows)
         .await
         .unwrap()
@@ -174,6 +179,12 @@ impl Studio {
         let events = self.events(kind).await;
         let events = events.into_iter().filter(|(o, ..)| o == outcome);
         events.map(|(_, r, ..)| r.unwrap_or_default()).collect()
+    }
+
+    /// Leaves the events so far out of what [`Studio::events`] gives.
+    async fn forget_events(&self) {
+        let last = self.count("SELECT MAX(seq) FROM audit_events").await;
+        self.seen.store(last, SeqCst);
     }
 
     async fn count(&self, sql: &'static str) -> i64 {
@@ -234,13 +245,13 @@ fn scopes(all: &[Scope]) -> BTreeSet<Scope> {
 }
 
 /// The code of a refusal, and how long it says to wait.
-fn refusal<T: std::fmt::Debug>(result: Result<T, Error>) -> (ErrorCode, Option<u64>) {
-    let error = result.unwrap_err();
+fn refusal<T>(result: Result<T, Error>) -> (ErrorCode, Option<u64>) {
+    let error = result.err().unwrap();
     (error.code, error.retry_after)
 }
 
-fn code<T: std::fmt::Debug>(result: Result<T, Error>) -> ErrorCode {
-    result.unwrap_err().code
+fn code<T>(result: Result<T, Error>) -> ErrorCode {
+    result.err().unwrap().code
 }
 
 fn id(user: &User) -> Option<String> {

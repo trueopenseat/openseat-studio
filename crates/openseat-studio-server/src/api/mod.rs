@@ -9,14 +9,14 @@ mod catalogue;
 mod sessions;
 mod users;
 
-use crate::App;
+use crate::{App, Client};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, on};
 use http::{HeaderValue, StatusCode, header, request};
-use openseat_studio_auth::Admitted;
+use openseat_studio_auth::{Admitted, Origin};
 use openseat_studio_types::api::Problem;
 use openseat_studio_types::authz::Access;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
@@ -25,6 +25,7 @@ use openseat_studio_types::names::{REQUEST_ID_HEADER, SESSION_COOKIE};
 use openseat_studio_types::ops::{self, Method, Operation};
 use openseat_studio_types::secret::Secret;
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
 
 /// A request to one operation.
 pub struct Call {
@@ -98,7 +99,7 @@ async fn serve(
     let answer = async {
         let who = match operation.access {
             Access::Public => None,
-            _ => Some(admit(&app, &head.headers).await?),
+            _ => Some(admit(&app, &head, request_id).await?),
         };
         let call = Call {
             operation,
@@ -125,11 +126,17 @@ async fn serve(
 /// Finds out who asks: a token in `Authorization`, else the cookie of a
 /// browser. Whether they may is decided by the area with
 /// `openseat_studio_types::authz::authorize`.
-async fn admit(app: &App, headers: &http::HeaderMap) -> Result<Admitted> {
+async fn admit(app: &App, head: &request::Parts, request_id: RequestId) -> Result<Admitted> {
+    let headers = &head.headers;
     if let Some(value) = headers.get(header::AUTHORIZATION) {
         let token = value.to_str().ok().and_then(|v| v.strip_prefix("Bearer "));
         let token = token.ok_or_else(|| Error::of(ErrorCode::AuthInvalidToken))?;
-        return app.auth.admit_token(&Secret::new(token)).await;
+        let client = head.extensions.get::<Client>();
+        let origin = Origin {
+            address: client.map_or(Ipv4Addr::UNSPECIFIED.into(), |c| c.address),
+            request_id,
+        };
+        return app.auth.admit_token(&Secret::new(token), origin).await;
     }
     let mut found = headers
         .get_all(header::COOKIE)

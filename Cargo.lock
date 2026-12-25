@@ -1578,8 +1578,10 @@ dependencies = [
  "openseat-studio-store",
  "openseat-studio-types",
  "serde_json",
+ "sqlx",
  "tokio",
  "tracing",
+ "uuid",
  "uzers",
 ]
 

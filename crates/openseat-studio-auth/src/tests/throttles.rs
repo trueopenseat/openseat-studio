@@ -240,7 +240,7 @@ async fn refusals_are_summed_up() {
     let studio = Studio::new().await;
     studio.person("ana").await;
     studio.failed(12).await;
-    studio.store.seed("DELETE FROM audit_events").await.unwrap();
+    studio.forget_events().await;
     for _ in 0..25 {
         assert_eq!(studio.wrong("ana", A).await.0, LIMITED);
     }

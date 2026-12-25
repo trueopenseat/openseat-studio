@@ -21,6 +21,16 @@ use openseat_studio_types::config::Config;
 use openseat_studio_types::time::Clock;
 use std::sync::Arc;
 
+/// Who sent a request, as far as the connection tells. It stands beside the
+/// `RequestId` in the extensions of every request.
+#[derive(Clone, Copy, Debug)]
+pub struct Client {
+    /// The address of the client, behind the trusted proxies.
+    pub address: std::net::IpAddr,
+    /// Whether the client used HTTPS.
+    pub https: bool,
+}
+
 /// Everything that a request handler reaches. It is cheap to clone.
 #[derive(Clone)]
 pub struct App {

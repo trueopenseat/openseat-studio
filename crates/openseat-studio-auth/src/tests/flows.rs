@@ -79,7 +79,7 @@ async fn at_auth_08_1_the_store_holds_only_the_hash_of_a_token() {
         )
         .await
         .unwrap();
-    assert_eq!(list, [row.clone()]);
+    assert_eq!(list, std::slice::from_ref(&row));
     assert_eq!(
         row.expires_at.seconds() - row.created_at.seconds(),
         30 * 24 * 3600

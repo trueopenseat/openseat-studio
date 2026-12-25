@@ -3,7 +3,9 @@
 
 use crate::throttle::is_user_name;
 use crate::{Auth, Origin};
-use openseat_studio_store::model::{DeletedUser, LoginIdentity, PasswordChange, User, UserChange};
+use openseat_studio_store::model::{
+    DeletedUser, LoginIdentity, Page, PasswordChange, User, UserChange,
+};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::{LoginIdentityId, UserId};
@@ -131,6 +133,19 @@ impl Auth {
         })
     }
 
+    /// The user of a name, and `request.invalid` where nobody has it.
+    pub async fn user_named(&self, name: &str) -> Result<User> {
+        let page = Page {
+            after: None,
+            limit: 1,
+        };
+        self.store
+            .users(Some(name.to_owned()), None, page)
+            .await?
+            .pop()
+            .ok_or_else(|| Error::new(ErrorCode::RequestInvalid, "There is no such user."))
+    }
+
     /// Writes the event of a refusal by the rule of an operation, and gives
     /// the refusal back. The subject is named where the user exists.
     async fn refused(&self, by: &By, kind: AuditKind, user: Option<UserId>, error: Error) -> Error {
@@ -219,7 +234,10 @@ impl Auth {
         name: &str,
         origin: Origin,
     ) -> Result<UserId> {
-        let user = self.blank_user(name.to_owned(), None, false);
+        // The method reports the name as it is; one that breaks the rule is
+        // left out and refuses nobody.
+        let shown = display_name(identity.display_name.clone()).unwrap_or_default();
+        let user = self.blank_user(name.to_owned(), shown, false);
         let id = user.id;
         let row = LoginIdentity {
             id: LoginIdentityId::new(),

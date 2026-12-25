@@ -297,7 +297,7 @@ async fn at_auth_07_2_the_absolute_limit_ends_a_sign_in_session() {
 async fn a_sign_out_ends_one_session_or_all() {
     let studio = Studio::new().await;
     studio.person("ana").await;
-    studio.store.seed("DELETE FROM audit_events").await.unwrap();
+    studio.forget_events().await;
     let (a, b, c) = (
         studio.sign_in("ana").await.cookie,
         studio.sign_in("ana").await.cookie,
@@ -491,7 +491,7 @@ async fn a_value_that_is_no_cookie_is_refused() {
 async fn at_auth_07_10_a_user_holds_at_most_20_sign_ins() {
     let studio = Studio::new().await;
     studio.person("ana").await;
-    studio.store.seed("DELETE FROM audit_events").await.unwrap();
+    studio.forget_events().await;
     let mut all = Vec::new();
     for second in 0..21 {
         studio.at(second);
