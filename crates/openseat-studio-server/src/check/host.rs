@@ -437,7 +437,7 @@ async fn canary(backend: &Backend, facts: &HostFacts, around: &Surroundings) -> 
         let Some(answer) = known(facts, key) else {
             return not_known(CANARY, "the canary accounts");
         };
-        if let Some(uid) = answer["uid"].as_u64() {
+        if let Some(uid) = answer["account"]["uid"].as_u64() {
             uids.push(uid);
             continue;
         }

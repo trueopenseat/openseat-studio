@@ -74,8 +74,8 @@ fn facts() -> Value {
         "create_missing_home": false, "allow_home_removal": false,
         "agent_version": env!("CARGO_PKG_VERSION"), "agent_file": "1:2",
         "min_uid": 1000, "max_uid": 59999, "pamd_min_uid": 1000, "pamd_max_uid": 59999,
-        "canary_user_a": {"uid": 2001, "gid": 2001, "name": "studio-a"},
-        "canary_user_b": {"uid": 2002, "gid": 2002, "name": "studio-b"},
+        "canary_user_a": {"account": {"uid": 2001, "gid": 2001, "name": "studio-a"}},
+        "canary_user_b": {"account": {"uid": 2002, "gid": 2002, "name": "studio-b"}},
     })
 }
 
@@ -746,7 +746,7 @@ async fn each_fact_of_the_host_has_its_probe() {
         ),
         (
             "canary_user_b",
-            json!({"uid": 2001, "gid": 1, "name": "x"}),
+            json!({"account": {"uid": 2001, "gid": 1, "name": "x"}}),
             "CHK-HOST-14",
             Problem,
         ),
