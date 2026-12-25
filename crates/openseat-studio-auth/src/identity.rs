@@ -2,15 +2,22 @@
 //! SIGN-14). The Studio makes no account.
 
 use openseat_studio_store::Store;
-use openseat_studio_types::config::Config;
-use openseat_studio_types::error::{Error, Result};
+use openseat_studio_store::model::{IdentityPin, LoginIdentity};
+use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
+use openseat_studio_types::authz::{Access, Caller, Target, authorize};
+use openseat_studio_types::config::{Config, Mapping};
+use openseat_studio_types::error::{Error, ErrorCode, Fault, Result};
 use openseat_studio_types::id::{RequestId, UserId};
-use openseat_studio_types::identity::{LookupAnswer, PosixIdentity};
+use openseat_studio_types::identity::{IdentitySource, LookupAnswer, PosixIdentity, SignInMethod};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::time::Clock;
+use openseat_studio_types::{names, nss};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// The longest reason for clearing a pin, in characters.
+const MAX_NOTE: usize = 500;
 
 /// Asks the name service for an account.
 pub trait Lookup: Send + Sync {
@@ -31,27 +38,38 @@ pub struct ChildLookup {
 
 impl Lookup for ChildLookup {
     fn lookup(&self, name: String) -> BoxFuture<'_, Result<LookupAnswer>> {
-        let _ = name;
-        Box::pin(async { Err(Error::unfinished("The lookup of an account")) })
+        let mut command = std::process::Command::new(&self.program);
+        command.arg("resolve-identity").arg(name);
+        let limit = Instant::now() + self.timeout;
+        Box::pin(async move {
+            let answer = nss::run_child(command, limit).await?;
+            serde_json::from_slice(&answer)
+                .map_err(|_| Error::of(ErrorCode::IdentityDirectoryUnavailable))
+        })
     }
 }
 
 /// What the child does: it asks the name service, and may block.
+#[must_use]
 pub fn lookup_here(name: &str) -> LookupAnswer {
-    tracing::error!(name, "the lookup of an account is not implemented yet");
-    LookupAnswer::Failed
+    nss::lookup(name)
+}
+
+/// Who clears a pin.
+#[derive(Clone, Copy, Debug)]
+pub enum Clearer<'a> {
+    /// A caller of the API.
+    Caller(&'a Caller),
+    /// The operator, with the command on the server host.
+    Command,
 }
 
 /// Finds and pins the account of a user.
 #[derive(Clone)]
 pub struct Accounts {
-    #[allow(dead_code)] // `resolve` uses all of them.
     config: Arc<Config>,
-    #[allow(dead_code)]
     store: Arc<dyn Store>,
-    #[allow(dead_code)]
     clock: Arc<dyn Clock>,
-    #[allow(dead_code)]
     lookup: Arc<dyn Lookup>,
 }
 
@@ -73,14 +91,519 @@ impl Accounts {
     }
 
     /// The identity for a start on a backend. The first one is pinned, and
-    /// another uid than the pinned one is `identity.changed`.
+    /// another uid, gid or name than the pinned one is `identity.changed`.
     pub async fn resolve(
         &self,
         user: UserId,
         backend: &str,
         request_id: RequestId,
     ) -> Result<PosixIdentity> {
-        let _ = (user, backend, request_id);
-        Err(Error::unfinished("The account of a user"))
+        let logins = self.store.login_identities(user).await?;
+        self.resolve_logins(user, &logins, backend, request_id)
+            .await
+    }
+
+    async fn resolve_logins(
+        &self,
+        user: UserId,
+        logins: &[LoginIdentity],
+        backend: &str,
+        request_id: RequestId,
+    ) -> Result<PosixIdentity> {
+        let (name, mapped) = account_name(&self.config, logins).inspect_err(|error| {
+            tracing::warn!(%user, backend, reason = error.code.as_str(), "{NO_ACCOUNT_HELP}");
+        })?;
+        let identity = match self.lookup.lookup(name.clone()).await? {
+            LookupAnswer::Found(identity) => identity,
+            LookupAnswer::NotFound => {
+                tracing::warn!(%user, backend, account = name, "the host has no such account; {NO_ACCOUNT_HELP}");
+                return Err(Error::of(ErrorCode::IdentityNoAccount));
+            }
+            LookupAnswer::Failed => {
+                return Err(Error::of(ErrorCode::IdentityDirectoryUnavailable));
+            }
+        };
+        identity.check().map_err(|error| {
+            // A mapping to root is asked for by whoever wrote it.
+            if mapped && error.code == ErrorCode::IdentityUidRefused {
+                error.with_fault(Fault::Caller)
+            } else {
+                error
+            }
+        })?;
+        let now = self.clock.now();
+        let account = identity.account();
+        let event = |outcome| {
+            NewAuditEvent::new(AuditKind::IdentityPinned, Actor::user(user), outcome)
+                .about(user)
+                .from_request(request_id, None)
+                .with("backend", backend)
+                .with("uid", account.uid)
+                .with("gid", account.gid)
+                .with("name", account.name.clone())
+        };
+        let pin = IdentityPin {
+            user_id: user,
+            backend: backend.to_owned(),
+            account: account.clone(),
+            source: IdentitySource::Host,
+            pinned_at: now,
+        };
+        let pinned = self
+            .store
+            .pin_identity(pin, vec![event(Outcome::Success)], now)
+            .await;
+        match pinned {
+            Ok(_) => Ok(identity),
+            Err(error) => {
+                if error.code == ErrorCode::IdentityMappingConflict {
+                    let failed = event(Outcome::Failed).because(error.code.as_str());
+                    self.store.record(vec![failed], now).await?;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Clears the pin of a user, so that the next start writes another one.
+    /// Sessions that run are left alone. The order of the refusals is the
+    /// right to ask, then the request.
+    pub async fn clear_pin(
+        &self,
+        by: Clearer<'_>,
+        user: UserId,
+        backend: &str,
+        note: &str,
+        request_id: Option<RequestId>,
+    ) -> Result<()> {
+        let now = self.clock.now();
+        let event = |outcome| {
+            let actor = match by {
+                Clearer::Caller(caller) => Actor::user(caller.user),
+                Clearer::Command => Actor::ANONYMOUS,
+            };
+            let mut event = NewAuditEvent::new(AuditKind::IdentityPinCleared, actor, outcome)
+                .about(user)
+                .with("backend", backend);
+            event.request_id = request_id;
+            match by {
+                Clearer::Caller(_) => event,
+                Clearer::Command => event.with("via", "command"),
+            }
+        };
+        if let Clearer::Caller(caller) = by
+            && let Err(error) = authorize(caller, Access::AdministratorFresh, Target::None, now)
+        {
+            if error.code == ErrorCode::AccessDenied {
+                let denied = event(Outcome::Denied).because(error.code.as_str());
+                self.store.record(vec![denied], now).await?;
+            }
+            return Err(error);
+        }
+        let invalid = |field: &str, message: &str| {
+            Error::new(ErrorCode::RequestInvalid, message).with("field", field)
+        };
+        if note.trim().is_empty() || note.chars().count() > MAX_NOTE {
+            return Err(invalid(
+                "reason",
+                "Clearing an account needs a reason of 1 to 500 characters.",
+            ));
+        }
+        let no_pin = || invalid("backend", "The user has no account on this backend.");
+        let pin = self
+            .store
+            .pin(user, backend.to_owned())
+            .await?
+            .ok_or_else(no_pin)?;
+        let done = event(Outcome::Success)
+            .with("note", note)
+            .with("uid", pin.account.uid)
+            .with("gid", pin.account.gid)
+            .with("name", pin.account.name);
+        if self
+            .store
+            .clear_pin(user, backend.to_owned(), vec![done], now)
+            .await?
+        {
+            Ok(())
+        } else {
+            Err(no_pin())
+        }
+    }
+}
+
+/// For the log alone: the ways to give a person an account.
+const NO_ACCOUNT_HELP: &str = "give the person a host account, add a name service source such \
+                               as SSSD, or write an [[identity.mapping]] entry";
+
+/// The account name that the operator's rules give a user, and whether a
+/// mapping gave it.
+fn account_name(config: &Config, logins: &[LoginIdentity]) -> Result<(String, bool)> {
+    let mut found: Option<(String, bool)> = None;
+    for login in logins {
+        // Local is the one method of this stage.
+        if login.method != SignInMethod::Local {
+            continue;
+        }
+        let entry = config
+            .identity
+            .mapping
+            .iter()
+            .find(|m| m.method == login.method && m.subject == login.account_key);
+        let name = match entry {
+            Some(entry) => (entry.account.clone(), true),
+            None if config.auth.login_name_is_account => (login.account_key.clone(), false),
+            None => continue,
+        };
+        if !names::is_account_name(&name.0) {
+            continue;
+        }
+        match &found {
+            Some((other, _)) if *other != name.0 => {
+                return Err(Error::of(ErrorCode::IdentityMappingConflict));
+            }
+            Some(_) => {}
+            None => found = Some(name),
+        }
+    }
+    found.ok_or_else(|| Error::of(ErrorCode::IdentityNoAccount))
+}
+
+/// The pairs of mapping entries that name one account (CHK-SIGN-11). Two
+/// people cannot both use it, so `check` warns and the second start fails.
+#[must_use]
+pub fn shared_accounts(mapping: &[Mapping]) -> Vec<(&Mapping, &Mapping)> {
+    let mut pairs = Vec::new();
+    for (n, entry) in mapping.iter().enumerate() {
+        if let Some(first) = mapping[..n].iter().find(|m| m.account == entry.account) {
+            pairs.push((first, entry));
+        }
+    }
+    pairs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openseat_studio_store::SqliteStore;
+    use openseat_studio_store::repo::Pins;
+    use openseat_studio_types::Timestamp;
+    use openseat_studio_types::authz::{Credential, Scope};
+    use openseat_studio_types::id::LoginIdentityId;
+    use openseat_studio_types::time::FakeClock;
+    use sqlx::ConnectOptions;
+    use std::sync::Mutex;
+
+    const NOW: Timestamp = Timestamp::from_millis(1_800_000_000_000);
+
+    struct Directory(Mutex<Option<PosixIdentity>>, Mutex<Vec<String>>);
+
+    impl Lookup for Directory {
+        fn lookup(&self, name: String) -> BoxFuture<'_, Result<LookupAnswer>> {
+            self.1.lock().unwrap().push(name.clone());
+            let found = self.0.lock().unwrap().clone();
+            let answer = match found {
+                Some(who) if who.name == name => LookupAnswer::Found(who),
+                _ => LookupAnswer::NotFound,
+            };
+            Box::pin(async move { Ok(answer) })
+        }
+    }
+
+    type Row = (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+    );
+
+    #[derive(Clone, Debug)]
+    struct Event {
+        kind: String,
+        outcome: String,
+        actor_kind: String,
+        actor_id: Option<String>,
+        reason: Option<String>,
+        detail: serde_json::Value,
+    }
+
+    struct World {
+        accounts: Accounts,
+        store: SqliteStore,
+        directory: Arc<Directory>,
+        dir: PathBuf,
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    const SMALL: &str =
+        "[server]\nhost = \"studio.example.com\"\n[content]\ndomain = \"content.example.org\"\n";
+
+    fn ana() -> PosixIdentity {
+        PosixIdentity {
+            uid: 1001,
+            gid: 1001,
+            groups: vec![27, 100],
+            name: "ana".into(),
+            home: "/home/ana".into(),
+            shell: "/bin/bash".into(),
+        }
+    }
+
+    async fn world(more: &str) -> World {
+        let dir = std::env::temp_dir().join(format!("studio-identity-{}", UserId::new()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("studio.db");
+        let store = SqliteStore::open(&file, Duration::from_secs(5), NOW)
+            .await
+            .unwrap();
+        let directory = Arc::new(Directory(Mutex::new(Some(ana())), Mutex::default()));
+        let config = Config::parse(&format!("{SMALL}{more}")).unwrap();
+        let accounts = Accounts::new(
+            Arc::new(config),
+            Arc::new(store.clone()),
+            Arc::new(FakeClock::at(NOW)),
+            directory.clone(),
+        );
+        World {
+            accounts,
+            store,
+            directory,
+            dir,
+        }
+    }
+
+    const BY_NAME: &str = "[auth.local]\nposix_name_from = \"login_name\"\n";
+
+    impl World {
+        async fn start(&self, user: UserId, login: &str) -> Result<PosixIdentity> {
+            let login = LoginIdentity {
+                id: LoginIdentityId::new(),
+                user_id: user,
+                method: SignInMethod::Local,
+                account_key: login.into(),
+                posix_name_proposals: vec![],
+                password_hash: None,
+                one_time_expires_at: None,
+            };
+            self.accounts
+                .resolve_logins(user, &[login], "host", RequestId::new())
+                .await
+        }
+        async fn code(&self, user: UserId, login: &str) -> ErrorCode {
+            self.start(user, login).await.unwrap_err().code
+        }
+        /// The rows as they are, oldest first.
+        async fn events(&self) -> Vec<Event> {
+            let file = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(self.dir.join("studio.db"))
+                .read_only(true);
+            let mut store = file.connect().await.unwrap();
+            let rows: Vec<Row> = sqlx::query_as(
+                "SELECT kind, outcome, actor_kind, actor_id, reason, detail
+                     FROM audit_events ORDER BY seq",
+            )
+            .fetch_all(&mut store)
+            .await
+            .unwrap();
+            rows.into_iter()
+                .map(
+                    |(kind, outcome, actor_kind, actor_id, reason, detail)| Event {
+                        kind,
+                        outcome,
+                        actor_kind,
+                        actor_id,
+                        reason,
+                        detail: serde_json::from_str(&detail).unwrap(),
+                    },
+                )
+                .collect()
+        }
+        fn change(&self, change: impl FnOnce(&mut PosixIdentity)) {
+            change(self.directory.0.lock().unwrap().as_mut().unwrap());
+        }
+    }
+
+    fn caller(administrator: bool, credential: Credential) -> Caller {
+        Caller {
+            user: UserId::new(),
+            name: "boss".into(),
+            groups: vec![],
+            administrator,
+            credential,
+        }
+    }
+
+    /// AT-IDEN-01-1, AT-IDEN-01-2, AT-IDEN-01-6: without the session.
+    #[tokio::test]
+    async fn the_first_start_pins_and_a_later_one_compares() {
+        let world = world(BY_NAME).await;
+        let user = UserId::new();
+        assert_eq!(world.start(user, "ana").await.unwrap(), ana());
+        let events = world.events().await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, "identity.pinned");
+        assert_eq!(events[0].outcome, "success");
+        assert_eq!(events[0].detail["uid"], 1001);
+        assert_eq!(events[0].detail["gid"], 1001);
+        assert_eq!(events[0].detail["name"], "ana");
+
+        world.change(|a| {
+            a.groups = vec![27, 100, 5000];
+            a.home = "/srv/home/ana".into();
+        });
+        let moved = world.start(user, "ana").await.unwrap();
+        assert_eq!(moved.groups, [27, 100, 5000]);
+        assert_eq!(moved.home, PathBuf::from("/srv/home/ana"));
+
+        world.change(|a| a.gid = 2002);
+        assert_eq!(world.code(user, "ana").await, ErrorCode::IdentityChanged);
+        let pins = world.store.pins(user).await.unwrap();
+        assert_eq!((pins.len(), pins[0].account.gid), (1, 1001));
+        assert_eq!(world.events().await.len(), 1);
+    }
+
+    /// AT-IDEN-08-1: the account of the same name is not even asked for.
+    #[tokio::test]
+    async fn a_local_user_without_a_mapping_has_no_account() {
+        let world = world("").await;
+        let user = UserId::new();
+        assert_eq!(world.code(user, "ana").await, ErrorCode::IdentityNoAccount);
+        assert!(world.directory.1.lock().unwrap().is_empty());
+        assert!(world.store.pins(user).await.unwrap().is_empty());
+        assert!(world.events().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_absent_account_and_root_are_no_accounts() {
+        let world = world(BY_NAME).await;
+        let user = UserId::new();
+        assert_eq!(world.code(user, "ben").await, ErrorCode::IdentityNoAccount);
+        for bad in ["a/b", "-x", "ana@example.org x"] {
+            assert_eq!(world.code(user, bad).await, ErrorCode::IdentityNoAccount);
+        }
+        world.change(|a| a.uid = 0);
+        assert_eq!(world.code(user, "ana").await, ErrorCode::IdentityUidRefused);
+        assert!(world.store.pins(user).await.unwrap().is_empty());
+    }
+
+    /// AT-IDEN-03-5, with login names in place of two methods.
+    #[tokio::test]
+    async fn two_users_do_not_share_an_account() {
+        let entry = |subject: &str| {
+            format!(
+                "[[identity.mapping]]\nmethod = \"local\"\nsubject = \"{subject}\"\naccount = \"ana\"\n"
+            )
+        };
+        let world = world(&(entry("one") + &entry("two"))).await;
+        let shared = shared_accounts(&world.accounts.config.identity.mapping);
+        assert_eq!(shared.len(), 1);
+        assert_eq!(
+            (&*shared[0].0.subject, &*shared[0].1.subject),
+            ("one", "two")
+        );
+        let (one, two) = (UserId::new(), UserId::new());
+        assert_eq!(world.start(one, "one").await.unwrap().uid, 1001);
+        assert_eq!(
+            world.code(two, "two").await,
+            ErrorCode::IdentityMappingConflict
+        );
+        assert!(world.store.pins(two).await.unwrap().is_empty());
+        let events = world.events().await;
+        let failed: Vec<_> = events.iter().filter(|e| e.outcome == "failed").collect();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(
+            failed[0].reason.as_deref(),
+            Some("identity.mapping_conflict")
+        );
+    }
+
+    /// AT-IDEN-01-3, AT-IDEN-01-8.
+    #[tokio::test]
+    async fn a_pin_is_cleared_only_under_the_rules() {
+        let world = world(BY_NAME).await;
+        let user = UserId::new();
+        world.start(user, "ana").await.unwrap();
+        world.change(|a| a.uid = 1002);
+        let signed_in = |minutes: i64| Credential::Browser {
+            auth_time: Timestamp::from_millis(NOW.millis() - minutes * 60_000),
+        };
+        let token = Credential::Token {
+            scopes: [Scope::Admin].into(),
+        };
+        let boss = caller(true, signed_in(1));
+        let long = "x".repeat(501);
+        for (who, note, want) in [
+            (&caller(false, signed_in(1)), "why", ErrorCode::AccessDenied),
+            (
+                &caller(true, signed_in(10)),
+                "why",
+                ErrorCode::AuthReauthRequired,
+            ),
+            (&caller(true, token), "why", ErrorCode::AuthReauthRequired),
+            (&boss, "", ErrorCode::RequestInvalid),
+            (&boss, "  ", ErrorCode::RequestInvalid),
+            (&boss, &long, ErrorCode::RequestInvalid),
+        ] {
+            let error = world
+                .accounts
+                .clear_pin(Clearer::Caller(who), user, "host", note, None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, want);
+        }
+        assert_eq!(world.store.pins(user).await.unwrap()[0].account.uid, 1001);
+        let of = |events: &[Event], outcome: &str| {
+            events
+                .iter()
+                .filter(|e| e.kind == "identity.pin_cleared" && e.outcome == outcome)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(&world.events().await, "denied").len(), 1);
+        let clear = |by| world.accounts.clear_pin(by, user, "host", "moved", None);
+        clear(Clearer::Caller(&boss)).await.unwrap();
+        let done = of(&world.events().await, "success");
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].actor_id, Some(boss.user.to_string()));
+        assert_eq!(done[0].detail["note"], "moved");
+        assert_eq!(done[0].detail["uid"], 1001);
+        let again = clear(Clearer::Caller(&boss)).await.unwrap_err();
+        assert_eq!(again.code, ErrorCode::RequestInvalid);
+
+        assert_eq!(world.start(user, "ana").await.unwrap().uid, 1002);
+        clear(Clearer::Command).await.unwrap();
+        let done = of(&world.events().await, "success");
+        let command = done.iter().find(|e| e.detail["via"].is_string()).unwrap();
+        assert_eq!(command.actor_kind, "anonymous");
+        assert_eq!(command.detail["via"], "command");
+    }
+
+    /// AT-IDEN-01-4: the real child, in place of which stands a program that
+    /// hangs, that crashes, or that talks nonsense.
+    #[tokio::test]
+    async fn a_lookup_that_hangs_or_fails_is_no_answer() {
+        use std::os::unix::fs::PermissionsExt;
+        let world = world("").await;
+        let program = world.dir.join("resolver");
+        for script in ["exec /bin/sleep 600", "exit 1", "echo nonsense"] {
+            std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&program, mode).unwrap();
+            let lookup = ChildLookup {
+                program: program.clone(),
+                timeout: Duration::from_millis(300),
+            };
+            let began = Instant::now();
+            let error = lookup.lookup("ana".into()).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::IdentityDirectoryUnavailable);
+            assert!(began.elapsed() < Duration::from_secs(5));
+        }
     }
 }

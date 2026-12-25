@@ -720,7 +720,12 @@ fn identity(d: &mut Document<'_>) -> Identity {
             d.wrong(&format!("{entry}.account"), "is not the name of an account");
         }
         if !subject.is_empty() && !seen.insert((word, subject.clone())) {
-            d.wrong(&format!("{entry}.subject"), "is mapped twice");
+            // Which of the two is meant is not for the Studio to choose.
+            d.refuse(
+                ErrorCode::IdentityMappingConflict,
+                &format!("{entry}.subject"),
+                "is mapped twice",
+            );
         }
         mapping.push(Mapping {
             method: SignInMethod::Local,

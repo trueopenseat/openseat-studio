@@ -11,12 +11,11 @@ publish.workspace = true
 
 [dependencies]
 openseat-studio-store.workspace = true
-openseat-studio-types.workspace = true
+openseat-studio-types = { workspace = true, features = ["nss"] }
 argon2.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-uzers.workspace = true
 
 [dev-dependencies]
 openseat-studio-store = { workspace = true, features = ["test-support"] }

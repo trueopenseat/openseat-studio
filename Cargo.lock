@@ -1597,7 +1597,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
- "uzers",
 ]
 
 [[package]]
@@ -1745,11 +1744,14 @@ dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
  "openseat-secrets",
+ "rustix",
  "serde",
  "serde_json",
  "subtle",
+ "tokio",
  "toml",
  "uuid",
+ "uzers",
  "zeroize",
 ]
 

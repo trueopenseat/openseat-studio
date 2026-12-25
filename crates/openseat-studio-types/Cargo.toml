@@ -13,11 +13,14 @@ publish.workspace = true
 openseat-secrets.workspace = true
 base64.workspace = true
 getrandom.workspace = true
+rustix = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 subtle.workspace = true
+tokio = { workspace = true, optional = true }
 toml.workspace = true
 uuid.workspace = true
+uzers = { workspace = true, optional = true }
 zeroize.workspace = true
 
 [lints]
@@ -26,3 +29,6 @@ workspace = true
 [features]
 # The fake clock, for the tests of other crates.
 test-support = []
+# The lookup of host accounts, for the server and the root helper alone. The
+# client build never has it.
+nss = ["dep:rustix", "dep:tokio", "dep:uzers"]

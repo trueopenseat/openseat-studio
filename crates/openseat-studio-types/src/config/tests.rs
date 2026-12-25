@@ -247,6 +247,12 @@ fn values_and_pairs_are_checked() {
             "[[identity.mapping]]\nmethod = \"pam\"\nsubject = \"a\"\naccount = \"a\"",
             ConfigBadValue,
         ),
+        // AT-IDEN-03-3.
+        (
+            "[[identity.mapping]]\nmethod = \"local\"\nsubject = \"a\"\naccount = \"a\"\n\
+             [[identity.mapping]]\nmethod = \"local\"\nsubject = \"a\"\naccount = \"b\"",
+            IdentityMappingConflict,
+        ),
         (
             "[[identity.mapping]]\nmethod = \"local\"\nsubject = \"a\"",
             ConfigMissingKey,

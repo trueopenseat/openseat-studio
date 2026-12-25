@@ -20,7 +20,6 @@ use crate::repo::{Events, unavailable};
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::InstallationId;
-use openseat_studio_types::launcher::BoxFuture;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
@@ -52,11 +51,6 @@ const PROGRAM: &str = env!("CARGO_PKG_VERSION");
 
 const READERS: u32 = 8;
 const CLOSE_WAIT: Duration = Duration::from_secs(10);
-
-/// The answer of a query that is not written yet.
-fn later<T: Send + 'static>(what: &'static str) -> BoxFuture<'static, Result<T>> {
-    Box::pin(std::future::ready(Err(Error::unfinished(what))))
-}
 
 /// A failure of the database. Its text can hold values of a row, so only the
 /// log gets it.

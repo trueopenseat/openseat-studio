@@ -24,6 +24,8 @@ pub mod id;
 pub mod identity;
 pub mod launcher;
 pub mod names;
+#[cfg(feature = "nss")]
+pub mod nss;
 pub mod ops;
 pub mod pamd;
 pub mod secret;
