@@ -29,6 +29,7 @@ ready() {
         sleep 1
     done
     journalctl -u $service -n 30 -o cat >&2
+    ss -Hltnp "sport = :$1" >&2
     fail "the server does not answer on port $1"
 }
 journal() { journalctl -u $service --since "$since" -o cat; }
@@ -119,9 +120,27 @@ ready 8490
 is "the keys" "$made" "$(sha256sum $keys/*)"
 
 step "a port below 1024"
-sed -i 's/^\[server\]/&\nlisten = "0.0.0.0:443"\npublic_port = 443/' $config
-systemctl restart $service
-ready 443
+# Another program of the host may hold one. The server never listened on any of
+# them before, so what is there now is not its own.
+systemctl stop $service
+is "listeners of the stopped server" "" "$(ss -Hltnp | grep openseat || true)"
+port=
+for try in 443 444 445 446; do
+    if python3 -c 'import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("0.0.0.0", int(sys.argv[1])))
+s.listen()' $try; then
+        port=$try
+        break
+    fi
+    echo "port $try is in use: $(ss -Htanp "sport = :$try")"
+done
+[ -n "$port" ] || fail "no free port"
+sed -i "s/^\[server\]/&\nlisten = \"0.0.0.0:$port\"\npublic_port = $port/" $config
+systemctl start $service
+ready "$port"
+is "its listeners" 1 "$(ss -Hltnp "sport = :$port" | grep -c "pid=$(prop $service MainPID),")"
 
 step "a file that it cannot use"
 since=$(date '+%F %T')

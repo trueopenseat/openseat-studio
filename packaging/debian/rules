@@ -29,5 +29,13 @@ override_dh_fixperms:
 override_dh_strip:
 	dh_strip --no-automatic-dbgsym
 
+# Not enabled as other units are: with a link of the package no installation
+# lacks it, and an operator can still mask it.
+override_dh_link:
+	dh_link
+	mkdir -p debian/openseat-studio/usr/lib/systemd/system/local-fs.target.wants
+	ln -s '../run-openseat\x2dstudio.mount' \
+		debian/openseat-studio/usr/lib/systemd/system/local-fs.target.wants/
+
 # It cannot read what the Rust compiler writes, and saves little.
 override_dh_dwz:

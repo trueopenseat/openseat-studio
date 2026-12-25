@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+# Before tmpfiles makes the directories in it. Without it the Studio works
+# too, and `check` says what is missing; the journal has the reason.
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    systemctl start 'run-openseat\x2dstudio.mount' || true
+fi
+
+#DEBHELPER#

@@ -188,6 +188,10 @@ fn the_helper_has_three_capabilities_and_no_network() {
         "openseat-studio-helper.service",
         &[
             ("Requires", "openseat-studio-helper.socket"),
+            // A program that crashes comes back by itself, and not in a loop.
+            ("StartLimitIntervalSec", "0"),
+            ("Restart", "always"),
+            ("RestartSec", "3s"),
             ("After", "openseat-studio-helper.socket dbus.socket"),
             (
                 "ExecStart",
@@ -217,6 +221,10 @@ fn the_broker_has_no_capability_and_no_network() {
         "openseat-studio-pamd.service",
         &[
             ("Requires", "openseat-studio-pamd.socket"),
+            // A program that crashes comes back by itself, and not in a loop.
+            ("StartLimitIntervalSec", "0"),
+            ("Restart", "always"),
+            ("RestartSec", "3s"),
             ("After", "openseat-studio-pamd.socket"),
             ("ExecStart", "/usr/lib/openseat-studio/openseat-studio-pamd"),
             ("WorkingDirectory", "/"),
@@ -295,6 +303,39 @@ fn the_directories_belong_to_whom_they_should() {
     }
     assert_eq!(made[names::CONFIG_FILE], ["z", "-", "-", studio]);
     assert_eq!(made.len(), 14);
+}
+
+/// The sessions write to a file system of their own, which nothing requires
+/// and which never covers what a live session uses.
+#[test]
+fn the_sessions_cannot_fill_run() {
+    let unit = packaged("systemd/openseat-studio-run.mount");
+    let lines: Vec<&str> = (unit.lines())
+        .filter(|l| l.contains('=') && !l.starts_with('#'))
+        .collect();
+    assert_eq!(
+        lines[2..],
+        [
+            &format!("ConditionPathExistsGlob=!{}/*", names::SESSION_RUNTIME_ROOT),
+            "ConditionPathExistsGlob=!/run/openseat-studio/user-*",
+            "RefuseManualStop=yes",
+            "What=tmpfs",
+            "Where=/run/openseat-studio",
+            "Type=tmpfs",
+            "Options=mode=0711,nosuid,nodev,size=20%%,nr_inodes=262144,\
+             usrquota,usrquota_block_hardlimit=16m,usrquota_inode_hardlimit=4096",
+        ]
+    );
+    let below = |path: &std::path::Path| path.starts_with("/run/openseat-studio");
+    assert!(below(&names::user_runtime_dir(1000)) && below(names::CANARY_ROOT.as_ref()));
+    let services =
+        ["", "-helper", "-pamd"].map(|n| directives(&format!("openseat-studio{n}.service")));
+    for service in services {
+        for key in ["Requires", "BindsTo", "RequiresMountsFor"] {
+            let on = service.get(key).map(String::as_str).unwrap_or_default();
+            assert!(!on.contains("run-openseat"), "{key}={on}");
+        }
+    }
 }
 
 /// The slice puts no limit on a person, and no unit of a session is named

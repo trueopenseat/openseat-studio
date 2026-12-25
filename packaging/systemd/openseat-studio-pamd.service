@@ -6,9 +6,17 @@ Description=OpenSeat Studio PAM broker (root)
 Documentation=https://github.com/trueopenseat/openseat-studio
 Requires=openseat-studio-pamd.socket
 After=openseat-studio-pamd.socket
+# A limit of the starts would close the socket until an operator resets it.
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec
+# It comes back by itself after a crash or a configuration that it refuses. The
+# pause is what keeps this from being a tight loop: the socket alone starts it
+# again at once for a caller who waits, and its PollLimitBurst= does not help,
+# for systemd counts anew after each start.
+Restart=always
+RestartSec=3s
 ExecStart=/usr/lib/openseat-studio/openseat-studio-pamd
 TimeoutStopSec=20s
 # A directory of root: without a capability root cannot enter that of the

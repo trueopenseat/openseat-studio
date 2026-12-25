@@ -86,12 +86,16 @@ systemctl restart $service
 gives e2e-ada right-ada auth.not_permitted
 echo 'no_such_key = 1' >$policy
 systemctl restart $service || true
-sleep 3
-is "a broker with an unknown key" failed "$(prop $service ActiveState)"
-has "the log" no_such_key "$(journalctl -u $service -n 5 -o cat)"
-systemctl reset-failed $service openseat-studio-pamd.socket
+# systemd tries again and again, and between two tries there is no broker.
+for _ in $(seq 100); do
+    state=$(prop $service SubState)
+    [ "$state" != auto-restart ] || break
+    sleep 0.2
+done
+is "a broker with an unknown key" "auto-restart exit-code" "$state $(prop $service Result)"
+has "the log" no_such_key "$(journalctl -u $service -n 20 -o cat)"
 printf 'deadline = "3s"\n' >$policy
-systemctl restart openseat-studio-pamd.socket
+systemctl restart $service
 
 step "each result of PAM"
 # result CALL VALUE CODE

@@ -68,6 +68,10 @@ cp "$agent" "$lib/"
 echo '{}' >"$lib/podman/auth.json"
 cp -r crates/openseat-studio-types/definitions "$lib/session-types"
 cp packaging/systemd/* "$server/usr/lib/systemd/system/"
+# systemd wants the path of a mount as its name. The backslash in it is more
+# than some tools for a repository can take.
+mv "$server/usr/lib/systemd/system/openseat-studio-run.mount" \
+    "$server/usr/lib/systemd/system/$(systemd-escape --path --suffix=mount /run/openseat-studio)"
 cp packaging/etc/*.toml "$server/etc/openseat-studio/"
 cp -r packaging/etc/pam.d "$server/etc/"
 cp -r packaging/debian "$src/debian"

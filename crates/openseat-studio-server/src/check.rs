@@ -9,6 +9,7 @@ mod backends;
 mod content;
 mod host;
 mod report;
+mod runtime;
 mod settings;
 
 pub use host::WrongPeer;
@@ -64,6 +65,7 @@ struct Surroundings {
     /// The store. `None` before the first start of a server.
     store: Result<Option<Arc<dyn Store>>>,
     uid: u32,
+    runtime: runtime::Runtime,
 }
 
 /// Runs the probes in their order. It changes nothing but the evidence of a
@@ -106,6 +108,7 @@ pub async fn run(options: Options) -> Report {
             Err(error) => Err(error.clone()),
         },
         uid: rustix::process::geteuid().as_raw(),
+        runtime: runtime::Runtime::of_this_host(),
     };
     let report = examine(&config, &around, options.probe_external).await;
     if let Ok(Some(store)) = opened {

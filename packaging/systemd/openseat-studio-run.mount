@@ -1,0 +1,37 @@
+# Installed as run-openseat\x2dstudio.mount, the name that its path asks for.
+#
+# The directories of the sessions, on a file system of their own. Everybody
+# with a session may write there, and a full /run stops more than the Studio:
+# systemd cannot even start a service in it.
+#
+# local-fs.target wants it, by a link of the package, so it is there before
+# tmpfiles and before every service. No service requires it: where it cannot
+# be mounted the Studio works on /run as before, and `check` says so.
+
+[Unit]
+Description=OpenSeat Studio session directories
+Documentation=https://github.com/trueopenseat/openseat-studio
+# It would hide the directories of sessions that live, after an upgrade from a
+# package without it. They stay where they are until the next boot.
+ConditionPathExistsGlob=!/run/openseat-studio/s/*
+ConditionPathExistsGlob=!/run/openseat-studio/user-*
+# It would take them away from every session.
+RefuseManualStop=yes
+
+[Mount]
+What=tmpfs
+Where=/run/openseat-studio
+Type=tmpfs
+# A session keeps sockets and a few small files here, less than 1 MiB and some
+# tens of files. One account gets 16 MiB and 4096 files, whatever the number
+# of its sessions; all together get 20 percent of the memory, as /run does,
+# and 262144 files, which is 64 accounts at their limit. The limit of an
+# account counts root too, for the helper has no right to pass it. A person
+# whose programs may use subordinate uids, as Podman does, has the limit once
+# for each of them; only the limit of all together stops that.
+#
+# The quota needs Linux 6.6 with CONFIG_TMPFS_QUOTA; without it the mount
+# fails. On such a host a drop-in with this whole line but the three options
+# from `usrquota` on keeps the limit of all together. A change comes with the
+# next boot, for a quota cannot be changed on a mounted file system.
+Options=mode=0711,nosuid,nodev,size=20%%,nr_inodes=262144,usrquota,usrquota_block_hardlimit=16m,usrquota_inode_hardlimit=4096

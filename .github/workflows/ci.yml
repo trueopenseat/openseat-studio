@@ -138,3 +138,5 @@ jobs:
           sudo tests/e2e/server.sh "$RUNNER_TEMP/new"
       - name: The PAM broker
         run: sudo tests/e2e/broker.sh
+      - name: The limits
+        run: sudo tests/e2e/limits.sh "$RUNNER_TEMP/new"

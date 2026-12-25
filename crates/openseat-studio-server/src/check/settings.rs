@@ -35,7 +35,7 @@ pub(super) async fn probes(config: &Config, around: &Surroundings, out: &mut Vec
     out.push(unsafe_settings(config));
     out.push(listener(config));
     out.push(tls(config, around.clock.now()));
-    out.push(directories(config, around.uid));
+    out.push(directories(config, around));
     out.push(store(config, around).await);
     out.push(Probe::ok(
         "CHK-CFG-08",
@@ -376,7 +376,7 @@ fn may(path: &Path, access: Access) -> bool {
     rustix::fs::access(path, access).is_ok()
 }
 
-fn directories(config: &Config, uid: u32) -> Probe {
+fn directories(config: &Config, around: &Surroundings) -> Probe {
     const ID: &str = "CHK-CFG-06";
     let mut good = Vec::new();
     let mut wrong = Vec::new();
@@ -384,7 +384,9 @@ fn directories(config: &Config, uid: u32) -> Probe {
         let shown = path.display();
         let what = match std::fs::metadata(path) {
             Ok(m) if !m.is_dir() => "is no directory",
-            Ok(m) if m.uid() != uid => "belongs to another account than the one that runs check",
+            Ok(m) if m.uid() != around.uid => {
+                "belongs to another account than the one that runs check"
+            }
             Ok(m) if m.mode() & 0o777 != 0o700 => "has not the mode 0700",
             Ok(_) => {
                 good.push(format!("directory {shown}: ok"));
@@ -417,9 +419,20 @@ fn directories(config: &Config, uid: u32) -> Probe {
         return probe;
     }
     if wrong.is_empty() {
-        let mut probe = Probe::ok(ID, Area::Directories, "");
-        probe.lines = good;
-        return probe;
+        return match around.runtime.look() {
+            Ok(line) => {
+                good.push(line);
+                let mut probe = Probe::ok(ID, Area::Directories, "");
+                probe.lines = good;
+                probe
+            }
+            Err((line, fix)) => Probe::problem(
+                ID,
+                Area::Directories,
+                format!("{line} ({})", ErrorCode::ConfigBadValue),
+                fix,
+            ),
+        };
     }
     let mut probe = Probe::problem(
         ID,

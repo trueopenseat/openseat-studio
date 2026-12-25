@@ -146,6 +146,11 @@ impl Host {
             clock: fake.clock(),
             store: Ok(None),
             uid,
+            runtime: runtime::Runtime {
+                root: dir.join("run"),
+                mounts: dir.join("mountinfo"),
+                limited: |_| Some(true),
+            },
         };
         Self { dir, fake, around }
     }
@@ -708,6 +713,53 @@ async fn a_directory_is_private_to_the_server() {
     let report = host.report(OPEN_CONTENT, "").await;
     let message = report.message("CHK-CFG-06");
     assert!(message.contains("keys: will be created at first start"));
+}
+
+/// A person must not be able to fill `/run` for the whole host.
+#[tokio::test]
+async fn the_sessions_have_a_file_system_of_their_own() {
+    let mut host = Host::new().await;
+    let message = host.report(OPEN_CONTENT, "").await.message("CHK-CFG-06");
+    assert!(message.contains("run: not there yet"), "{message}");
+
+    let run = host.dir.join("run");
+    std::fs::create_dir(&run).unwrap();
+    let mounted = |at: &str, options: &str| {
+        let line = format!("59 24 0:43 / {at} {options} shared:2 - tmpfs tmpfs rw,size=1024k\n");
+        std::fs::write(host.dir.join("mountinfo"), line).unwrap();
+    };
+    let own = run.display().to_string();
+    for (at, options, word) in [
+        (
+            "/run",
+            "rw,nosuid,nodev",
+            "is not on a file system of its own",
+        ),
+        (&own, "rw,nodev,relatime", "is mounted without nosuid"),
+        (&own, "rw,nosuid,relatime", "is mounted without nodev"),
+    ] {
+        mounted(at, options);
+        let report = host.report(OPEN_CONTENT, "").await;
+        assert_eq!(report.to_fix(), ["CHK-CFG-06"]);
+        let message = report.message("CHK-CFG-06");
+        assert!(message.contains(word), "{message}");
+    }
+    mounted(&own, "rw,nosuid,nodev,relatime");
+    for (limited, word) in [
+        (Some(true), "with a limit for each account"),
+        (Some(false), "without a limit for each account"),
+        (None, "was not tried"),
+    ] {
+        host.around.runtime.limited = match limited {
+            Some(true) => |_| Some(true),
+            Some(false) => |_| Some(false),
+            None => |_| None,
+        };
+        let report = host.report(OPEN_CONTENT, "").await;
+        assert_eq!(report.outcome("CHK-CFG-06"), ProbeOutcome::Ok);
+        let message = report.message("CHK-CFG-06");
+        assert!(message.contains(word), "{message}");
+    }
 }
 
 /// A start would refuse it, so `check` says it.

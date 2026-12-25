@@ -28,6 +28,7 @@ no_failed_unit() {
 session_lives() {
     is "the unit of the session" "active $session" \
         "$(prop openseat-studio-s-e2e.service ActiveState) $(prop openseat-studio-s-e2e.service InvocationID)"
+    is "the directories of the session and of the agent socket" "$directories" "$(kept)"
 }
 
 step "the client alone"
@@ -140,6 +141,10 @@ printf '[server]\nhost = "studio.example.com"\n[content]\ndomain = "content.exam
     >/etc/openseat-studio/studio.toml
 echo '# changed by the operator' >>/etc/pam.d/openseat-studio
 as $account touch /var/lib/openseat-studio/state /etc/openseat-studio/keys/key
+install -d -m 700 -o nobody /run/openseat-studio/s/e2e
+kept() { stat -c '%d %i' /run/openseat-studio/{s/e2e,agent} | xargs; }
+directories=$(kept)
+is "the file system of the sessions" tmpfs "$(findmnt -n -o FSTYPE --mountpoint /run/openseat-studio)"
 touch /var/lib/openseat-studio-helper/state /var/lib/openseat-studio-storage/image
 
 step "an upgrade"
@@ -238,6 +243,7 @@ apt-get purge -y -q openseat-studio >/dev/null
 session_lives
 
 systemctl stop openseat-studio-s-e2e.service
+rmdir /run/openseat-studio/s/e2e
 rm -rf "$work" /var/lib/openseat-studio-storage
 echo
 echo "The packages behave. The server was not started; sessions were not run."

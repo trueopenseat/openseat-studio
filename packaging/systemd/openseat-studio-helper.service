@@ -6,9 +6,17 @@ Description=OpenSeat Studio helper (root)
 Documentation=https://github.com/trueopenseat/openseat-studio
 Requires=openseat-studio-helper.socket
 After=openseat-studio-helper.socket dbus.socket
+# A limit of the starts would close the socket until an operator resets it.
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec
+# It comes back by itself after a crash or a configuration that it refuses. The
+# pause is what keeps this from being a tight loop: the socket alone starts it
+# again at once for a caller who waits, and its PollLimitBurst= does not help,
+# for systemd counts anew after each start.
+Restart=always
+RestartSec=3s
 ExecStart=/usr/lib/openseat-studio/openseat-studio-helper
 # Above the longest operation, so that a restart lets one end.
 TimeoutStopSec=45s
