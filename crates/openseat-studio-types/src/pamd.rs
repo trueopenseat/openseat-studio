@@ -8,6 +8,7 @@ use crate::secret::Secret;
 use crate::units::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 
 /// The longest user name in bytes.
 pub const MAX_USER: usize = 64;
@@ -56,15 +57,23 @@ pub enum Refusal {
 impl Request {
     /// Reads the body of a request.
     pub fn decode(body: &[u8]) -> std::result::Result<Self, Refusal> {
-        let value: Value = serde_json::from_slice(body).map_err(|_| Refusal::Close)?;
-        let op = value
-            .get("op")
-            .and_then(Value::as_str)
-            .ok_or(Refusal::Close)?;
-        if !matches!(op, "ping" | "authenticate" | "check_account") {
+        /// The operation alone. A `Value` of the whole body would hold the
+        /// password, and nothing would overwrite it.
+        #[derive(Deserialize)]
+        struct Operation<'a> {
+            #[serde(borrow)]
+            op: Cow<'a, str>,
+        }
+
+        // A list of the values would be read as an object too.
+        if body.trim_ascii_start().first() != Some(&b'{') {
+            return Err(Refusal::Close);
+        }
+        let Operation { op } = serde_json::from_slice(body).map_err(|_| Refusal::Close)?;
+        if !matches!(&*op, "ping" | "authenticate" | "check_account") {
             return Err(Refusal::Unknown(Error::of(ErrorCode::PamdBadRequest)));
         }
-        let request: Self = serde_json::from_value(value).map_err(|_| Refusal::Close)?;
+        let request: Self = serde_json::from_slice(body).map_err(|_| Refusal::Close)?;
         let too_long = match &request {
             Self::Ping {} => false,
             Self::Authenticate {
@@ -159,7 +168,7 @@ pub struct Config {
     pub allowed_groups: Vec<String>,
     /// The time of one authentication.
     pub deadline: Duration,
-    /// The most connections at once.
+    /// The most requests that ask PAM at once.
     pub max_concurrent: u32,
     /// The one account that may ask for an authentication.
     pub peer_user: String,
@@ -233,6 +242,22 @@ mod tests {
             long.as_bytes(),
         ] {
             assert_eq!(Request::decode(bad), Err(Refusal::Close));
+        }
+    }
+
+    /// Whatever JSON allows in a password arrives as it was typed.
+    #[test]
+    fn a_request_reads_back() {
+        let request = Request::Authenticate {
+            user: "ada".into(),
+            password: Secret::new("a \"b\\c\u{1}\u{e9}\u{1f511}"),
+            client_address: "::1".into(),
+        };
+        let bytes = crate::frame::encode_secret(&request).unwrap();
+        assert_eq!(Request::decode(&bytes[4..]).unwrap(), request);
+        // An object alone is a request, and each member stands once.
+        for bad in [r#"["ping"]"#, r#"{"op":"ping","op":"ping"}"#] {
+            assert_eq!(Request::decode(bad.as_bytes()), Err(Refusal::Close));
         }
     }
 

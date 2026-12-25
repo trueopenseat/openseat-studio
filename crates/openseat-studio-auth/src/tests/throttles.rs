@@ -15,7 +15,10 @@ impl Studio {
     /// Failures of `ana` and [`A`] that were made just now.
     async fn failed(&self, count: usize) {
         for _ in 0..count {
-            for counter in self.auth.password_counters("ana", origin(A)) {
+            for counter in self
+                .auth
+                .password_counters(SignInMethod::Local, "ana", origin(A))
+            {
                 let now = self.clock.now();
                 self.auth.store.add_failure(counter, now).await.unwrap();
             }
@@ -260,7 +263,9 @@ async fn a_long_name_is_kept_as_a_hash() {
     let name = "x".repeat(500);
     assert_eq!(studio.wrong(&name, A).await, (WRONG, None));
     assert!(!studio.holds(&name));
-    let counter = &studio.auth.password_counters(&name, origin(A))[0];
+    let counter = &studio
+        .auth
+        .password_counters(SignInMethod::Local, &name, origin(A))[0];
     assert_eq!(counter.kind, ThrottleKind::Pair);
     assert_eq!(studio.failures("pair", &counter.subject).await, 1);
 }

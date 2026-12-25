@@ -53,8 +53,11 @@ pub enum Instead {
     Status(u16),
     Redirect(String),
     Body(String),
+    Refusal(u16, String),
     /// It takes the request and never answers.
     Silence,
+    /// The right thing, after this time.
+    Late(std::time::Duration),
 }
 
 struct Key {
@@ -259,8 +262,12 @@ async fn answer(State(idp): State<Arc<Inner>>, request: Request) -> Response {
         Some(Instead::Redirect(to)) => {
             return (StatusCode::FOUND, [(header::LOCATION, to)]).into_response();
         }
+        Some(Instead::Refusal(status, body)) => {
+            return (StatusCode::from_u16(status).unwrap(), body).into_response();
+        }
         Some(Instead::Body(body)) => return body.into_response(),
         Some(Instead::Silence) => std::future::pending().await,
+        Some(Instead::Late(time)) => tokio::time::sleep(time).await,
     }
     let (head, body) = request.into_parts();
     let body = axum::body::to_bytes(body, 65536).await.unwrap();

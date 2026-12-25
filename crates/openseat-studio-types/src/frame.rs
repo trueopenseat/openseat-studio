@@ -5,6 +5,7 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::fmt;
+use zeroize::Zeroizing;
 
 /// The longest body of a frame, 1 MiB.
 pub const MAX_BODY: usize = 1 << 20;
@@ -31,15 +32,30 @@ impl std::error::Error for FrameError {}
 
 /// The bytes of one frame.
 pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, FrameError> {
-    let mut out = vec![0u8; 4];
-    serde_json::to_writer(&mut out, value).map_err(|_| FrameError::Malformed)?;
+    let mut out = Vec::new();
+    write(value, &mut out)?;
+    Ok(out)
+}
+
+/// As [`encode`], for a value with a password. The bytes are overwritten when
+/// they are dropped, and there is room for all of them at once: a buffer that
+/// grows leaves its old bytes behind.
+pub fn encode_secret<T: Serialize>(value: &T) -> Result<Zeroizing<Vec<u8>>, FrameError> {
+    let mut out = Zeroizing::new(Vec::with_capacity(16 * 1024));
+    write(value, &mut out)?;
+    Ok(out)
+}
+
+fn write<T: Serialize>(value: &T, out: &mut Vec<u8>) -> Result<(), FrameError> {
+    out.extend([0; 4]);
+    serde_json::to_writer(&mut *out, value).map_err(|_| FrameError::Malformed)?;
     let len = out.len() - 4;
     if len > MAX_BODY {
         return Err(FrameError::TooLong);
     }
     let len = u32::try_from(len).map_err(|_| FrameError::TooLong)?;
     out[..4].copy_from_slice(&len.to_be_bytes());
-    Ok(out)
+    Ok(())
 }
 
 /// The length of the body that follows this head. Call it before the body is

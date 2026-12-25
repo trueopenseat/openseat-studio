@@ -17,7 +17,7 @@ use openseat_studio_types::names::{FLOW_COOKIE, SESSION_COOKIE};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ATTEMPT: &str = "sign_in_session.created";
 const DISCOVERY: &str = "/.well-known/openid-configuration";
@@ -515,6 +515,140 @@ async fn an_address_that_fails_or_floods_has_to_wait() {
     assert_eq!(web.get("/auth/oidc/start").await.status, 303);
     studio.time.advance(Duration::from_secs(600));
     assert_eq!(flood.get("/auth/oidc/start").await.status, 303);
+    studio.stop().await;
+}
+
+/// An answer that is JSON and holds no key says nothing of the good keys, so
+/// it is a failed request like any other, and the last keys still count.
+#[tokio::test]
+async fn an_answer_without_keys_does_not_replace_the_keys() {
+    let idp = Idp::start().await;
+    let studio = studio(&idp, "").await;
+    let mut web = Web::new(&studio);
+    let person = || json!({ "sub": "s-1" });
+    assert_eq!(web.sign_in(&idp, person()).await.status, 303);
+    let mut answers = Vec::new();
+    for body in ["{\"error\":\"maintenance\"}", "{\"keys\":[]}"] {
+        idp.answer("/keys", Some(Instead::Body(body.to_owned())));
+        studio.time.advance(Duration::from_secs(61));
+        answers.push(web.sign_in(&idp, person()).await.status);
+    }
+    studio.stop().await;
+    assert_eq!(answers, [303, 303]);
+}
+
+/// A callback whose exchange takes longer than that of a later one finds
+/// keys which came after its own time. They are not too old.
+#[tokio::test]
+async fn a_slow_callback_may_use_keys_that_are_newer_than_it() {
+    let idp = Idp::start().await;
+    let studio = studio(&idp, "").await;
+    let (mut slow, mut quick) = (Web::new(&studio), Web::new(&studio));
+    let first = quick.sign_in(&idp, json!({ "sub": "s-1" })).await;
+    assert_eq!(first.status, 303);
+    studio.time.advance(Duration::from_secs(61));
+
+    let back = slow.go_to_provider(&idp, json!({ "sub": "s-2" })).await;
+    idp.answer("/token", Some(Instead::Late(Duration::from_secs(3))));
+    let asked = idp.asked("/token");
+    let between = async {
+        // The slow one is at the provider before the clock goes on.
+        while idp.asked("/token") == asked {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        idp.answer("/token", None);
+        studio.time.advance(Duration::from_secs(1));
+        let status = quick.sign_in(&idp, json!({ "sub": "s-1" })).await.status;
+        idp.answer("/keys", Some(Instead::Status(500)));
+        status
+    };
+    let (late, status) = tokio::join!(slow.get(&back), between);
+    assert_eq!(status, 303);
+    let keys = idp.asked("/keys");
+    let refusal = late.refusal();
+    studio.stop().await;
+    assert_eq!((refusal, keys), ((303, "none"), 2));
+}
+
+/// Who waits for the first keys takes the failure of the request that is
+/// under way, as at the discovery, and does not begin one more each.
+#[tokio::test]
+async fn callbacks_do_not_queue_for_keys_that_do_not_come() {
+    let idp = Idp::start().await;
+    let studio = studio(&idp, "http_timeout = \"1s\"").await;
+    idp.answer("/keys", Some(Instead::Silence));
+    let mut webs: Vec<Web<'_>> = (0..5).map(|_| Web::new(&studio)).collect();
+    let mut backs = Vec::new();
+    for web in &mut webs {
+        backs.push(web.go_to_provider(&idp, json!({ "sub": "s-1" })).await);
+    }
+    let began = Instant::now();
+    let all = webs.iter_mut().zip(&backs).map(|(web, back)| web.get(back));
+    let answers = futures_util::future::join_all(all).await;
+    let took = began.elapsed();
+    studio.stop().await;
+    assert!(answers.iter().all(|a| a.status == 503));
+    assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+/// A browser that goes away does not end the attempt without its event, as
+/// with an account of the host.
+#[tokio::test]
+async fn a_callback_that_is_left_still_has_its_event() {
+    let idp = Idp::start().await;
+    let studio = studio(&idp, "http_timeout = \"1s\"").await;
+    let mut web = Web::new(&studio);
+    let back = web.go_to_provider(&idp, json!({ "sub": "s-1" })).await;
+    idp.answer("/token", Some(Instead::Silence));
+    let left = tokio::time::timeout(Duration::from_millis(400), web.get(&back));
+    assert!(left.await.is_err());
+    assert_eq!(idp.asked("/token"), 1);
+    for _ in 0..500 {
+        if studio.events(&[ATTEMPT]).await.len() == 1 {
+            let expected = ("failed", "identity.directory_unavailable");
+            studio.nobody(&web, expected.0, expected.1).await;
+            return studio.stop().await;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the attempt has no event");
+}
+
+/// What the provider holds against the Studio, or did not publish, says
+/// nothing of the person, and locks nobody out.
+#[tokio::test]
+async fn a_fault_that_is_not_the_persons_is_not_counted() {
+    let idp = Idp::start().await;
+    let studio = Studio::with_methods(Some(&idp), |c| {
+        with_provider(c, idp.issuer(), "");
+        c.auth.throttle_address_failures = 3;
+    })
+    .await;
+    let mut web = Web::new(&studio);
+    let refused = (401, "auth.invalid_credentials");
+    let body = |error: &str| json!({ "error": error }).to_string();
+    for (status, error) in [
+        (401, "invalid_client"),
+        (400, "invalid_client"),
+        (400, "unauthorized_client"),
+        (400, "unsupported_grant_type"),
+    ] {
+        idp.answer("/token", Some(Instead::Refusal(status, body(error))));
+        assert_eq!(web.sign_in(&idp, ana()).await.refusal(), refused, "{error}");
+    }
+    idp.answer("/token", None);
+    assert_eq!(web.sign_in(&idp, ana()).await.status, 303);
+    idp.new_key("key-2");
+    for _ in 0..4 {
+        assert_eq!(web.sign_in(&idp, ana()).await.refusal(), refused);
+    }
+    // A code that it does not know can be one that somebody made up.
+    idp.answer("/token", Some(Instead::Refusal(400, body("invalid_grant"))));
+    for _ in 0..3 {
+        assert_eq!(web.sign_in(&idp, ana()).await.refusal(), refused);
+    }
+    let answer = web.sign_in(&idp, ana()).await;
+    assert_eq!(answer.refusal(), (429, "auth.rate_limited"));
     studio.stop().await;
 }
 

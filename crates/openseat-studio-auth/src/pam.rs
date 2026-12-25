@@ -106,7 +106,8 @@ impl Auth {
         }
         let now = self.clock.now();
         // Many directories take a name in any case, so all of them are one.
-        let counters = self.password_counters(&name.to_ascii_lowercase(), origin);
+        let counters =
+            self.password_counters(SignInMethod::Pam, &name.to_ascii_lowercase(), origin);
         self.reserve(&counters, now).await?;
         if name.is_empty() || password.expose().is_empty() {
             return Err(Error::of(ErrorCode::AuthInvalidCredentials));

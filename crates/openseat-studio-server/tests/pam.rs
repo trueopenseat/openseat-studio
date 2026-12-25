@@ -374,6 +374,78 @@ async fn two_forms_are_told_apart() {
     studio.stop().await;
 }
 
+/// The two methods count on their own: whoever knows the password of the
+/// user `ada` gets no more tries at the account `ada` of the host.
+#[tokio::test]
+async fn a_local_success_does_not_clear_the_count_of_the_host() {
+    let (studio, broker) =
+        studio("methods = [\"local\", \"pam\"]\nthrottle_free_failures = 2").await;
+    studio.person("ada", false).await;
+    let wrong = "auth.invalid_credentials";
+    broker.says("authenticate", "ada", json!({ "result": wrong }));
+    for _ in 0..2 {
+        studio.refused(&form("ada", "x"), 401, wrong).await;
+    }
+    let local = format!("method=local&name=ada&password={}", "a+good+password");
+    let done = Web::new(&studio).post("/auth/sign-in", &local).await;
+    assert_eq!(done.status, 303, "{}", done.text);
+    studio
+        .refused(&form("ada", "x"), 429, "auth.rate_limited")
+        .await;
+    studio.stop().await;
+}
+
+/// The attempts that wait for the broker are bounded, and one above the
+/// bound is told to come back.
+#[tokio::test]
+async fn only_so_many_passwords_wait_for_the_broker() {
+    let (studio, broker) = studio("methods = [\"pam\"]\nthrottle_address_failures = 100").await;
+    let mut all = Vec::new();
+    for n in 0..33 {
+        let name = format!("slow{n}");
+        broker.says("authenticate", &name, Value::Null);
+        let studio = &studio;
+        all.push(async move {
+            let mut web = Web::new(studio);
+            let answer = web.post("/auth/sign-in", &form(&name, "x")).await;
+            let again = answer.headers.contains_key("retry-after");
+            (answer.status, again)
+        });
+    }
+    let answers = futures_util::future::join_all(all).await;
+    assert_eq!(answers.iter().filter(|a| **a == (429, true)).count(), 1);
+    assert_eq!(answers.iter().filter(|a| **a == (503, false)).count(), 32);
+    assert_eq!(broker.asked().len(), 32);
+    // The places are free again.
+    broker.account("ada", 1500, "ada", &[]);
+    let done = Web::new(&studio)
+        .post("/auth/sign-in", &form("ada", "x"))
+        .await;
+    assert_eq!(done.status, 303, "{}", done.text);
+    studio.stop().await;
+}
+
+/// While the broker is away nothing slows an attempt down, so its events are
+/// summed up, as failures.
+#[tokio::test]
+async fn failures_are_summed_up_too() {
+    let (studio, broker) = studio("methods = [\"pam\"]").await;
+    broker.stop().await;
+    let mut web = Web::new(&studio);
+    for _ in 0..13 {
+        let answer = web.post("/auth/sign-in", &form("ada", "x")).await;
+        assert_eq!(answer.refusal(), (503, "auth.broker_unavailable"));
+    }
+    assert_eq!(studio.events(&[ATTEMPT]).await.len(), 10);
+    studio.time.advance(Duration::from_secs(61));
+    studio.app.auth.write_summaries().await.unwrap();
+    let sum = studio.last().await;
+    assert_eq!(sum.outcome, Outcome::Failed);
+    assert_eq!(sum.reason.as_deref(), Some("auth.broker_unavailable"));
+    assert_eq!(sum.detail["suppressed"], 3);
+    studio.stop().await;
+}
+
 #[tokio::test]
 async fn a_method_that_is_not_listed_asks_no_broker() {
     let (studio, broker) = studio("methods = [\"local\"]").await;

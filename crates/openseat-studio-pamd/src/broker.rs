@@ -17,6 +17,29 @@ use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 use zeroize::Zeroizing;
 
+/// How many connections are open beside those that ask PAM. The server lets
+/// at most half as many sign-ins wait, so there is always one left for the
+/// check of an account.
+const WAITING: usize = 64;
+
+/// The places of those that ask PAM. The sign-ins leave one free, because
+/// they can be sent by anybody and may take long, and no session starts
+/// without the check of its account. With one place in all they share it.
+struct Places {
+    all: Semaphore,
+    sign_ins: Semaphore,
+}
+
+impl Places {
+    fn new(most: u32) -> Self {
+        let most = most as usize;
+        Self {
+            all: Semaphore::new(most),
+            sign_ins: Semaphore::new(most.saturating_sub(1).max(1)),
+        }
+    }
+}
+
 /// What the parent works with.
 #[derive(Clone, Debug)]
 pub struct Broker {
@@ -53,22 +76,25 @@ impl Broker {
         })
     }
 
-    /// Serves the socket for ever. A connection takes a place before it is
-    /// accepted, so the others wait in the queue of the socket.
+    /// Serves the socket for ever. What a connection asks for is known only
+    /// when it was read, so more are accepted than may ask PAM at once. The
+    /// others wait in the queue of the socket.
     pub async fn serve(self, listener: UnixListener) -> Result<()> {
         let broker = Arc::new(self);
-        let places = Arc::new(Semaphore::new(broker.config.max_concurrent as usize));
+        let most = broker.config.max_concurrent;
+        let places = Arc::new(Places::new(most));
+        let connections = Arc::new(Semaphore::new(most as usize + WAITING));
         loop {
-            let place = Arc::clone(&places)
+            let connection = Arc::clone(&connections)
                 .acquire_owned()
                 .await
                 .map_err(|_| Error::of(ErrorCode::InternalUnexpected))?;
             match listener.accept().await {
                 Ok((stream, _)) => {
-                    let broker = Arc::clone(&broker);
+                    let (broker, places) = (Arc::clone(&broker), Arc::clone(&places));
                     tokio::spawn(async move {
-                        broker.connection(stream).await;
-                        drop(place);
+                        broker.connection(stream, &places).await;
+                        drop(connection);
                     });
                 }
                 Err(error) => {
@@ -79,7 +105,7 @@ impl Broker {
         }
     }
 
-    async fn connection(&self, mut stream: UnixStream) {
+    async fn connection(&self, mut stream: UnixStream, places: &Places) {
         let limit = Instant::now() + CONNECTION_TIMEOUT;
         let uid = match stream.peer_cred() {
             Ok(peer) => peer.uid(),
@@ -105,12 +131,25 @@ impl Broker {
             }) => {
                 drop(body);
                 let job = Job::sign_in(user, password, client_address, &self.config);
+                // First its own place, so that it holds none of all while it
+                // waits.
+                let turn = async {
+                    let own = places.sign_ins.acquire().await.ok()?;
+                    Some((own, places.all.acquire().await.ok()?))
+                };
+                let Some(_places) = turn_of(turn, &mut stream, limit).await else {
+                    return;
+                };
                 return self.judge(stream, &job, MIN_ANSWER, limit).await;
             }
             // No password can be guessed with it, so its answer waits for
             // nothing.
             Ok(Request::CheckAccount { user }) => {
                 let job = Job::Account { user };
+                let turn = async { places.all.acquire().await.ok() };
+                let Some(_place) = turn_of(turn, &mut stream, limit).await else {
+                    return;
+                };
                 return self.judge(stream, &job, Duration::ZERO, limit).await;
             }
             Err(Refusal::Unknown(error)) => {
@@ -141,7 +180,7 @@ impl Broker {
         };
         let (mut to, mut from) = (supervisor.stdin.take(), supervisor.stdout.take());
         let result = async {
-            let job = Zeroizing::new(frame::encode(job).ok()?);
+            let job = frame::encode_secret(job).ok()?;
             to.as_mut()?.write_all(&job).await.ok()?;
             let body = read_frame(from.as_mut()?).await?;
             Reply::decode(&body).ok()
@@ -199,6 +238,20 @@ impl Broker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
+    }
+}
+
+/// Waits for a place, as long as somebody waits for the answer.
+async fn turn_of<P>(
+    turn: impl Future<Output = Option<P>>,
+    stream: &mut UnixStream,
+    limit: Instant,
+) -> Option<P> {
+    let mut byte = [0];
+    tokio::select! {
+        place = turn => place,
+        _ = stream.read(&mut byte) => None,
+        () = sleep_until(limit) => None,
     }
 }
 

@@ -12,7 +12,7 @@
 #allowed_groups = []
 
 # The time of one attempt, below auth.pam.broker_timeout of studio.toml, and
-# the most attempts at once.
+# the most attempts at once. Sign-ins leave one of them to the account checks.
 #deadline = "15s"
 #max_concurrent = 4
 # The account of the server, the only one that may ask. The socket belongs to

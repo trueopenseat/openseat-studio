@@ -7,15 +7,24 @@ use openseat_studio_types::names::PAMD_SOCKET;
 use openseat_studio_types::pamd::{Authenticated, Reply, Request};
 use openseat_studio_types::{frame, secret::Secret};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::sync::Semaphore;
+
+/// The most passwords that wait for an answer of the broker. It keeps more
+/// connections than this, so that the check of an account always reaches it.
+const MOST_SIGN_INS: usize = 32;
+/// When somebody may try again after there were too many, in seconds.
+const TRY_AGAIN: u64 = 5;
 
 /// Asks the broker. Each question has a connection of its own.
 #[derive(Clone, Debug)]
 pub struct Broker {
     socket: PathBuf,
     timeout: Duration,
+    sign_ins: Arc<Semaphore>,
 }
 
 /// The broker did something that the protocol does not have.
@@ -32,8 +41,12 @@ fn unavailable(why: &str) -> Error {
 impl Broker {
     /// The broker of a socket, which has `timeout` for each answer.
     #[must_use]
-    pub const fn new(socket: PathBuf, timeout: Duration) -> Self {
-        Self { socket, timeout }
+    pub fn new(socket: PathBuf, timeout: Duration) -> Self {
+        Self {
+            socket,
+            timeout,
+            sign_ins: Arc::new(Semaphore::new(MOST_SIGN_INS)),
+        }
     }
 
     /// The one of this host, with the time that the configuration gives it.
@@ -49,6 +62,10 @@ impl Broker {
         password: Secret,
         client_address: String,
     ) -> Result<Authenticated> {
+        let _place = self.sign_ins.try_acquire().map_err(|_| {
+            tracing::warn!("too many sign-ins wait for the PAM broker");
+            Error::of(ErrorCode::AuthRateLimited).retry_after(TRY_AGAIN)
+        })?;
         let request = Request::Authenticate {
             user,
             password,
@@ -96,7 +113,7 @@ impl Broker {
     async fn exchange(&self, request: &Request) -> Result<Reply> {
         let connected = UnixStream::connect(&self.socket).await;
         let mut stream = connected.map_err(|e| unavailable(&e.to_string()))?;
-        let bytes = frame::encode(request).map_err(|e| defect(&e.to_string()))?;
+        let bytes = frame::encode_secret(request).map_err(|e| defect(&e.to_string()))?;
         // It closes without an answer on a caller that it does not serve, and
         // when it is stopped.
         let closed = |_| unavailable("it closed the connection without an answer");

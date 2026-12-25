@@ -6,6 +6,7 @@ use openseat_studio_store::model::{Counter, ThrottleKind, ThrottleRule};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::UserId;
+use openseat_studio_types::identity::SignInMethod;
 use openseat_studio_types::secret::SecretHash;
 use openseat_studio_types::time::Timestamp;
 use std::collections::HashMap;
@@ -60,8 +61,9 @@ struct Minute {
     reason: Option<String>,
 }
 
-/// The kind of the events, with the address and the reason of a scope.
-type Key = (AuditKind, Option<(String, String)>);
+/// The kind and the outcome of the events, with the address and the reason of
+/// a scope.
+type Key = (AuditKind, Outcome, Option<(String, String)>);
 
 /// The refusals of the running minute.
 #[derive(Default)]
@@ -75,12 +77,14 @@ impl Refusals {
             Scope::Sender { address, reason } => Some((address.to_owned(), reason.to_owned())),
             Scope::Header => None,
         };
-        let minute = minutes.entry((event.kind, sender)).or_insert(Minute {
-            began: now,
-            written: 0,
-            suppressed: 0,
-            reason: None,
-        });
+        let minute = minutes
+            .entry((event.kind, event.outcome, sender))
+            .or_insert(Minute {
+                began: now,
+                written: 0,
+                suppressed: 0,
+                reason: None,
+            });
         if minute.written < EVENTS_A_MINUTE {
             minute.written += 1;
             return true;
@@ -98,13 +102,13 @@ impl Refusals {
     fn over(&self, now: Timestamp) -> Vec<NewAuditEvent> {
         let mut events = Vec::new();
         let mut minutes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        minutes.retain(|(kind, sender), minute| {
+        minutes.retain(|(kind, outcome, sender), minute| {
             // A clock that was set back ends the minute too.
             if (0..60).contains(&(now.seconds() - minute.began.seconds())) {
                 return true;
             }
             if minute.suppressed > 0 {
-                let mut event = NewAuditEvent::new(*kind, Actor::ANONYMOUS, Outcome::Denied)
+                let mut event = NewAuditEvent::new(*kind, Actor::ANONYMOUS, *outcome)
                     .with("suppressed", minute.suppressed);
                 event.reason = minute.reason.take();
                 event.source_addr = sender.as_ref().map(|(address, _)| address.clone());
@@ -140,8 +144,15 @@ impl Warnings {
 }
 
 impl Auth {
-    /// The counters of a sign-in with a password.
-    pub(crate) fn password_counters(&self, name: &str, origin: Origin) -> Vec<Counter> {
+    /// The counters of a sign-in with a password. A user of the Studio and an
+    /// account of the host can have one name and be two people, so a success
+    /// of the one must not clear what was guessed about the other.
+    pub(crate) fn password_counters(
+        &self,
+        method: SignInMethod,
+        name: &str,
+        origin: Origin,
+    ) -> Vec<Counter> {
         let address = counted(origin.address);
         let name = if is_user_name(name) {
             name.to_owned()
@@ -149,10 +160,14 @@ impl Auth {
             // A long value that a sender chose is never kept.
             format!("sha256:{}", SecretHash::of(name).to_hex())
         };
+        let subject = match method {
+            SignInMethod::Local => format!("{name} {address}"),
+            other => format!("{} {name} {address}", other.as_str()),
+        };
         vec![
             Counter {
                 kind: ThrottleKind::Pair,
-                subject: format!("{name} {address}"),
+                subject,
                 rule: ThrottleRule::Delay {
                     free: self.config.auth.throttle_free_failures,
                     max_delay: self.max_delay(),
@@ -202,7 +217,8 @@ impl Auth {
     /// Writes the event of a refusal. Those that cost the sender nothing are
     /// capped, so that a flood of attempts cannot fill the log: a refusal by a
     /// delay, one of a value that was not looked at, and one of a sign-in that
-    /// nobody began.
+    /// nobody began. So are the failures, which no counter bounds: while the
+    /// broker or the provider is away, each attempt is one.
     pub(crate) async fn record_refusal(&self, event: NewAuditEvent, origin: Origin) -> Result<()> {
         const CAPPED: [ErrorCode; 3] = [
             ErrorCode::AuthRateLimited,
@@ -215,7 +231,9 @@ impl Auth {
             address: &address,
             reason: &reason,
         };
-        let scope = CAPPED.iter().any(|c| c.as_str() == reason).then_some(scope);
+        let scope = (event.outcome == Outcome::Failed
+            || CAPPED.iter().any(|c| c.as_str() == reason))
+        .then_some(scope);
         self.record_within(event, scope).await
     }
 

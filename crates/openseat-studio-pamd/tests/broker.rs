@@ -271,10 +271,64 @@ async fn a_request_that_is_taken_back_ends() {
     drop(stream);
     gone(&nap).await;
     // Its place is free again.
-    assert_eq!(broker.ask(PING).await, PONG);
+    let _again = broker.send(&frame(ASK)).await;
+    let end = Instant::now() + Duration::from_secs(5);
+    while processes_with(&nap) < 2 {
+        assert!(Instant::now() < end, "the place is not free");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
-/// AT-AUTH-03-11: the others wait in the queue of the socket. A place is
+/// The check of an account belongs to the start of a session. It finds a
+/// place while sign-ins hang, and those that wait for one are not in its way.
+#[tokio::test]
+async fn sign_ins_leave_a_place_for_the_check() {
+    let nap = nap(7);
+    let script = format!(
+        "grep -q account && {{ {}; exit; }}; sleep {nap}",
+        says("", &Reply::Pong).trim()
+    );
+    let broker = start(me(), Config::default(), &script);
+    let mut waiting = Vec::new();
+    for _ in 0..8 {
+        waiting.push(broker.send(&frame(ASK)).await);
+    }
+    while processes_with(&format!("sleep\0{nap}")) < 3 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let started = Instant::now();
+    assert_eq!(broker.ask(CHECK).await, PONG);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(processes_with(&format!("sleep\0{nap}")), 3);
+}
+
+/// Who leaves while it waits for a place takes none.
+#[tokio::test]
+async fn a_request_that_waits_can_be_taken_back() {
+    let config = Config {
+        max_concurrent: 1,
+        ..quick()
+    };
+    let marker = std::env::temp_dir().join(format!("pamd-ran-{}", std::process::id()));
+    let broker = start(
+        me(),
+        config,
+        &says(
+            &format!("echo x >> {}; sleep 0.7", marker.display()),
+            &ada(),
+        ),
+    );
+    let first = broker.send(&frame(ASK)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(broker.send(&frame(ASK)).await);
+    assert!(text(first).await.contains("1500"));
+    assert!(broker.ask(ASK).await.contains("1500"));
+    let ran = std::fs::read_to_string(&marker).unwrap();
+    let _ = std::fs::remove_file(&marker);
+    assert_eq!(ran.lines().count(), 2);
+}
+
+/// AT-AUTH-03-11: no more ask PAM at once than the limit says. A place is
 /// free when nothing of the request before is left.
 #[tokio::test]
 async fn connections_past_the_limit_wait() {

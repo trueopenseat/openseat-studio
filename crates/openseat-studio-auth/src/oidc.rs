@@ -4,13 +4,15 @@
 //! What an OpenID Connect provider publishes about itself, and the checks of
 //! its ID tokens (SIGN-03).
 
-use crate::provider::{Failed, Provider, refused, unusable};
+use crate::provider::{Failed, Provider, Unidentified, refused, unusable};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use openseat_studio_types::config::OidcMode;
 use openseat_studio_types::error::{Error, Result};
 use openseat_studio_types::secret::SecretHash;
-use openseat_studio_types::time::Timestamp;
+use openseat_studio_types::time::{Clock, Timestamp};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::sync::atomic::Ordering::SeqCst;
@@ -59,7 +61,12 @@ pub(crate) struct KeyCache {
     keys: Vec<Jwk>,
     asked_at: Option<Timestamp>,
     came_at: Option<Timestamp>,
+    failed: Option<Error>,
 }
+
+/// The key of a token is not known. The provider changes its keys, or did
+/// not give them; whoever signs in has no part in it.
+const NOT_PUBLISHED: &str = "the ID token is signed with a key that is not published";
 
 /// Whether what the issuer publishes can be used, or why not.
 fn check_published(published: &Published, issuer: &str) -> std::result::Result<(), &'static str> {
@@ -96,6 +103,15 @@ fn is_for(key: &Jwk, algorithm: Algorithm) -> bool {
         .is_none_or(|named| named.to_string().parse() == Ok(algorithm))
 }
 
+/// Whether the header of a token names extensions that its reader has to
+/// understand (RFC 7515, section 4.1.11). The library passes over them.
+fn has_critical_extensions(token: &str) -> bool {
+    let header = token.split('.').next().unwrap_or_default();
+    let header = URL_SAFE_NO_PAD.decode(header).unwrap_or_default();
+    serde_json::from_slice::<Map<String, Value>>(&header)
+        .is_ok_and(|header| header.contains_key("crit"))
+}
+
 /// Checks an ID token: its signature against `keys`, the issuer, the
 /// audience, the times and the nonce. Gives its claims, or what is wrong.
 fn verify_id_token(
@@ -110,6 +126,9 @@ fn verify_id_token(
     if !ALGORITHMS.contains(&header.alg) {
         return Err("the ID token is not signed with a public-key algorithm");
     }
+    if has_critical_extensions(token) {
+        return Err("the ID token has an extension that the Studio does not know");
+    }
     let key = match &header.kid {
         Some(kid) => keys
             .iter()
@@ -119,7 +138,7 @@ fn verify_id_token(
         None if keys.len() == 1 => keys.first().filter(|key| is_for(key, header.alg)),
         None => None,
     };
-    let key = key.ok_or("the ID token is signed with a key that is not published")?;
+    let key = key.ok_or(NOT_PUBLISHED)?;
     let key = DecodingKey::from_jwk(key).map_err(|_| "the key of the ID token cannot be used")?;
     // The library checks the signature alone. Its checks of the claims pass
     // over a value of a wrong type.
@@ -210,6 +229,16 @@ impl Provider {
         Ok(published)
     }
 
+    async fn published_keys(&self, jwks_uri: &str) -> std::result::Result<Vec<Jwk>, Failed> {
+        let what = "reading its keys";
+        let keys = parse_keys(&self.send_for_object(self.get(jwks_uri), what).await?);
+        // A page of an error can be JSON too. It says nothing of the keys.
+        if keys.is_empty() {
+            return Err(unusable(what, "there is no key in the answer"));
+        }
+        Ok(keys)
+    }
+
     /// The claims of an ID token that passes every check.
     pub(crate) async fn id_token_claims(
         &self,
@@ -217,39 +246,59 @@ impl Provider {
         issuer: &str,
         jwks_uri: &str,
         nonce: SecretHash,
-        now: Timestamp,
-    ) -> Result<Map<String, Value>> {
+        clock: &dyn Clock,
+    ) -> std::result::Result<Map<String, Value>, Unidentified> {
+        let seen = self.key_requests.load(SeqCst);
         // Held while the keys are asked for, so that one request serves all.
         let mut cache = self.keys.lock().await;
+        // Whoever waited for the first keys takes a failure too, as in
+        // `discovered`.
+        if cache.came_at.is_none()
+            && self.key_requests.load(SeqCst) != seen
+            && let Some(failed) = &cache.failed
+        {
+            return Err(failed.clone().into());
+        }
+        // Read after the wait: the keys may have come in the meantime, and
+        // are not from the future.
+        let now = clock.now();
         let within = |at: Option<Timestamp>, seconds: i64| {
             at.is_some_and(|at| (0..=seconds).contains(&(now.seconds() - at.seconds())))
         };
         // Without any keys nobody can sign in, so they are asked for at once.
         if cache.came_at.is_none() || !within(cache.asked_at, KEYS_FRESH) {
             cache.asked_at = Some(now);
-            let what = "reading its keys";
-            match self.send_for_object(self.get(jwks_uri), what).await {
-                Ok(document) => {
-                    cache.keys = parse_keys(&document);
+            let answer = self.published_keys(jwks_uri).await.map_err(Error::from);
+            self.key_requests.fetch_add(1, SeqCst);
+            match answer {
+                Ok(keys) => {
+                    cache.keys = keys;
                     cache.came_at = Some(now);
                 }
-                Err(error) if cache.came_at.is_none() => return Err(error.into()),
-                Err(error) => drop(Error::from(error)),
+                // The last keys go on for a while.
+                Err(_) if cache.came_at.is_some() => {}
+                Err(error) => {
+                    cache.failed = Some(error.clone());
+                    return Err(error.into());
+                }
             }
         }
         if !within(cache.came_at, KEYS_LIFE) {
             return Err(unusable("using its keys", "the last ones are too old").into());
         }
         let client_id = &self.config.client_id;
-        verify_id_token(token, &cache.keys, issuer, client_id, nonce, now).map_err(refused)
+        verify_id_token(token, &cache.keys, issuer, client_id, nonce, now).map_err(|why| {
+            Unidentified {
+                counts: why != NOT_PUBLISHED,
+                error: refused(why),
+            }
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use jsonwebtoken::{EncodingKey, Header};
     use serde_json::json;
 
@@ -314,6 +363,20 @@ mod tests {
         several["aud"] = json!([CLIENT, "another"]);
         several["azp"] = json!(CLIENT);
         check(&token(&key, Some("k1"), &several), &keys(&[&key])).unwrap();
+    }
+
+    /// RFC 7515, section 4.1.11: a token that names an extension which the
+    /// reader has to understand is refused by one that does not know it.
+    #[test]
+    fn an_unknown_critical_extension_is_refused() {
+        let key = key("k1");
+        let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+        let header = json!({ "alg": "ES256", "kid": "k1", "crit": ["exp-x"], "exp-x": 1 });
+        let signed = format!("{}.{}", part(header), part(claims()));
+        let algorithm = Algorithm::ES256;
+        let signature =
+            jsonwebtoken::crypto::sign(signed.as_bytes(), &key.signing, algorithm).unwrap();
+        assert!(check(&format!("{signed}.{signature}"), &keys(&[&key])).is_err());
     }
 
     #[test]

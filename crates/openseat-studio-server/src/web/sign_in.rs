@@ -29,8 +29,9 @@ const STEP_LIFE: u64 = 600;
 /// The grant type of the device flow.
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
-/// The members of a form. Each stands once, and none is unknown.
-struct Fields(Vec<(String, String)>);
+/// The members of a form. Each stands once, and none is unknown. One may be a
+/// password, so the values are overwritten when they are dropped.
+struct Fields(Vec<(String, Secret)>);
 
 impl Fields {
     async fn read(request: Request, known: &[&str]) -> Result<Self> {
@@ -40,7 +41,8 @@ impl Fields {
                 "The body has to be a form.",
             ));
         }
-        let fields = members(request.into_body()).await?;
+        let fields = members(request.into_body()).await?.into_iter();
+        let fields: Vec<_> = fields.map(|(n, v)| (n, Secret::new(v))).collect();
         for (i, (name, _)) in fields.iter().enumerate() {
             if !known.contains(&name.as_str()) || fields[..i].iter().any(|(n, _)| n == name) {
                 return Err(Error::new(
@@ -54,7 +56,7 @@ impl Fields {
 
     fn get(&self, name: &str) -> Option<&str> {
         let found = self.0.iter().find(|(n, _)| n == name);
-        found.map(|(_, value)| value.as_str())
+        found.map(|(_, value)| value.expose())
     }
 
     /// The token of a form here is checked where there is one. These posts

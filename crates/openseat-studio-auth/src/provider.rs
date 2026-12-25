@@ -11,7 +11,7 @@ use openseat_studio_types::config::{NameFrom, Oidc, OidcMode};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::identity::{ExternalIdentity, KeptName, SignInMethod};
 use openseat_studio_types::secret::{Secret, SecretHash};
-use openseat_studio_types::time::Timestamp;
+use openseat_studio_types::time::Clock;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -41,6 +41,40 @@ pub(crate) struct Provider {
     /// How often the discovery document was asked for.
     pub(crate) discoveries: std::sync::atomic::AtomicU64,
     pub(crate) keys: tokio::sync::Mutex<KeyCache>,
+    /// How often the keys were asked for.
+    pub(crate) key_requests: std::sync::atomic::AtomicU64,
+}
+
+/// Why nobody was identified.
+pub(crate) struct Unidentified {
+    pub error: Error,
+    /// Whether it counts against the address. What the Studio or the
+    /// provider did wrong does not: all people would be locked out for it.
+    pub counts: bool,
+}
+
+impl From<Error> for Unidentified {
+    fn from(error: Error) -> Self {
+        let counts = matches!(
+            error.code,
+            ErrorCode::AuthFlowInvalid | ErrorCode::AuthInvalidCredentials
+        );
+        Self { error, counts }
+    }
+}
+
+impl From<Failed> for Unidentified {
+    fn from(failed: Failed) -> Self {
+        Error::from(failed).into()
+    }
+}
+
+/// As [`refused`], where the sender had no part in it.
+fn refused_uncounted(why: &str) -> Unidentified {
+    Unidentified {
+        error: refused(why),
+        counts: false,
+    }
 }
 
 /// The refusal of what the provider or the browser sent. The cause is for the
@@ -112,6 +146,7 @@ impl Provider {
             discovery: tokio::sync::Mutex::default(),
             discoveries: Default::default(),
             keys: tokio::sync::Mutex::default(),
+            key_requests: Default::default(),
         })
     }
 
@@ -191,8 +226,8 @@ impl Provider {
         &self,
         code: &str,
         expected: &Expected,
-        now: Timestamp,
-    ) -> Result<ExternalIdentity> {
+        clock: &dyn Clock,
+    ) -> std::result::Result<ExternalIdentity, Unidentified> {
         match &self.config.mode {
             OidcMode::Oidc { issuer } => {
                 let discovery = self.discovered().await?;
@@ -203,10 +238,10 @@ impl Provider {
                 let token = tokens.get("id_token").and_then(Value::as_str);
                 let token = token.ok_or_else(|| refused("there is no ID token"))?;
                 let claims = self
-                    .id_token_claims(token, issuer, &discovery.jwks_uri, expected.nonce, now)
+                    .id_token_claims(token, issuer, &discovery.jwks_uri, expected.nonce, clock)
                     .await?;
                 let subject = claims.get("sub").and_then(Value::as_str);
-                self.person(issuer, subject.unwrap_or_default(), &claims)
+                Ok(self.person(issuer, subject.unwrap_or_default(), &claims)?)
             }
             OidcMode::Oauth2 {
                 token_url,
@@ -229,7 +264,7 @@ impl Provider {
                     .header("authorization", format!("Bearer {access}"));
                 let (status, body) = self.send(request, what).await?;
                 if status == 401 {
-                    return Err(refused("the access token is not taken"));
+                    return Err(refused_uncounted("the access token is not taken"));
                 }
                 let claims = object(status, &body, what)?;
                 let subject = match claims.get(subject_field) {
@@ -237,7 +272,7 @@ impl Provider {
                     Some(Value::Number(n)) if n.is_i64() || n.is_u64() => n.to_string(),
                     _ => String::new(),
                 };
-                self.person(token_url, &subject, &claims)
+                Ok(self.person(token_url, &subject, &claims)?)
             }
         }
     }
@@ -250,7 +285,7 @@ impl Provider {
         token_url: &str,
         code: &str,
         verifier: &Secret,
-    ) -> Result<Map<String, Value>> {
+    ) -> std::result::Result<Map<String, Value>, Unidentified> {
         let what = "exchanging the code";
         let basic = STANDARD.encode(format!(
             "{}:{}",
@@ -277,13 +312,21 @@ impl Provider {
         let error = answer.get("error").and_then(Value::as_str);
         match (status, error) {
             (400, Some(error)) | (401, Some(error @ "invalid_client")) => {
+                // These judge the Studio, not the code that was sent.
+                let ours = matches!(
+                    error,
+                    "invalid_client" | "unauthorized_client" | "unsupported_grant_type"
+                );
                 // What can be shown of a text from elsewhere.
                 let error: String = error
                     .chars()
                     .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
                     .take(64)
                     .collect();
-                Err(refused(&format!("it answered {error} to the code")))
+                Err(Unidentified {
+                    error: refused(&format!("it answered {error} to the code")),
+                    counts: !ours,
+                })
             }
             _ => Err(unusable(what, format!("it answered {status}")).into()),
         }

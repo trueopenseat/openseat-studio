@@ -1,7 +1,7 @@
 //! The sign-in methods that ask somebody else: a provider (SIGN-03) and an
 //! authenticating proxy (SIGN-06), and what both have in common.
 
-use crate::provider::{Expected, Failed, Provider, refused};
+use crate::provider::{Expected, Failed, Provider, Unidentified, refused};
 use crate::sign_in::{attempt, outcome_of};
 use crate::throttle::{Scope, counted};
 use crate::{Auth, Browser, Origin, SignedIn};
@@ -249,6 +249,32 @@ impl Auth {
         previous: Option<&Secret>,
         origin: Origin,
     ) -> Result<SignedIn> {
+        let auth = self.clone();
+        let flow = back.flow.cloned();
+        let state = back.state.map(str::to_owned);
+        let code = back.code.map(str::to_owned);
+        let previous = previous.cloned();
+        // The provider may take seconds. An attempt whose browser goes away
+        // meanwhile still ends, with its count and its event.
+        let attempt = tokio::spawn(async move {
+            let back = Return {
+                flow: flow.as_ref(),
+                state: state.as_deref(),
+                code: code.as_deref(),
+            };
+            auth.attempt_oidc(back, previous.as_ref(), origin).await
+        });
+        attempt
+            .await
+            .map_err(|_| Error::of(ErrorCode::InternalUnexpected))?
+    }
+
+    async fn attempt_oidc(
+        &self,
+        back: Return<'_>,
+        previous: Option<&Secret>,
+        origin: Origin,
+    ) -> Result<SignedIn> {
         let methods = self.methods.as_deref().ok_or_else(not_listed)?;
         let provider = methods.provider.as_ref().ok_or_else(not_listed)?;
         let now = self.clock.now();
@@ -256,14 +282,10 @@ impl Auth {
         let result = async {
             self.reserve(&counter, now).await?;
             let result = self.returned(methods, provider, back).await;
-            let counts = matches!(&result, Err(e) if matches!(
-                e.code,
-                ErrorCode::AuthFlowInvalid | ErrorCode::AuthInvalidCredentials
-            ));
-            if !counts {
+            if !matches!(&result, Err(nobody) if nobody.counts) {
                 self.store.undo_attempt(counter.to_vec(), now).await?;
             }
-            result
+            result.map_err(|nobody| nobody.error)
         };
         match result.await {
             Ok((identity, next)) => {
@@ -288,7 +310,7 @@ impl Auth {
         methods: &Methods,
         provider: &Provider,
         back: Return<'_>,
-    ) -> Result<(ExternalIdentity, Option<String>)> {
+    ) -> std::result::Result<(ExternalIdentity, Option<String>), Unidentified> {
         let invalid = || Error::of(ErrorCode::AuthFlowInvalid);
         let flow = back.flow.filter(|f| is_base64url(f.expose(), 43));
         let id = flow.ok_or_else(invalid)?.hash();
@@ -306,7 +328,7 @@ impl Auth {
             .zip(back.state)
             .is_some_and(|(kept, sent)| kept.matches(&SecretHash::of(sent)));
         if !same {
-            return Err(invalid());
+            return Err(invalid().into());
         }
         let code = back.code.filter(|code| !code.is_empty());
         let code = code.ok_or_else(|| refused("the provider sent no code"))?;
@@ -318,7 +340,7 @@ impl Auth {
             verifier: Secret::new(verifier.ok_or_else(invalid)?),
             nonce: hash("nonce").ok_or_else(invalid)?,
         };
-        let identity = provider.identity(code, &expected, now).await?;
+        let identity = provider.identity(code, &expected, &*self.clock).await?;
         Ok((identity, text("next").map(str::to_owned)))
     }
 

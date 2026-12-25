@@ -91,7 +91,7 @@ impl Auth {
             return Err(error);
         }
         let now = self.clock.now();
-        let counters = self.password_counters(name, origin);
+        let counters = self.password_counters(SignInMethod::Local, name, origin);
         let reserved = self.reserve(&counters, now).await;
         let known = if is_user_name(name) {
             self.store
@@ -129,7 +129,7 @@ impl Auth {
         origin: Origin,
         now: Timestamp,
     ) -> Result<(User, LoginIdentity)> {
-        let counters = self.password_counters(name, origin);
+        let counters = self.password_counters(SignInMethod::Local, name, origin);
         let wrong = || Error::of(ErrorCode::AuthInvalidCredentials);
         if name.is_empty() || password.expose().is_empty() {
             return Err(wrong());
@@ -588,8 +588,11 @@ impl Auth {
                 })?;
             let owner = self.present(user).await?;
             let now = self.clock.now();
-            self.reserve(&self.password_counters(&local.account_key, origin), now)
-                .await?;
+            self.reserve(
+                &self.password_counters(SignInMethod::Local, &local.account_key, origin),
+                now,
+            )
+            .await?;
             let name = local.account_key.clone();
             let known = (owner, local);
             let (_, local) = self
