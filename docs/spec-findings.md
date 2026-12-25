@@ -77,7 +77,7 @@ takes. An entry goes when the specification says the same as the code.
 | 69 | SIGN-02 step 3 | A step that is unknown writes no event by one reading and one by the other, and a stranger could fill the log with it. | An event only where the row of the step is known. |
 | 70 | SIGN-02, SIGN-08 | `password.change` asks for the current password, but no text says whether a wrong one counts. | It counts and waits like a sign-in with this name and address. An open browser is no place to guess. |
 | 71 | SIGN-11 | How a failure of the Studio, such as no hash slot, counts is not stated. | It is not counted. |
-| 72 | SIGN-11, CONV-05 | The cap on events of refusals names no number for a summary that nobody follows. | Ten events a minute for each address and kind; the rest is one event with `suppressed` when the minute is over, or when the server stops. |
+| 72 | SIGN-11, CONV-05 | The cap on events of refusals names no number for a summary that nobody follows. | Ten events a minute for each address, kind and reason, for refusals by a delay and for values that were not looked at; the rest is one event with `suppressed` when the minute is over, or when the server stops. |
 | 73 | SIGN-01, SIGN-16 | A name that breaks the user name rule is refused at a sign-in, but the subject of its counter is not given. | The SHA-256 of what was sent, so that no long or secret text is kept. |
 | 74 | API-03 | A repeat of a create has to say that it is one, but the member is not named. | `replayed` = true in the answer without the secret. |
 | 75 | API-03, `password.change` | The body of the 200 answer is not given. | The form of `me.get`. |
