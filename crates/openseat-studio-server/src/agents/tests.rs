@@ -562,10 +562,49 @@ async fn at_sess_11_3_a_session_has_one_live_connection() {
     host.end().await;
 }
 
-/// NT-AGNT-05b, and what else is no agent secret. No session is known, so
-/// nothing is audited. The API side of AT-SESS-11-4 is with the sign-in.
+/// AT-SESS-11-4, NT-AGNT-05a.
 #[tokio::test]
-async fn at_sess_11_4_only_agent_secrets_are_accepted_here() {
+async fn at_sess_11_4_an_agent_secret_is_no_api_token() {
+    use openseat_studio_auth::identity::{Accounts, ChildLookup};
+    use tower::ServiceExt;
+    let host = Host::new().await;
+    let session = host.session().await;
+    let (mut agent, credential) = host.connected(&session).await;
+    agent.ready(2, "").await;
+    agent.beat(3).await;
+    assert_eq!(host.state(&session).await.0, SessionState::Running);
+    let config = host.agents.shared.config.clone();
+    let store: Arc<dyn Store> = Arc::new(host.store.clone());
+    let lookup = Arc::new(ChildLookup {
+        program: "/nonexistent".into(),
+        timeout: Duration::from_secs(1),
+    });
+    let accounts = Accounts::new(config.clone(), store.clone(), host.clock.clone(), lookup);
+    let backends = openseat_studio_launch::Backends::default();
+    let app = crate::App::new(config, store, host.clock.clone(), accounts, backends);
+    let request = http::Request::get("/api/v1/sessions")
+        .header(
+            "authorization",
+            format!("Bearer {}", credential.secret.expose()),
+        )
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let router = crate::api::routes().with_state(app);
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 401);
+    let body = axum::body::to_bytes(response.into_body(), MAX)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["code"], "auth.invalid_token");
+    agent.beat(4).await;
+    host.end().await;
+}
+
+/// NT-AGNT-05b, and what else is no agent secret. No session is known, so
+/// nothing is audited.
+#[tokio::test]
+async fn only_agent_secrets_are_accepted_here() {
     let host = Host::new().await;
     let session = host.session().await;
     let api = ApiToken::random().unwrap().expose();
