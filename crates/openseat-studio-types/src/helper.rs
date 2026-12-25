@@ -12,7 +12,8 @@ use crate::handle::ObjectName;
 use crate::id::{InstallationId, RequestId, SessionId};
 use crate::identity::Account;
 use crate::launcher::{
-    HomeSpec, Labels, Listing, LogStream, NetworkRule, ObjectRef, ObjectStatus, ProbeReason,
+    BackendKind, HomeSpec, Labels, Listing, LogStream, NetworkRule, ObjectRef, ObjectStatus,
+    ProbeReason, Protection,
 };
 use crate::names;
 use crate::secret::{AgentSecretKind, Secret};
@@ -142,7 +143,6 @@ operations! {
     /// Stop one incarnation.
     StopSession => "stop_session", 40, {
         backend: String,
-        session_id: SessionId,
         generation: u32,
         object_name: ObjectName,
         nonce: String,
@@ -151,7 +151,6 @@ operations! {
     /// Remove one incarnation.
     DeleteSession => "delete_session", 40, {
         backend: String,
-        session_id: SessionId,
         generation: u32,
         object_name: ObjectName,
         nonce: String,
@@ -262,6 +261,22 @@ impl Attempt {
         Self::SurvivesRestart,
         Self::Egress,
     ];
+
+    /// The protection that a pass shows.
+    #[must_use]
+    pub const fn protection(self) -> Protection {
+        match self {
+            Self::StopEndsAll => Protection::ProcessCleanup,
+            Self::BootstrapPrivate => Protection::CredentialPrivacy,
+            Self::DistinctIdentityAttempt => Protection::DistinctIdentity,
+            Self::FsIsolationAttempt => Protection::FsIsolation,
+            Self::PeerIsolationAttempt => Protection::PeerIsolation,
+            Self::PrivateListenerAttempt => Protection::PrivateListener,
+            Self::ResourceLimitsAttempt => Protection::ResourceLimits,
+            Self::SurvivesRestart => Protection::SurvivesStudioRestart,
+            Self::Egress => Protection::NetworkPolicy,
+        }
+    }
 }
 
 fn read_members<T: DeserializeOwned>(members: Value) -> Result<T> {
@@ -552,6 +567,70 @@ pub mod fact {
     pub const PAM_SESSION_MODULES: &str = "pam_session_modules";
     /// Text: the version of the installed agent.
     pub const AGENT_VERSION: &str = "agent_version";
+    /// Text: which file the agent is, null without one. It differs after
+    /// each installation.
+    pub const AGENT_FILE: &str = "agent_file";
+
+    /// List of text: the properties of a session unit that this systemd
+    /// does not have, null where that is not known.
+    pub const TRANSIENT_PROPERTIES: &str = "transient_properties";
+
+    /// The oldest systemd on which the session units were tried.
+    pub const SYSTEMD_FLOOR: (u32, u32) = (255, 4);
+
+    /// Whether a version such as `255.4-1ubuntu8` is not older than that.
+    #[must_use]
+    pub fn is_supported_systemd(version: &str) -> bool {
+        let digits = |text: &str| {
+            let end = text.find(|c: char| !c.is_ascii_digit());
+            let (number, rest) = text.split_at(end.unwrap_or(text.len()));
+            (number.parse().unwrap_or(0), rest.to_owned())
+        };
+        let (major, rest) = digits(version);
+        // In `255-9` the second number is that of the package.
+        let minor = rest.strip_prefix('.').map_or(0, |r| digits(r).0);
+        (major, minor) >= SYSTEMD_FLOOR
+    }
+
+    /// The facts on which evidence rests. When one of them changes, the
+    /// evidence counts no more.
+    pub const JUDGED: [&str; 5] = [
+        SYSTEMD_VERSION,
+        BRANCH,
+        CONTROLLERS,
+        AGENT_VERSION,
+        AGENT_FILE,
+    ];
+}
+
+/// What the canary showed about one backend of this host (HOST-05). The
+/// helper alone can write the file, and every account can read it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    /// The name of the backend.
+    pub backend: String,
+    /// Its kind.
+    pub kind: BackendKind,
+    /// The last result of each attempt.
+    pub entries: Vec<EvidenceEntry>,
+}
+
+/// The last result of one attempt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceEntry {
+    /// What a pass shows.
+    pub protection: Protection,
+    /// What was tried.
+    pub attempt: Attempt,
+    /// Whether the host held it off. A failure stays, so that nobody takes
+    /// it for an attempt that was not made.
+    pub passed: bool,
+    /// What was seen.
+    pub detail: String,
+    /// When.
+    pub at: Timestamp,
+    /// The facts of the host then, by the names of [`fact::JUDGED`].
+    pub facts: BTreeMap<String, Value>,
 }
 
 /// The answer to [`CheckHost`]: facts by name, see [`fact`].
@@ -805,6 +884,22 @@ mod tests {
     }
 
     #[test]
+    fn versions_below_the_floor_are_not_supported() {
+        for good in [
+            "255.4-1ubuntu8.11",
+            "255.4",
+            "256-1",
+            "257.9-1~deb13u1",
+            "256",
+        ] {
+            assert!(fact::is_supported_systemd(good), "{good}");
+        }
+        for bad in ["255", "255-9", "255.3", "252-32.el9", "", "v256"] {
+            assert!(!fact::is_supported_systemd(bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn a_request_reads_back() {
         let request = Request {
             id: RequestId::new(),
@@ -880,7 +975,6 @@ mod tests {
     fn a_stop_names_an_incarnation_and_a_short_grace() {
         let stop = StopSession {
             backend: "host".into(),
-            session_id: SessionId::new(),
             generation: 1,
             object_name: Handle::parse("abcdefghijklmnop").unwrap().object_name(1),
             nonce: "n".into(),

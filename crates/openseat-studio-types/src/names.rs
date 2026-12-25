@@ -111,6 +111,12 @@ pub fn user_runtime_dir(uid: u32) -> std::path::PathBuf {
     format!("/run/openseat-studio/user-{uid}").into()
 }
 
+/// The file with what the canary showed about a backend.
+#[must_use]
+pub fn evidence_file(backend: &str) -> std::path::PathBuf {
+    std::path::Path::new(EVIDENCE_DIR).join(format!("{backend}.json"))
+}
+
 /// Whether the text can name a backend, a preset or a resource profile:
 /// 1 to 63 letters, digits and hyphens.
 #[must_use]
