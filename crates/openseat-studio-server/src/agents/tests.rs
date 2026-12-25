@@ -250,6 +250,7 @@ impl Host {
                 backend: "host".into(),
                 object_name: handle.object_name(1),
                 nonce: None,
+                start_mark: None,
                 needs: Vec::new(),
                 status: ObjectRowStatus::Present,
                 identity: Some(PosixIdentity {

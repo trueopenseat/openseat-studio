@@ -13,7 +13,7 @@ use crate::id::{InstallationId, RequestId, SessionId};
 use crate::identity::Account;
 use crate::launcher::{
     BackendKind, HomeSpec, Labels, Listing, LogStream, NetworkRule, ObjectRef, ObjectStatus,
-    ProbeReason, Protection,
+    ProbeReason, Protection, StartMark,
 };
 use crate::names;
 use crate::secret::{AgentSecretKind, Secret};
@@ -137,7 +137,7 @@ operations! {
         labels: Labels,
         needs_shell: bool,
         network: NetworkRule,
-        intent_at: Timestamp,
+        start_mark: StartMark,
         bootstrap: Bootstrap,
     };
     /// Stop one incarnation.
@@ -856,7 +856,7 @@ mod tests {
             },
             needs_shell: true,
             network: NetworkRule::Default,
-            intent_at: Timestamp::from_millis(0),
+            start_mark: StartMark::random().unwrap(),
             bootstrap: Bootstrap {
                 launch_token: AgentSecretKind::Launch.random().unwrap(),
                 server_address: "/run/openseat-studio/agent/agent.sock".into(),
@@ -935,7 +935,7 @@ mod tests {
         for missing in [
             "network",
             "needs_shell",
-            "intent_at",
+            "start_mark",
             "protocol_version",
             "op",
         ] {
@@ -944,6 +944,10 @@ mod tests {
             assert_eq!(code(&bad), ErrorCode::HelperBadRequest, "{missing}");
         }
         for (member, wrong) in [
+            ("start_mark", json!(null)),
+            ("start_mark", json!("")),
+            ("start_mark", json!("0".repeat(31))),
+            ("start_mark", json!("A".repeat(32))),
             ("user_name", json!("../root")),
             ("user_name", json!("")),
             ("user_name", json!("ada\n")),

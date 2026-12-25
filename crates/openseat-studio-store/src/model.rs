@@ -11,7 +11,7 @@ use openseat_studio_types::id::{
 use openseat_studio_types::identity::{
     Account, IdentitySource, KeptName, PosixIdentity, SignInMethod,
 };
-use openseat_studio_types::launcher::Protection;
+use openseat_studio_types::launcher::{Protection, StartMark};
 use openseat_studio_types::secret::{AgentSecretKind, ApiTokenId, SecretHash};
 use openseat_studio_types::session::{
     EventActor, Intent, ObjectRowStatus, Session, SessionEvent, SessionState, StateReason,
@@ -367,6 +367,8 @@ pub struct SessionObject {
     pub backend: String,
     pub object_name: ObjectName,
     pub nonce: Option<String>,
+    /// `None` only in a row of a version without marks.
+    pub start_mark: Option<StartMark>,
     pub needs: Vec<Protection>,
     pub status: ObjectRowStatus,
     pub identity: Option<PosixIdentity>,
@@ -398,6 +400,7 @@ pub struct NewSession {
 pub struct ObjectChange {
     pub generation: u32,
     pub nonce: Option<String>,
+    pub start_mark: Option<StartMark>,
     pub needs: Option<Vec<Protection>>,
     pub status: Option<ObjectRowStatus>,
     pub identity: Option<PosixIdentity>,
@@ -431,7 +434,8 @@ pub struct SessionChange {
     /// With a transition that begins an operation: its time and actor, where
     /// they are not the ones of this change. Otherwise the new counters.
     pub intent: Option<IntentChange>,
-    /// With T15 the new row: `needs` and `identity` of the new generation.
+    /// With T15 the new row: `start_mark`, `needs` and `identity` of the new
+    /// generation.
     pub object: Option<ObjectChange>,
     /// Why the content cookies of the session end, where they do:
     /// [`ContentCookie::STOPPED`], [`ContentCookie::RESUMED`] or a word of

@@ -139,7 +139,7 @@ impl Picture {
 
     /// The row of an object. The labels alone never make an object ours: its
     /// nonce does, and before the nonce is known its derived name does if it
-    /// was made after the start was asked for.
+    /// has the start mark of the row.
     fn row_of(&self, object: &ListedObject) -> Option<&(Session, SessionObject)> {
         let name = &object.reference.name;
         self.rows.iter().find(|(_, row)| {
@@ -149,8 +149,7 @@ impl Picture {
                     None => {
                         let of_name = |o: &&ListedObject| o.reference.name == *name;
                         object.session_id == row.session_id
-                            && object.generation == row.generation
-                            && made_for(row, object.created_at)
+                            && made_for(row, object)
                             && self.listing.objects.iter().filter(of_name).count() == 1
                     }
                 }

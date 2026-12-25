@@ -167,7 +167,7 @@ async fn check_leaves_no_file_behind() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, MIGRATIONS.last().unwrap().version);
     pool.close().await;
     assert_eq!(names(), before);
 }

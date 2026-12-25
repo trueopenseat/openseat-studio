@@ -424,6 +424,48 @@ pub struct ContainerIds {
     pub gid: Option<u32>,
 }
 
+/// Which start made an object: 128 random bits as 32 lower-case hexadecimal
+/// digits (DL-354). Each generation has its own, and every `start` call of the
+/// generation carries it. It is no secret and gives no right.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StartMark(String);
+
+impl StartMark {
+    /// A new mark.
+    pub fn random() -> Result<Self> {
+        let bytes: [u8; 16] = crate::secret::random()?;
+        Ok(Self(format!("{:032x}", u128::from_be_bytes(bytes))))
+    }
+
+    /// Reads a mark. Nothing is folded: an upper-case digit is refused.
+    pub fn parse(text: &str) -> Result<Self> {
+        let digit = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        if text.len() == 32 && text.bytes().all(digit) {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(Error::new(
+                ErrorCode::LauncherStartFailed,
+                "A start mark is not 32 lower-case hexadecimal digits.",
+            ))
+        }
+    }
+
+    /// The text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for StartMark {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
 /// What `validate` and `start` are given. Both get the same value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -436,8 +478,9 @@ pub struct LaunchRequest {
     pub handle: Handle,
     /// The name of the object.
     pub object_name: ObjectName,
-    /// When the start of this generation was first recorded.
-    pub intent_at: Timestamp,
+    /// The mark of this start. The backend keeps it with the object, and an
+    /// object of the same name with another mark, or none, is another one.
+    pub start_mark: StartMark,
     /// The owner. No backend derives an account from it.
     pub owner: UserId,
     /// The account.
@@ -577,8 +620,11 @@ pub struct ListedObject {
     pub status: ObjectStatus,
     /// The installation of its label.
     pub installation_id: InstallationId,
-    /// When this incarnation was made, as the backend reports it.
-    pub created_at: Timestamp,
+    /// The start mark that stands on it. One from before the marks has none.
+    pub start_mark: Option<StartMark>,
+    /// When this incarnation was made, as the backend reports it, for people
+    /// to read. Nothing is decided by it.
+    pub created_at: Option<Timestamp>,
 }
 
 /// The answer of `list`.
@@ -945,6 +991,18 @@ pub fn deadline_passed(code: ErrorCode) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_mark_has_one_form() {
+        let mark = StartMark::random().unwrap();
+        assert_eq!(StartMark::parse(mark.as_str()).unwrap(), mark);
+        assert_ne!(StartMark::random().unwrap(), mark);
+        let long = "0".repeat(33);
+        for bad in ["", &long, &long[..31], &"A".repeat(32), &"g".repeat(32)] {
+            let error = StartMark::parse(bad).unwrap_err();
+            assert_eq!(error.code, ErrorCode::LauncherStartFailed, "{bad}");
+        }
+    }
 
     fn capabilities(state: Established) -> Capabilities {
         Capabilities {

@@ -13,10 +13,9 @@ use openseat_studio_types::helper::{Resources, fact};
 use openseat_studio_types::id::{InstallationId, SessionId};
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::launcher::{
-    Labels, ListedObject, LogQuery, NetworkRule, ObjectRef, ObjectStatus,
+    Labels, ListedObject, LogQuery, NetworkRule, ObjectRef, ObjectStatus, StartMark,
 };
 use openseat_studio_types::names;
-use openseat_studio_types::time::{Clock, SystemClock};
 use openseat_studio_types::units::{Cpu, Size};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
@@ -117,7 +116,7 @@ impl Case {
             },
             network: NetworkRule::Default,
             runtime_dir,
-            intent_at: SystemClock.now(),
+            start_mark: StartMark::random().unwrap(),
             object,
         };
         Self {
@@ -267,14 +266,13 @@ async fn at_lnch_03_1_a_session_runs_as_the_account() {
 /// L04: an object of another launch is a conflict and stays.
 #[tokio::test]
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
-async fn l04_an_older_object_and_one_of_another_session_are_conflicts() {
+async fn l04_an_object_of_another_start_or_session_is_a_conflict() {
     asked_for();
     let case = Case::new("exec sleep 1000\n");
     let object = case.start().await;
     let processes = case.processes();
     let mut later = case.spec.clone();
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    later.intent_at = SystemClock.now();
+    later.start_mark = StartMark::random().unwrap();
     let mut other = case.spec.clone();
     other.labels.session_id = SessionId::new();
     let mut elsewhere = case.spec.clone();
@@ -392,7 +390,8 @@ async fn l11_the_listing_has_units_that_ended() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].reference, object);
     assert_eq!(listed[0].session_id, case.spec.labels.session_id);
-    assert!(listed[0].created_at >= case.spec.intent_at);
+    assert_eq!(listed[0].start_mark.as_ref(), Some(&case.spec.start_mark));
+    assert!(listed[0].created_at.is_some());
     let ObjectStatus::Exited { code, signal, .. } = listed[0].status else {
         panic!("{:?}", listed[0].status)
     };

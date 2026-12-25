@@ -18,9 +18,8 @@ use openseat_studio_types::handle::Handle;
 use openseat_studio_types::helper::{Attempt, AttemptOutcome, Attempted, Attempts, Probe};
 use openseat_studio_types::id::{RequestId, SessionId};
 use openseat_studio_types::identity::PosixIdentity;
-use openseat_studio_types::launcher::{Labels, NetworkRule, ObjectRef, ProbeReason};
+use openseat_studio_types::launcher::{Labels, NetworkRule, ObjectRef, ProbeReason, StartMark};
 use openseat_studio_types::names;
-use openseat_studio_types::time::{Clock, SystemClock};
 use rustix::fs::{FileType, OFlags};
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read};
@@ -122,7 +121,7 @@ pub async fn attempt(
             generation: 1,
         },
         network: probe.network,
-        intent_at: SystemClock.now(),
+        start_mark: StartMark::random()?,
     };
     // No secret at all: it grants nothing and matches no stored one.
     let launch_token = serde_json::from_value(CANARY_TOKEN.into())

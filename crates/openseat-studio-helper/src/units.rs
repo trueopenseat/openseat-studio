@@ -21,11 +21,11 @@ use host::Host;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::helper::{Attempts, Ended, HostFacts, Lines, Probe, Resources};
+use openseat_studio_types::id::InstallationId;
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::launcher::{
-    BoxFuture, Labels, Listing, LogQuery, NetworkRule, ObjectRef, ObjectStatus,
+    BoxFuture, Labels, Listing, LogQuery, NetworkRule, ObjectRef, ObjectStatus, StartMark,
 };
-use openseat_studio_types::{Timestamp, id::InstallationId};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -58,8 +58,8 @@ pub struct UnitSpec {
     pub network: NetworkRule,
     /// The runtime directory, which exists.
     pub runtime_dir: PathBuf,
-    /// When the start was first recorded: an older object is another one.
-    pub intent_at: Timestamp,
+    /// The mark of the start: an object with another one is another object.
+    pub start_mark: StartMark,
 }
 
 /// The systemd of a host.

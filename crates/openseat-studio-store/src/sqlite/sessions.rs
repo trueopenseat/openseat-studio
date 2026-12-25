@@ -11,7 +11,7 @@ use openseat_studio_types::audit::{Actor, ActorKind, AuditKind, NewAuditEvent, O
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::id::{SessionEventId, SessionId, UserId};
-use openseat_studio_types::launcher::BoxFuture;
+use openseat_studio_types::launcher::{BoxFuture, StartMark};
 use openseat_studio_types::session::{
     EventActor, Intent, LifecycleActor, ObjectRowStatus, Reason, Session, SessionEvent,
     SessionState, StateReason, Transition, is_starting_step,
@@ -31,8 +31,9 @@ const TAILS: i64 = 5;
 const SESSION: &str = "SELECT id, spec, handle, state, state_reason, generation, intent, intent_at,
      intent_actor, intent_attempts, intent_last_error, created_at, state_changed_at, row_version
      FROM sessions WHERE ";
-const OBJECT: &str = "SELECT session_id, generation, backend, object_name, nonce, needs, status,
-     identity, created_at, removed_at FROM session_objects WHERE ";
+const OBJECT: &str =
+    "SELECT session_id, generation, backend, object_name, nonce, start_mark, needs,
+     status, identity, created_at, removed_at FROM session_objects WHERE ";
 
 fn get<'r, T>(row: &'r SqliteRow, name: &str) -> Result<T>
 where
@@ -96,6 +97,10 @@ fn object_of(row: &SqliteRow) -> Result<SessionObject> {
         backend: get(row, "backend")?,
         object_name: ObjectName::parse(get(row, "object_name")?).map_err(unavailable)?,
         nonce: get(row, "nonce")?,
+        start_mark: get::<Option<&str>>(row, "start_mark")?
+            .map(StartMark::parse)
+            .transpose()
+            .map_err(unavailable)?,
         needs: from_json(get(row, "needs")?)?,
         status: known(ObjectRowStatus::from_word(get(row, "status")?))?,
         identity: from_maybe_json(get(row, "identity")?)?,
@@ -138,15 +143,16 @@ fn finding_of(row: &SqliteRow) -> Result<Finding> {
 
 async fn insert_object(tx: &mut SqliteConnection, object: &SessionObject) -> Result<()> {
     sqlx::query(
-        "INSERT INTO session_objects (session_id, generation, backend, object_name, nonce, needs,
-             status, identity, created_at, removed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO session_objects (session_id, generation, backend, object_name, nonce,
+             start_mark, needs, status, identity, created_at, removed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(object.session_id.to_string())
     .bind(object.generation)
     .bind(&object.backend)
     .bind(object.object_name.as_str())
     .bind(&object.nonce)
+    .bind(object.start_mark.as_ref().map(StartMark::as_str))
     .bind(json(&object.needs)?)
     .bind(object.status.as_str())
     .bind(maybe_json(object.identity.as_ref())?)
@@ -179,8 +185,9 @@ async fn insert_event(tx: &mut SqliteConnection, event: &SessionEvent) -> Result
     .map_err(db)
 }
 
-/// Changes the columns that are given. A nonce and an identity that are
-/// recorded stay: an object row names one incarnation for ever.
+/// Changes the columns that are given. A nonce, a start mark and an
+/// identity that are recorded stay: an object row names one incarnation for
+/// ever.
 async fn update_object(
     tx: &mut SqliteConnection,
     session: SessionId,
@@ -189,12 +196,14 @@ async fn update_object(
 ) -> Result<()> {
     let removed = change.status == Some(ObjectRowStatus::Removed);
     sqlx::query(
-        "UPDATE session_objects SET nonce = COALESCE(nonce, ?), needs = COALESCE(?, needs),
+        "UPDATE session_objects SET nonce = COALESCE(nonce, ?),
+             start_mark = COALESCE(start_mark, ?), needs = COALESCE(?, needs),
              status = COALESCE(?, status), identity = COALESCE(identity, ?),
              removed_at = COALESCE(removed_at, ?)
          WHERE session_id = ? AND generation = ?",
     )
     .bind(&change.nonce)
+    .bind(change.start_mark.as_ref().map(StartMark::as_str))
     .bind(maybe_json(change.needs.as_ref())?)
     .bind(change.status.map(ObjectRowStatus::as_str))
     .bind(maybe_json(change.identity.as_ref())?)
@@ -298,6 +307,7 @@ async fn transition(
                 backend: session.spec.backend.clone(),
                 object_name: session.handle.object_name(session.generation),
                 nonce: None,
+                start_mark: new.start_mark,
                 needs: new.needs.unwrap_or_default(),
                 status: ObjectRowStatus::Creating,
                 identity: new.identity,

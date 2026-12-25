@@ -64,6 +64,7 @@ fn new_session(owner: UserId, cap: Option<u32>) -> NewSession {
             backend: "local".into(),
             object_name: handle.object_name(1),
             nonce: None,
+            start_mark: Some(StartMark::random().unwrap()),
             needs: Vec::new(),
             status: ObjectRowStatus::Creating,
             identity: None,
@@ -354,6 +355,8 @@ async fn a_resume_starts_a_new_generation() {
     let store = leased(&dir).await;
     let mut session = created(&store, UserId::new()).await;
     let id = session.id;
+    let first_mark = store.object(id, 1).await.unwrap().unwrap().start_mark;
+    assert!(first_mark.is_some());
     let tail = |generation| StartupLog {
         session_id: id,
         generation,
@@ -393,6 +396,7 @@ async fn a_resume_starts_a_new_generation() {
     let other = ObjectChange {
         generation: 1,
         nonce: Some("n2".into()),
+        start_mark: Some(StartMark::random().unwrap()),
         ..ObjectChange::default()
     };
     store.change_object(session.id, other, NOW).await.unwrap();
@@ -422,6 +426,7 @@ async fn a_resume_starts_a_new_generation() {
     assert_eq!((session.generation, session.intent), (2, Intent::Start));
     let rows = store.objects(session.id).await.unwrap();
     assert_eq!(rows[0].nonce.as_deref(), Some("n1"));
+    assert_eq!(rows[0].start_mark, first_mark);
     assert_eq!(rows[0].status, ObjectRowStatus::Stale);
     assert_eq!(rows[1].status, ObjectRowStatus::Creating);
     assert_eq!(rows[1].object_name, session.handle.object_name(2));
@@ -834,6 +839,41 @@ async fn a_row_that_cannot_be_read_stops_no_other_session() {
         assert_eq!(found, [ids[0], ids[3]]);
         let left_out = [ids[1].to_string(), ids[2].to_string()];
         assert_eq!(live.unreadable, left_out.into());
+    }
+    store.close().await;
+}
+
+/// DL-357: a store of a version without start marks keeps its rows, which
+/// then have none, and the first mark that a row gets stays.
+#[tokio::test]
+async fn a_row_from_before_the_start_marks_gets_one_once() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let id = created(&store, UserId::new()).await.id;
+    store
+        .seed(
+            "ALTER TABLE session_objects DROP COLUMN start_mark;
+             UPDATE schema_version SET version = 1;
+             DELETE FROM leases",
+        )
+        .await
+        .unwrap();
+    store.close().await;
+    let store = leased(&dir).await;
+    let mark = async || {
+        let row = store.object(id, 1).await.unwrap();
+        row.unwrap().start_mark
+    };
+    assert_eq!(mark().await, None);
+    let marks = [(); 2].map(|()| StartMark::random().unwrap());
+    for given in &marks {
+        let change = ObjectChange {
+            generation: 1,
+            start_mark: Some(given.clone()),
+            ..ObjectChange::default()
+        };
+        store.change_object(id, change, NOW).await.unwrap();
+        assert_eq!(mark().await.as_ref(), Some(&marks[0]));
     }
     store.close().await;
 }

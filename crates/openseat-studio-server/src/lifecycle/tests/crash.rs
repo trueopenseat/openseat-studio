@@ -15,10 +15,14 @@ async fn until_stopped(world: &World, work: impl Future<Output = ()>) -> bool {
     }
 }
 
-/// A new program works for a while: the worker, the agents and the passes.
 async fn recover(world: &mut World) {
     world.script.free();
     world.restart(seconds(5)).await;
+    go_on(world).await;
+}
+
+/// A new program works for a while: the worker, the agents and the passes.
+async fn go_on(world: &World) {
     for _ in 0..8 {
         for session in world.sessions().await {
             if session.state.in_progress() {
@@ -269,4 +273,131 @@ async fn a_lost_lease_ends_every_write_and_call() {
     assert_eq!(world.sessions().await, before);
     assert_eq!(made(), counted);
     other.close().await;
+}
+
+/// AT-LNCH-01-4: sessions of a version without start marks are kept, and
+/// where nobody can say whose an object is, it is left alone.
+#[tokio::test]
+async fn sessions_from_before_the_start_marks_are_kept() {
+    let mut world = World::with("[lifecycle]\nmax_active_per_user = 9\n").await;
+    let step = async |world: &World, id| {
+        world.life.step(id, &mut Progress::default()).await.unwrap();
+    };
+    let runs = world.running().await;
+    let (alone, taken) = (world.start().await, world.start().await);
+    for session in [&alone, &taken] {
+        step(&world, session.id).await;
+        assert_eq!(
+            world.session(session.id).await.state,
+            SessionState::Starting
+        );
+    }
+    let old = "UPDATE session_objects SET start_mark = NULL";
+    world.store.seed(old).await.unwrap();
+    let name = runs.handle.object_name(1);
+    world.host.unmark(&name);
+    let theirs = taken.handle.object_name(1);
+    let nonce = world.plant(&theirs, taken.id).await;
+
+    world.restart(seconds(5)).await;
+    let calls = ["start", "stop", "delete", "agent_bootstrap"];
+    let before = calls.map(|c| world.count(c));
+    world.pass().await;
+    world.connect(&runs).await;
+    assert_eq!(calls.map(|c| world.count(c)), before);
+    assert_eq!(world.session(runs.id).await, runs);
+    assert_eq!(world.events(AuditKind::SessionAdopted).await.len(), 1);
+    let orphans = world.life.orphans().await.unwrap();
+    let names: Vec<_> = orphans.items.iter().map(|o| o.object.clone()).collect();
+    assert_eq!(names, [theirs.to_string()]);
+    assert!(orphans.foreign.iter().all(|f| f.count == 0));
+
+    // Its next generation has a mark, in the row and on the object.
+    world
+        .life
+        .stop(&world.ana, runs.clone(), origin())
+        .await
+        .unwrap();
+    let stopped = world.drive(runs.id).await;
+    assert_eq!(stopped.state, SessionState::Stopped);
+    let resumed = world.life.resume(&world.ana, stopped, origin()).await;
+    world.drive(runs.id).await;
+    let mark_of = async |world: &World, session: &Session| {
+        let row = world.row(session, session.generation).await;
+        let listed = world.objects().await.into_iter();
+        let mut listed = listed.filter(|o| o.reference.name == row.object_name);
+        assert_eq!(listed.next().unwrap().start_mark, row.start_mark);
+        row.start_mark
+    };
+    assert!(mark_of(&world, &resumed.unwrap()).await.is_some());
+
+    // One without an object gets a mark before it is started.
+    world.drive(alone.id).await;
+    assert!(mark_of(&world, &alone).await.is_some());
+    assert_eq!(world.ready(alone.id).await.state, SessionState::Running);
+
+    // One whose name an unmarked object has is not started and not stopped.
+    let refused = world.drive(taken.id).await;
+    assert!(refused.reason.detail.contains("launcher.object_conflict"));
+    world
+        .life
+        .stop(&world.ana, refused, origin())
+        .await
+        .unwrap();
+    let failed = world.drive(taken.id).await;
+    assert_eq!(failed.state, SessionState::Failed);
+    assert!(failed.reason.detail.contains("launcher.object_conflict"));
+    let left = world.objects().await;
+    let left = left.iter().find(|o| o.reference.name == theirs).unwrap();
+    assert_eq!((&left.reference.nonce, &left.start_mark), (&nonce, &None));
+    assert!(matches!(left.status, ObjectStatus::Running { .. }));
+}
+
+/// DL-354: the clock of the host is a day behind when the object is made, and
+/// the program ends before the object is recorded. The mark tells that it is
+/// the session's own.
+#[tokio::test]
+async fn a_clock_that_is_set_back_makes_no_stranger_of_an_object() {
+    let day = seconds(86_400);
+    for stop in [false, true] {
+        let mut world = World::new().await;
+        let mut at = 0;
+        let session = loop {
+            let session = world.start().await;
+            world.clock.set(world.now().minus(day));
+            world.script.stop_after(at);
+            assert!(until_stopped(&world, run_to_running(&world, session.id)).await);
+            if !world.objects().await.is_empty() {
+                break session;
+            }
+            world = World::new().await;
+            at += 1;
+        };
+        let nonce = world.objects().await[0].reference.nonce.clone();
+        assert_eq!(world.row(&session, 1).await.nonce, None);
+        // The lease of the ended program counts by the clock as well.
+        world.clock.set(world.now().plus(day));
+        world.script.free();
+        world.restart(seconds(5)).await;
+        if stop {
+            let starting = world.session(session.id).await;
+            world
+                .life
+                .stop(&world.ana, starting, origin())
+                .await
+                .unwrap();
+        }
+        go_on(&world).await;
+        assert_eq!(
+            world.row(&session, 1).await.nonce.as_ref(),
+            Some(&nonce),
+            "stop: {stop}"
+        );
+        let end = if stop {
+            SessionState::Stopped
+        } else {
+            SessionState::Running
+        };
+        check(&world, end, usize::from(!stop), at).await;
+    }
 }

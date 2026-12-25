@@ -389,7 +389,7 @@ fn start(user: &str) -> Value {
             },
             "needs_shell": true,
             "network": "default",
-            "intent_at": "2026-01-01T00:00:00.000Z",
+            "start_mark": "0123456789abcdef0123456789abcdef",
             "bootstrap": {
                 "launch_token": AgentSecretKind::Launch.random().unwrap().expose(),
                 "server_address": "/run/openseat-studio/agent.sock",
@@ -459,7 +459,7 @@ async fn a_request_with_a_field_too_many_or_too_few_is_refused() {
     let world = World::new(|_| {}).await;
     world.person("ana", ANA);
     let secret = "osl_not-to-be-seen";
-    let changes: [(&str, Change<Value>); 19] = [
+    let changes: [(&str, Change<Value>); 20] = [
         ("uid", |r| r["uid"] = 0.into()),
         ("gid", |r| r["gid"] = 0.into()),
         ("home", |r| r["home"] = "/root".into()),
@@ -475,8 +475,11 @@ async fn a_request_with_a_field_too_many_or_too_few_is_refused() {
         ("no network", |r| {
             r.as_object_mut().unwrap().remove("network");
         }),
-        ("no intent_at", |r| {
-            r.as_object_mut().unwrap().remove("intent_at");
+        ("no start_mark", |r| {
+            r.as_object_mut().unwrap().remove("start_mark");
+        }),
+        ("start_mark newline", |r| {
+            r["start_mark"] = format!("{}\n", "0".repeat(31)).into();
         }),
         ("backend", |r| r["backend"] = "../x".into()),
         ("user", |r| r["user_name"] = "../root".into()),

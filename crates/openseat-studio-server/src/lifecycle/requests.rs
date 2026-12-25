@@ -16,12 +16,11 @@ use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::Handle;
 use openseat_studio_types::id::{RequestId, SessionEventId, SessionId, UserId};
 use openseat_studio_types::identity::PosixIdentity;
-use openseat_studio_types::launcher::{BoxFuture, Labels, LaunchRequest, NetworkRule};
+use openseat_studio_types::launcher::{BoxFuture, Labels, LaunchRequest, NetworkRule, StartMark};
 use openseat_studio_types::session::{
     Environment, EventActor, Intent, LifecycleActor, ObjectRowStatus, Reason, Session,
     SessionEvent, SessionState, Transition,
 };
-use openseat_studio_types::time::Timestamp;
 use std::time::Duration;
 
 /// How long the answer of a start is kept for its key (part 71).
@@ -179,9 +178,10 @@ impl Lifecycle {
         let spec = catalogue.resolve(caller, request).await?;
         self.has_room(caller.user, None).await?;
 
-        // The backend judges the request with the id and the times that the
+        // The backend judges the request with the id and the mark that the
         // rows will have.
         let now = self.now();
+        let mark = StartMark::random()?;
         let actor = EventActor {
             kind: LifecycleActor::User,
             id: Some(caller.user),
@@ -202,7 +202,9 @@ impl Lifecycle {
             state_changed_at: now,
             row_version: 1,
         };
-        let launch = self.launch_request(&session, 1, now, &identity).await?;
+        let launch = self
+            .launch_request(&session, 1, mark.clone(), &identity)
+            .await?;
         let needs = self.judge(&launch, &session.spec.backend, false).await?;
 
         let kept = match repeat {
@@ -228,6 +230,7 @@ impl Lifecycle {
                 backend: session.spec.backend.clone(),
                 object_name: launch.object_name,
                 nonce: None,
+                start_mark: Some(mark),
                 needs,
                 status: ObjectRowStatus::Creating,
                 identity: Some(identity),
@@ -309,7 +312,7 @@ impl Lifecycle {
         &self,
         session: &Session,
         generation: u32,
-        intent_at: Timestamp,
+        start_mark: StartMark,
         identity: &PosixIdentity,
     ) -> Result<LaunchRequest> {
         let object_name = session.handle.object_name(generation);
@@ -323,7 +326,7 @@ impl Lifecycle {
             generation,
             handle: session.handle.clone(),
             object_name,
-            intent_at,
+            start_mark,
             owner: session.spec.owner,
             identity: identity.clone(),
             base: launch.base,
@@ -483,8 +486,9 @@ impl Lifecycle {
         self.parts.catalogue.recheck(who, &session.spec).await?;
         self.has_room(session.spec.owner, Some(session.id)).await?;
         let (generation, intent_at) = (session.generation + 1, self.now());
+        let mark = StartMark::random()?;
         let launch = self
-            .launch_request(session, generation, intent_at, &identity)
+            .launch_request(session, generation, mark.clone(), &identity)
             .await?;
         let needs = self.judge(&launch, backend, false).await?;
 
@@ -499,6 +503,7 @@ impl Lifecycle {
         });
         resume.object = Some(ObjectChange {
             generation,
+            start_mark: Some(mark),
             needs: Some(needs),
             identity: Some(identity),
             ..ObjectChange::default()

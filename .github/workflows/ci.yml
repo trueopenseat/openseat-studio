@@ -107,6 +107,8 @@ jobs:
       # Its accounts and units are doubles; its files, its socket and root are
       # real.
       - name: The root helper and hostile requests
+        # What the step before found says nothing about this one.
+        if: ${{ !cancelled() }}
         run: |
           program=$(cargo test --locked -p openseat-studio-helper --test hostile --no-run --message-format=json |
             jq -r 'select(.target.name == "hostile") | .executable // empty')

@@ -164,9 +164,13 @@ async fn a_stop_without_a_nonce_needs_a_complete_listing() {
             .step(session.id, &mut Progress::default())
             .await
             .unwrap();
-        world
-            .plant(&session.handle.object_name(1), session.id)
-            .await;
+        let row = world.row(&session, 1).await;
+        let labels = Labels {
+            installation_id: world.store.installation_id().await.unwrap(),
+            session_id: session.id,
+            generation: 1,
+        };
+        world.host.plant(&row.object_name, labels, row.start_mark);
         let from = world.now();
         world
             .host

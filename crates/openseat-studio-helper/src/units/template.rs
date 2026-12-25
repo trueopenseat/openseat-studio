@@ -7,7 +7,7 @@ use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::helper::Resources;
 use openseat_studio_types::id::{InstallationId, SessionId};
 use openseat_studio_types::identity::PosixIdentity;
-use openseat_studio_types::launcher::NetworkRule;
+use openseat_studio_types::launcher::{NetworkRule, StartMark};
 use openseat_studio_types::names;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -24,6 +24,7 @@ const LARGEST_PAGE: u64 = 64 * 1024;
 /// properties of a unit, and a session cannot change them.
 const INSTALLATION: &str = "OPENSEAT_STUDIO_INSTALLATION_ID=";
 const SESSION: &str = "OPENSEAT_STUDIO_SESSION_ID=";
+const START_MARK: &str = "OPENSEAT_STUDIO_START_MARK=";
 const BACKEND: &str = "OPENSEAT_STUDIO_BACKEND=";
 
 fn strings(items: impl IntoIterator<Item = String>) -> Value<'static> {
@@ -170,6 +171,7 @@ pub fn session(spec: &UnitSpec) -> Vec<Property> {
                 format!("{INSTALLATION}{}", spec.labels.installation_id).into_bytes(),
                 format!("{SESSION}{}", spec.labels.session_id).into_bytes(),
                 format!("{BACKEND}{}", spec.backend).into_bytes(),
+                format!("{START_MARK}{}", spec.start_mark.as_str()).into_bytes(),
             ]),
         ),
     ];
@@ -178,12 +180,14 @@ pub fn session(spec: &UnitSpec) -> Vec<Property> {
     properties
 }
 
-/// Whose unit it is.
+/// Whose unit it is, and which start made it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Marks {
     pub installation: InstallationId,
     pub session: SessionId,
     pub backend: String,
+    /// A unit from before the marks has none, and is ours all the same.
+    pub start: Option<StartMark>,
 }
 
 /// The marks of a unit that this helper made, and `None` for a foreign one,
@@ -198,6 +202,7 @@ pub fn marks(unit: &Unit) -> Option<Marks> {
         installation: field(INSTALLATION)?.parse().ok()?,
         session: field(SESSION)?.parse().ok()?,
         backend: field(BACKEND)?.to_owned(),
+        start: field(START_MARK).and_then(|m| StartMark::parse(m).ok()),
     })
 }
 
@@ -334,7 +339,6 @@ fn per_second(text: &str) -> Option<u64> {
 pub mod tests {
     use super::super::bus::tests::unit;
     use super::*;
-    use openseat_studio_types::Timestamp;
     use openseat_studio_types::handle::Handle;
     use openseat_studio_types::identity::PosixIdentity;
     use openseat_studio_types::launcher::Labels;
@@ -364,7 +368,7 @@ pub mod tests {
             },
             network: NetworkRule::Default,
             runtime_dir: names::session_runtime_dir(&object),
-            intent_at: Timestamp::from_millis(0),
+            start_mark: StartMark::random().unwrap(),
             object,
         }
     }
@@ -440,6 +444,7 @@ pub mod tests {
         assert_eq!(marks_of.installation, spec.labels.installation_id);
         assert_eq!(marks_of.session, spec.labels.session_id);
         assert_eq!(marks_of.backend, "host");
+        assert_eq!(marks_of.start, Some(spec.start_mark.clone()));
         assert_eq!(
             user_dir(&ours).as_deref(),
             Some("/run/openseat-studio/user-1000")
@@ -447,6 +452,18 @@ pub mod tests {
         let slice = unit(&[("Slice", "system.slice".into())]);
         ours.0.extend(slice.0);
         assert_eq!(marks(&ours), None);
+        // One that an older helper made is ours and has no start mark.
+        let mut old = session(&spec);
+        for (name, value) in &mut old {
+            if *name == "LogExtraFields" {
+                *value = Value::from(vec![
+                    format!("{INSTALLATION}{}", spec.labels.installation_id).into_bytes(),
+                    format!("{SESSION}{}", spec.labels.session_id).into_bytes(),
+                    format!("{BACKEND}host").into_bytes(),
+                ]);
+            }
+        }
+        assert_eq!(marks(&unit(&old)).unwrap().start, None);
         assert_eq!(marks(&unit(&[])), None);
     }
 

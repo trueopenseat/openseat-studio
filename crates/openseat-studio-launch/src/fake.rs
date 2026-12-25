@@ -42,6 +42,7 @@ pub struct Record {
 struct Object {
     nonce: String,
     labels: Labels,
+    start_mark: Option<StartMark>,
     created_at: Timestamp,
     /// `None` until the first poll after a start: then it runs.
     status: Option<ObjectStatus>,
@@ -60,7 +61,6 @@ struct State {
     delivered: BTreeMap<ObjectName, (u32, Secret)>,
     /// Processes that a stop left behind, by nonce.
     strays: BTreeMap<String, usize>,
-    whole_seconds: bool,
     events: Vec<LauncherEvent>,
     failures: BTreeMap<&'static str, (ErrorCode, Option<u32>)>,
     incomplete: Option<(Timestamp, Timestamp, ListingMode)>,
@@ -96,7 +96,6 @@ impl FakeHost {
             homes: BTreeMap::new(),
             delivered: BTreeMap::new(),
             strays: BTreeMap::new(),
-            whole_seconds: false,
             events: Vec::new(),
             failures: BTreeMap::new(),
             incomplete: None,
@@ -160,11 +159,6 @@ impl FakeHost {
     #[must_use]
     pub fn holds(&self, protection: Protection) -> bool {
         !self.state().violated.contains(&protection)
-    }
-
-    /// Dates the objects in whole seconds from now on.
-    pub fn whole_seconds(&self) {
-        self.state().whole_seconds = true;
     }
 
     /// Lets the session start two children.
@@ -267,14 +261,21 @@ impl FakeHost {
     }
 
     /// Puts an object there that no start made: of another installation, or
-    /// older than an intent.
-    pub fn plant(&self, name: &ObjectName, labels: Labels, created_at: Timestamp) -> String {
+    /// with another start mark or none.
+    pub fn plant(
+        &self,
+        name: &ObjectName,
+        labels: Labels,
+        start_mark: Option<StartMark>,
+    ) -> String {
+        let created_at = self.clock.now();
         let mut state = self.state();
         state.created += 1;
         let nonce = format!("fake-{}", state.created);
         let object = Object {
             nonce: nonce.clone(),
             labels,
+            start_mark,
             created_at,
             status: Some(ObjectStatus::Running { since: created_at }),
             lines: Vec::new(),
@@ -282,6 +283,14 @@ impl FakeHost {
         };
         state.objects.insert(name.clone(), object);
         nonce
+    }
+
+    /// Takes the start mark off an object, as if a version without marks had
+    /// made it.
+    pub fn unmark(&self, name: &ObjectName) {
+        if let Some(object) = self.state().objects.get_mut(name) {
+            object.start_mark = None;
+        }
     }
 
     /// Writes a file into a home.
@@ -408,13 +417,6 @@ fn seen(object: &Object) -> ObjectStatus {
     object.status.clone().unwrap_or(ObjectStatus::Creating)
 }
 
-/// The start of the second of a time.
-fn second(at: Timestamp) -> Timestamp {
-    at.minus(Duration::from_millis(
-        at.millis().rem_euclid(1000).unsigned_abs(),
-    ))
-}
-
 /// Ends the tree of a stopped object, unless the host is told not to.
 fn end_processes(state: &mut State, name: &ObjectName) {
     let leaks = state.violated.contains(&Protection::ProcessCleanup);
@@ -515,23 +517,22 @@ impl Launcher for FakeLauncher {
             let needs = request.needs(&self.backend)?;
             self.capable(s).admit(&self.backend, &needs)?;
             let name = &request.object_name;
-            // An intent is compared at the precision of the creation time.
-            let dated = |at| if s.whole_seconds { second(at) } else { at };
             let placed = (material.generation, material.launch_token.clone());
             if let Some(object) = s.objects.get(name) {
-                if object.labels != request.labels || object.created_at < dated(request.intent_at) {
+                let made = object.start_mark.as_ref() == Some(&request.start_mark);
+                if object.labels != request.labels || !made {
                     return Err(Error::of(ErrorCode::LauncherObjectConflict));
                 }
                 let reference = self.reference(name, object);
                 s.delivered.insert(name.clone(), placed);
                 return Ok(reference);
             }
-            let created_at = dated(self.host.clock.now());
             s.created += 1;
             let object = Object {
                 nonce: format!("fake-{}", s.created),
                 labels: request.labels,
-                created_at,
+                start_mark: Some(request.start_mark),
+                created_at: self.host.clock.now(),
                 status: None,
                 lines: Vec::new(),
                 processes: 1,
@@ -618,7 +619,8 @@ impl Launcher for FakeLauncher {
                     generation: o.labels.generation,
                     status: seen(o),
                     installation_id: o.labels.installation_id,
-                    created_at: o.created_at,
+                    start_mark: o.start_mark.clone(),
+                    created_at: Some(o.created_at),
                 });
                 Ok(Listing {
                     objects: objects.collect(),
@@ -752,7 +754,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn stop_and_delete_touch_only_the_incarnation_that_was_meant() {
         let (host, launcher, name, labels) = host();
-        let nonce = host.plant(&name, labels, host.clock().now());
+        let nonce = host.plant(&name, labels, None);
         let object = |nonce: &str| ObjectRef {
             backend: "host".into(),
             name: name.clone(),
@@ -791,7 +793,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_listing_counts_what_is_foreign_and_can_be_short() {
         let (host, launcher, name, labels) = host();
-        host.plant(&name, labels, host.clock().now());
+        host.plant(&name, labels, None);
         let other = Handle::random().unwrap().object_name(1);
         host.plant(
             &other,
@@ -799,7 +801,7 @@ pub(crate) mod tests {
                 installation_id: InstallationId::new(),
                 ..labels
             },
-            host.clock().now(),
+            None,
         );
         let listing = launcher.list(ListScope::Studio).await.unwrap();
         assert_eq!(
@@ -931,10 +933,6 @@ pub(crate) mod tests {
             report.0.iter().all(|(.., v)| *v == Verdict::Passed),
             "{report}"
         );
-        // With creation times in whole seconds too.
-        subject.host.whole_seconds();
-        let report = conformance::run_all(&subject).await;
-        assert!(report.failures().is_empty(), "{report}");
     }
 
     #[tokio::test]
@@ -985,15 +983,19 @@ pub(crate) mod tests {
     }
 
     /// The object that stood there before a start, seen by the start.
-    async fn planted(host: &FakeHost, created_at: Timestamp, intent_at: Timestamp) -> Result<bool> {
+    async fn planted(
+        host: &FakeHost,
+        on_it: Option<&StartMark>,
+        asked: &StartMark,
+    ) -> Result<bool> {
         let subject = FakeSubject {
             host: host.clone(),
             accounts: FakeSubject::new().accounts,
         };
         let installation = InstallationId::new();
         let mut request = conformance::request(&subject, installation)?;
-        request.intent_at = intent_at;
-        let nonce = host.plant(&request.object_name, request.labels, created_at);
+        request.start_mark = asked.clone();
+        let nonce = host.plant(&request.object_name, request.labels, on_it.cloned());
         let launcher = subject.launcher(installation);
         let soon = Instant::now() + Duration::from_secs(5);
         let material = conformance::material(&request)?;
@@ -1008,16 +1010,18 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn at_lnch_01_1_l04_judges_a_planted_object_by_its_age() {
-        let ms = |n: i64| Timestamp::from_millis(1_700_000_000_000 + n);
-        let host = FakeSubject::new().host;
-        let old = planted(&host, ms(399), ms(400)).await.unwrap_err();
-        assert_eq!(old.code, ErrorCode::LauncherObjectConflict);
-        assert!(planted(&host, ms(400), ms(400)).await.unwrap());
-        host.whole_seconds();
-        assert!(planted(&host, ms(0), ms(400)).await.unwrap());
-        let old = planted(&host, ms(-1000), ms(400)).await.unwrap_err();
-        assert_eq!(old.code, ErrorCode::LauncherObjectConflict);
+    async fn at_lnch_01_1_l04_judges_a_planted_object_by_its_start_mark() {
+        let [mark, another] = [(); 2].map(|()| StartMark::random().unwrap());
+        for (on_it, taken) in [(Some(&mark), true), (Some(&another), false), (None, false)] {
+            let host = FakeSubject::new().host;
+            match planted(&host, on_it, &mark).await {
+                Ok(same) => assert!(taken && same, "{on_it:?}"),
+                Err(e) => {
+                    assert!(!taken, "{on_it:?}");
+                    assert_eq!(e.code, ErrorCode::LauncherObjectConflict);
+                }
+            }
+        }
     }
 
     #[tokio::test]

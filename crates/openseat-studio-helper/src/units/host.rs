@@ -128,13 +128,11 @@ impl Host {
             m.installation == spec.labels.installation_id
                 && m.session == spec.labels.session_id
                 && m.backend == spec.backend
+                // One without a mark was not made by this start either.
+                && m.start.as_ref() == Some(&spec.start_mark)
         });
-        // A unit without a time that can be read counts as an old one.
-        let young = found
-            .time("ActiveEnterTimestamp")
-            .is_some_and(|at| at >= spec.intent_at);
         match found.invocation() {
-            Some(nonce) if ours && young => Ok(Some(ObjectRef {
+            Some(nonce) if ours => Ok(Some(ObjectRef {
                 backend: spec.backend.clone(),
                 name: spec.object.clone(),
                 nonce,
@@ -402,10 +400,8 @@ impl Host {
                 generation: object.generation(),
                 status: status_of(&unit),
                 installation_id: marks.installation,
-                // Without a time it counts as older than any intent.
-                created_at: unit
-                    .time("ActiveEnterTimestamp")
-                    .unwrap_or(Timestamp::from_millis(0)),
+                start_mark: marks.start,
+                created_at: unit.time("ActiveEnterTimestamp"),
                 reference: ObjectRef {
                     backend: backend.to_owned(),
                     name: object,

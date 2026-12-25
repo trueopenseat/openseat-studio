@@ -472,7 +472,7 @@ async fn at_lnch_07_8_the_canary_earns_the_evidence() {
             trust_anchor: material.trust_anchor,
             handle: material.handle,
         },
-        intent_at: request.intent_at,
+        start_mark: request.start_mark,
     });
     let answer = crafted(&Request {
         id: RequestId::new(),

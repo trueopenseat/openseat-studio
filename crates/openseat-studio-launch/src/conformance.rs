@@ -9,7 +9,7 @@ use crate::{
     BackendKind, BootstrapMaterial, Capabilities, DynLauncher, Established, HomeRemovalAuthority,
     HomeSpec, Labels, LaunchRequest, LauncherEvent, LauncherEventKind, ListScope, Listen, Listing,
     LogQuery, NetworkRule, ObjectRef, ObjectStatus, Plan, Protection, Readiness, ReadinessKind,
-    Source,
+    Source, StartMark,
 };
 use openseat_studio_types::catalogue::ResourceProfile;
 use openseat_studio_types::config::Backend;
@@ -67,7 +67,7 @@ pub trait Subject: Send + Sync {
     fn backend(&self) -> Backend;
     /// The accounts A and B of the attempts. Both have a home.
     fn accounts(&self) -> [PosixIdentity; 2];
-    /// The time by which the backend dates its objects.
+    /// The time of the host.
     fn now(&self) -> Timestamp;
     /// The cases that this host cannot run, each with the reason. The report
     /// names them; they do not pass.
@@ -435,7 +435,7 @@ impl<'a> Run<'a> {
     }
 
     async fn start_idempotent(&self) -> Outcome {
-        let mut request = self.request()?;
+        let request = self.request()?;
         let start = async |r: &LaunchRequest| {
             let material = Self::material(r)?;
             let token = material.launch_token.expose().to_owned();
@@ -487,19 +487,12 @@ impl<'a> Run<'a> {
             "agent_bootstrap did not replace the material",
         )?;
 
-        // The same object seen from intents before, at and after its making.
-        let created = self
-            .list()
-            .await?
-            .objects
-            .first()
-            .map(|o| o.created_at)
-            .ok_or("nothing is listed")?;
-        request.intent_at = created;
-        let (token, same) = start(&request).await?;
+        // The mark tells whose start made it. An object without one cannot be
+        // made here through the contract.
+        let listed = self.list().await?.objects;
         expect(
-            same.step("start with the intent of that moment")? == one,
-            "an object of the moment of the intent was not returned",
+            listed.first().and_then(|o| o.start_mark.as_ref()) == Some(&request.start_mark),
+            "the listing does not give the start mark",
         )?;
         let unchanged = async |what: &str| {
             let placed = self
@@ -518,13 +511,13 @@ impl<'a> Run<'a> {
             )
         };
         let mut later = request.clone();
-        later.intent_at = created.plus(Duration::from_secs(3600));
+        later.start_mark = StartMark::random().step("a mark")?;
         refused(
             start(&later).await?.1,
             ErrorCode::LauncherObjectConflict,
-            "an object older than the intent",
+            "an object of another start",
         )?;
-        unchanged("a start against an older object").await?;
+        unchanged("a start against an object of another start").await?;
         let mut other = request.clone();
         other.session_id = SessionId::new();
         other.labels.session_id = other.session_id;
@@ -753,7 +746,7 @@ impl<'a> Run<'a> {
         second.generation = 2;
         second.labels.generation = 2;
         second.object_name = first.handle.object_name(2);
-        second.intent_at = self.subject.now();
+        second.start_mark = StartMark::random().step("a mark")?;
         let two = self.running(&second).await?;
         expect(
             two.name != one.name && two.nonce != one.nonce,
@@ -1136,7 +1129,7 @@ pub fn request(subject: &dyn Subject, installation: InstallationId) -> Result<La
         session_id,
         generation: 1,
         object_name: handle.object_name(1),
-        intent_at: subject.now(),
+        start_mark: StartMark::random()?,
         owner: UserId::new(),
         identity: a.clone(),
         base: "host".into(),

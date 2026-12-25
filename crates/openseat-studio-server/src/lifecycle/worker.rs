@@ -16,7 +16,7 @@ use openseat_studio_types::agent::StopOrder;
 use openseat_studio_types::error::{Error, ErrorCode, LastError, Result};
 use openseat_studio_types::id::{AgentCredentialId, SessionId};
 use openseat_studio_types::launcher::{
-    BootstrapMaterial, ListScope, ListedObject, ObjectRef, ObjectStatus,
+    BootstrapMaterial, ListScope, ListedObject, ObjectRef, ObjectStatus, StartMark,
 };
 use openseat_studio_types::secret::AgentSecretKind;
 use openseat_studio_types::session::{
@@ -142,17 +142,13 @@ pub(super) fn reference(row: &SessionObject, nonce: String) -> ObjectRef {
     }
 }
 
-/// Whether an object with the name of a row was made for it (RECN-04 rule
-/// 5): not before the start was asked for, at the precision in which the
-/// backend tells times.
-pub(super) fn made_for(row: &SessionObject, created_at: Timestamp) -> bool {
-    let asked = row.created_at.millis();
-    let asked = if created_at.millis() % 1000 == 0 {
-        asked - asked.rem_euclid(1000)
-    } else {
-        asked
-    };
-    created_at.millis() >= asked
+/// Whether an object with the name of a row was made by the start of the row
+/// (RECN-04 rule 5). Without a mark on either side nobody can say so, also
+/// where both are from before the marks.
+pub(super) fn made_for(row: &SessionObject, object: &ListedObject) -> bool {
+    object.generation == row.generation
+        && row.start_mark.is_some()
+        && object.start_mark == row.start_mark
 }
 
 impl Lifecycle {
@@ -194,6 +190,26 @@ impl Lifecycle {
             })
     }
 
+    /// The start mark of a row. A row of a version without marks gets one
+    /// here, before a backend is asked to start anything for it (DL-357).
+    async fn mark(&self, session: &Session, row: &SessionObject) -> Result<StartMark> {
+        if let Some(mark) = &row.start_mark {
+            return Ok(mark.clone());
+        }
+        let marked = ObjectChange {
+            generation: row.generation,
+            start_mark: Some(StartMark::random()?),
+            ..ObjectChange::default()
+        };
+        let store = &self.parts.store;
+        self.watched(store.change_object(session.id, marked, self.now()).await)?;
+        // The one that stands in the row is the one that counts.
+        self.row(session)
+            .await?
+            .start_mark
+            .ok_or_else(|| Error::of(ErrorCode::InternalUnexpected))
+    }
+
     /// `pending`: judges the start once more, and takes it or ends it.
     async fn take(&self, session: &Session, from: Timestamp) -> Result<Next> {
         let limit = from.plus(self.parts.config.lifecycle.pending_timeout.std());
@@ -215,8 +231,9 @@ impl Lifecycle {
                 Ok(Step::Transition(Transition::T3, because(code, text)))
             };
             let identity = identity(&row)?;
+            let mark = self.mark(session, &row).await?;
             let request = self
-                .launch_request(session, session.generation, row.created_at, &identity)
+                .launch_request(session, session.generation, mark, &identity)
                 .await;
             let request = match request {
                 Ok(request) => request,
@@ -347,8 +364,9 @@ impl Lifecycle {
         let launcher = launcher.map_err(Halt::Backend)?;
         self.progress_to(session, Reason::PreparingHome).await?;
         let identity = identity(row)?;
+        let mark = self.mark(session, row).await?;
         let request = self
-            .launch_request(session, session.generation, row.created_at, &identity)
+            .launch_request(session, session.generation, mark, &identity)
             .await
             .map_err(|error| match error.code {
                 ErrorCode::StoreUnavailable => Halt::Own(error),
@@ -694,11 +712,9 @@ impl Lifecycle {
             let named: Vec<_> = listing.objects.iter().filter(named).collect();
             let nonce = match named[..] {
                 [] => return Ok(()),
-                [one] if one.generation == row.generation && made_for(row, one.created_at) => {
-                    one.reference.nonce.clone()
-                }
-                // It may be ours, made before the clock was set forward, or
-                // somebody else's. So it is not touched, and nobody says that
+                [one] if made_for(row, one) => one.reference.nonce.clone(),
+                // It may be ours, from before the marks, or somebody
+                // else's. So it is not touched, and nobody says that
                 // nothing of the session runs.
                 _ => return Err(Halt::Backend(Error::of(ErrorCode::LauncherObjectConflict))),
             };

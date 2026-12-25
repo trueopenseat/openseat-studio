@@ -230,7 +230,7 @@ async fn an_object_of_another_installation_is_left_alone() {
         session_id,
         generation: 1,
     };
-    world.host.plant(&name, labels, world.now());
+    world.host.plant(&name, labels, None);
     world.passes(seconds(7200)).await;
     assert!(world.events(AuditKind::SessionOrphanFound).await.is_empty());
     assert_eq!(world.count("delete"), 0);
@@ -239,12 +239,10 @@ async fn an_object_of_another_installation_is_left_alone() {
 }
 
 /// RECN-04 rule 5: the labels of an object can be copied, so a name with
-/// another nonce, or with a time before the start, is not the session's.
+/// another nonce, or with another start mark, is not the session's.
 #[tokio::test]
 async fn an_object_that_only_looks_like_one_of_ours_is_not_adopted() {
     let world = World::new().await;
-    let early = world.now();
-    world.clock.advance(seconds(60));
     let session = world.start().await;
     world
         .life
@@ -257,7 +255,8 @@ async fn an_object_that_only_looks_like_one_of_ours_is_not_adopted() {
         generation: 1,
     };
     let name = session.handle.object_name(1);
-    world.host.plant(&name, labels, early);
+    let another = StartMark::random().unwrap();
+    world.host.plant(&name, labels, Some(another));
     world.pass().await;
     assert_eq!(world.events(AuditKind::SessionOrphanFound).await.len(), 1);
     assert_eq!(world.row(&session, 1).await.nonce, None);

@@ -41,11 +41,18 @@ struct Migration {
     min_binary_version: Option<&'static str>,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: include_str!("../../migrations/0001_initial.sql"),
-    min_binary_version: Some("0.1.0"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: include_str!("../../migrations/0001_initial.sql"),
+        min_binary_version: Some("0.1.0"),
+    },
+    Migration {
+        version: 2,
+        sql: include_str!("../../migrations/0002_start_mark.sql"),
+        min_binary_version: None,
+    },
+];
 
 /// The version of this program.
 const PROGRAM: &str = env!("CARGO_PKG_VERSION");

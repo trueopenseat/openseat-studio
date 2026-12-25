@@ -580,7 +580,7 @@ impl World {
             session_id,
             generation: name.generation(),
         };
-        self.host.plant(name, labels, self.now())
+        self.host.plant(name, labels, None)
     }
 }
 
