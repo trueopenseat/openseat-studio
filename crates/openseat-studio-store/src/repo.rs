@@ -199,21 +199,27 @@ repository! {
         fn change_findings(put: Vec<Finding>, drop: Vec<(String, String)>, events: Events, now: Timestamp) -> ();
     }
 
-    /// The secrets of agents, by hash.
+    /// The secrets of agents, by hash. A secret is live until its
+    /// `revoked_at`, which can lie in the future, and its `expires_at`.
     trait AgentCredentials {
-        /// Keeps a secret.
+        /// Keeps a launch token and voids every unused one of the same
+        /// generation before it (AGNT-02 step 1).
         fn add_agent_credential(credential: AgentCredential) -> ();
         /// The secrets whose hash begins like this one. The caller compares
         /// the whole hash in constant time.
         fn agent_credentials(lookup: [u8; 8]) -> Vec<AgentCredential>;
-        /// Uses a launch token once and keeps the first session credential.
-        /// `false` where another use came first.
-        fn use_launch_token(token: AgentCredentialId, credential: AgentCredential, events: Events, now: Timestamp) -> bool;
-        /// Keeps the next credential.
+        /// Keeps the first session credential that a launch token gives, and
+        /// revokes one that an earlier use of the token gave and nobody
+        /// confirmed. `false` where the token is not usable any more.
+        fn first_agent_credential(token: AgentCredentialId, credential: AgentCredential, now: Timestamp) -> bool;
+        /// Keeps the next credential, and revokes the one before it that was
+        /// to replace the same old one. `false` where the old one is revoked.
         fn rotate_agent_credential(old: AgentCredentialId, new: AgentCredential, now: Timestamp) -> bool;
-        /// Notes the first use of the next credential and ends the old one.
+        /// Notes that the agent holds a credential: the launch token that
+        /// gave it is used, and the credential that it replaces ends after
+        /// the overlap.
         fn confirm_agent_credential(new: AgentCredentialId, now: Timestamp) -> ();
-        /// Revokes the secrets of the current generation of a session.
+        /// Revokes the secrets of a session.
         fn revoke_agent_credentials(session: SessionId, events: Events, now: Timestamp) -> u32;
     }
 
