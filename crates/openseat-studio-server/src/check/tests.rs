@@ -140,7 +140,7 @@ impl Host {
             server: Some(account(PRODUCT, uid)),
             backends,
             catalogue,
-            suffixes: SuffixList::parse(LIST),
+            suffixes: Ok(SuffixList::parse(LIST).unwrap()),
             lookup: Arc::new(Names),
             resolve: resolved,
             clock: fake.clock(),
@@ -423,15 +423,61 @@ async fn the_public_suffix_list_is_reported() {
     assert_eq!(report.outcome("CHK-ORIG-01"), ProbeOutcome::Ok);
     let message = report.message("CHK-ORIG-01");
     assert!(message.contains("the Public Suffix List has example-listed.org"));
-    host.around.suffixes = SuffixList::parse("com\norg\n");
+    host.around.suffixes = Ok(SuffixList::parse("com\norg\n").unwrap());
     let report = host.report(content, "").await;
     assert_eq!(report.outcome("CHK-ORIG-01"), ProbeOutcome::Ok);
     assert!(!report.message("CHK-ORIG-01").contains("Public Suffix"));
-    host.around.suffixes = None;
-    let report = host.report(content, "").await;
-    assert_eq!(report.to_fix(), ["CHK-ORIG-01"]);
-    let fix = report.probe("CHK-ORIG-01").fix.as_deref();
-    assert_eq!(fix, Some("install the package publicsuffix"));
+}
+
+/// AT-PRXY-01-5, the variant without a list: a problem that names the key,
+/// the file and the package, at each level that has a content domain.
+#[tokio::test]
+async fn a_public_suffix_list_that_cannot_be_read_is_a_problem() {
+    let mut host = Host::new().await;
+    let default = "/usr/share/publicsuffix/public_suffix_list.dat";
+    let damaged = host.dir.join("damaged.dat");
+    std::fs::write(&damaged, "com\norg\n").unwrap();
+    let damaged = damaged.to_str().unwrap();
+    for (key, file, wrong) in [
+        (String::new(), default, "cannot be read"),
+        (
+            "public_suffix_list = \"/nonexistent/list\"\n".into(),
+            "/nonexistent/list",
+            "cannot be read",
+        ),
+        (
+            format!("public_suffix_list = {damaged:?}\n"),
+            damaged,
+            "is not the Public Suffix List",
+        ),
+    ] {
+        host.around.suffixes = if file == default {
+            // This host may have the package.
+            Err("cannot be read".into())
+        } else {
+            SuffixList::load(Path::new(file))
+        };
+        for level in ["full", "subdomain", "per-name"] {
+            let content = format!("domain = \"example-sessions.org\"\nlevel = \"{level}\"\n{key}");
+            let report = host.report(&content, "").await;
+            assert_eq!(report.outcome("CHK-ORIG-01"), ProbeOutcome::Problem);
+            let message = report.message("CHK-ORIG-01");
+            for word in ["content.public_suffix_list", file, wrong] {
+                assert!(message.contains(word), "{word}: {message}");
+            }
+            let fix = report.probe("CHK-ORIG-01").fix.as_deref().unwrap();
+            for word in [
+                "the package publicsuffix",
+                "content.public_suffix_list",
+                file,
+            ] {
+                assert!(fix.contains(word), "{word}: {fix}");
+            }
+        }
+        let content = format!("level = \"path\"\nallow_insecure_same_origin = true\n{key}");
+        let report = host.report(&content, "").await;
+        assert_eq!(report.outcome("CHK-ORIG-01"), ProbeOutcome::Warning);
+    }
 }
 
 /// AT-PRXY-05-3, AT-PRXY-05-7: a setting that is not safe is told first and

@@ -56,7 +56,8 @@ struct Surroundings {
     server: Option<PosixIdentity>,
     backends: Backends,
     catalogue: Catalogue,
-    suffixes: Option<SuffixList>,
+    /// The Public Suffix List, or what is wrong with its file.
+    suffixes: std::result::Result<SuffixList, String>,
     lookup: Arc<dyn Lookup>,
     resolve: content::Resolve,
     clock: Arc<dyn Clock>,
@@ -95,7 +96,7 @@ pub async fn run(options: Options) -> Report {
             HELPER_SOCKET.into(),
         ),
         catalogue: Catalogue::new(config.clone()),
-        suffixes: SuffixList::of_this_host(),
+        suffixes: SuffixList::load(&config.content.public_suffix_list),
         lookup,
         resolve: content::addresses,
         clock: Arc::new(SystemClock),

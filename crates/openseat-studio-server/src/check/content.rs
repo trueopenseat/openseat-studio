@@ -5,7 +5,7 @@ use super::host::live_sessions;
 use super::report::{Area, Probe, with_code};
 use super::settings::certificate;
 use crate::catalogue::mirror;
-use openseat_studio_proxy::ladder::{Relation, SUFFIX_LIST};
+use openseat_studio_proxy::ladder::Relation;
 use openseat_studio_types::Handle;
 use openseat_studio_types::config::{Config, Level};
 use openseat_studio_types::error::ErrorCode;
@@ -62,16 +62,22 @@ fn level(config: &Config, around: &Surroundings) -> Probe {
             ),
         );
     };
-    let Some(list) = &around.suffixes else {
-        return Probe::problem(
-            ID,
-            Area::Content,
-            format!(
-                "content level: {name} is claimed, and nothing can tell how {domain} and {host} stand to each other, because {SUFFIX_LIST} cannot be read ({})",
-                ErrorCode::ProxyLadderRefused
-            ),
-            "install the package publicsuffix",
-        );
+    let list = match &around.suffixes {
+        Ok(list) => list,
+        Err(wrong) => {
+            let file = config.content.public_suffix_list.display();
+            return Probe::problem(
+                ID,
+                Area::Content,
+                format!(
+                    "content level: {name} is claimed, and nothing can tell how {domain} and {host} stand to each other, because {file} of content.public_suffix_list {wrong} ({})",
+                    ErrorCode::ProxyLadderRefused
+                ),
+                format!(
+                    "install the package publicsuffix, or let content.public_suffix_list name a file with the list instead of {file}"
+                ),
+            );
+        }
     };
     let relation = list.relation(domain, host);
     let related = match relation {

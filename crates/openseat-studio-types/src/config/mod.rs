@@ -121,6 +121,8 @@ pub struct Content {
     pub domain: Option<String>,
     pub level: Level,
     pub tls: Option<Tls>,
+    /// The Public Suffix List of the host (ORIG-02).
+    pub public_suffix_list: PathBuf,
     pub auto_resume: bool,
     pub websocket_ping_interval: Duration,
     pub websocket_recheck_interval: Duration,
@@ -635,6 +637,7 @@ fn content(d: &mut Document<'_>) -> Content {
         domain: d.opt_text("content.domain"),
         level,
         tls,
+        public_suffix_list: d.path("content.public_suffix_list"),
         auto_resume: d.flag("content.auto_resume"),
         websocket_ping_interval: d.span("content.websocket_ping_interval"),
         websocket_recheck_interval: d.span("content.websocket_recheck_interval"),

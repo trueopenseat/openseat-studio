@@ -179,6 +179,7 @@ pub(super) const KEYS: &[Key] = &[
     key("content.level", 1, OneOf(&["full", "subdomain", "per-name", "path"]), Is(r#""full""#)),
     key("content.tls_cert", 1, File, Unset),
     key("content.tls_key_file", 1, File, Unset),
+    key("content.public_suffix_list", 1, File, Is(r#""/usr/share/publicsuffix/public_suffix_list.dat""#)),
     key("content.allow_insecure_same_origin", 1, Bool, Is(r#"false"#)),
     key("content.auto_resume", 1, Bool, Is(r#"false"#)),
     key("content.websocket_ping_interval", 1, Span(5000, 59000), Is(r#""25s""#)),

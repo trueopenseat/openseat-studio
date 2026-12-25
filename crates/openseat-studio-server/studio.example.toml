@@ -20,6 +20,9 @@ unix_socket = "/tmp/openseat-studio/data/agent.sock"
 
 [content]
 domain = "sessions.localhost"
+# To open a session, the server needs the Public Suffix List. A host without
+# the package publicsuffix can name another copy here.
+#public_suffix_list = "/usr/share/publicsuffix/public_suffix_list.dat"
 
 [[backends]]
 name = "host"

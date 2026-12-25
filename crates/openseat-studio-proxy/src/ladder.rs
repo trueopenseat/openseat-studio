@@ -16,12 +16,17 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
-/// The Public Suffix List of the host, from the package `publicsuffix`. The
-/// Studio ships no copy: the host keeps its own up to date.
-pub const SUFFIX_LIST: &str = "/usr/share/publicsuffix/public_suffix_list.dat";
-
 /// The list has about 330 KB. A file far beyond it is not the list.
 const MOST_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The lines around the two sections of the list, in their order. A file
+/// that lacks one is another file, or was cut off.
+const SECTIONS: [&str; 4] = [
+    "// ===BEGIN ICANN DOMAINS===",
+    "// ===END ICANN DOMAINS===",
+    "// ===BEGIN PRIVATE DOMAINS===",
+    "// ===END PRIVATE DOMAINS===",
+];
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Rule {
@@ -39,26 +44,31 @@ struct Rule {
 pub struct SuffixList(HashMap<String, Rule>);
 
 impl SuffixList {
-    /// The list of this host. `None` where there is none that can be read:
-    /// then nothing is known, and nothing is guessed.
-    #[must_use]
-    pub fn of_this_host() -> Option<Self> {
-        Self::load(Path::new(SUFFIX_LIST))
+    /// The list in the file that `content.public_suffix_list` names, or what
+    /// is wrong with that file. The Studio ships no copy, and without the
+    /// list nothing is known and nothing is guessed (DL-338).
+    pub fn load(file: &Path) -> std::result::Result<Self, String> {
+        let read = || {
+            // The open of a pipe would wait for a writer.
+            if !std::fs::metadata(file)?.is_file() {
+                return Err(std::io::Error::other("not a regular file"));
+            }
+            let mut bytes = Vec::new();
+            let file = std::fs::File::open(file)?;
+            file.take(MOST_BYTES + 1).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        let bytes = read().map_err(|e| format!("cannot be read: {e}"))?;
+        let list = || {
+            let text = std::str::from_utf8(&bytes).ok()?;
+            let mut lines = text.lines().map(str::trim_end);
+            let whole = SECTIONS.iter().all(|mark| lines.any(|line| line == *mark));
+            (whole && bytes.len() as u64 <= MOST_BYTES).then(|| Self::parse(text))?
+        };
+        list().ok_or_else(|| "is not the Public Suffix List, or not all of it".to_owned())
     }
 
-    /// The list in a file.
-    #[must_use]
-    pub fn load(file: &Path) -> Option<Self> {
-        let mut bytes = Vec::new();
-        let mut file = std::fs::File::open(file).ok()?.take(MOST_BYTES + 1);
-        file.read_to_end(&mut bytes).ok()?;
-        if bytes.len() as u64 > MOST_BYTES {
-            return None;
-        }
-        Self::parse(std::str::from_utf8(&bytes).ok()?)
-    }
-
-    /// Reads the text of the list. A text without a rule is none.
+    /// Reads the rules in a text. A text without a rule is no list.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let mut rules: HashMap<String, Rule> = HashMap::new();
@@ -352,7 +362,8 @@ impl Ladder {
     /// The facts of this host.
     #[must_use]
     pub fn of(config: &Config) -> Self {
-        Self::with(config, SuffixList::of_this_host().as_ref())
+        let list = SuffixList::load(&config.content.public_suffix_list);
+        Self::with(config, list.as_ref().ok())
     }
 
     /// The facts of this host with this list.
@@ -372,7 +383,7 @@ impl Ladder {
             Some(Relation::SameSite) => {
                 Some("the content domain and the Studio host are the same site")
             }
-            None => Some("the Public Suffix List of the host cannot be read"),
+            None => Some("the file of content.public_suffix_list is missing or is not the list"),
         };
         let mut dates = None;
         if let Some(tls) = &config.content.tls {
@@ -486,9 +497,52 @@ mod tests {
     fn a_file_that_is_no_list_is_no_list() {
         assert!(SuffixList::parse("").is_none());
         assert!(SuffixList::parse("// only words\n\n").is_none());
-        assert!(SuffixList::load(Path::new("/nonexistent")).is_none());
-        // A file without an end.
-        assert!(SuffixList::load(Path::new("/dev/zero")).is_none());
+        for file in ["/nonexistent", "/dev/zero", "/etc"] {
+            let error = SuffixList::load(Path::new(file)).unwrap_err();
+            assert!(error.starts_with("cannot be read: "), "{file}: {error}");
+        }
+    }
+
+    /// AT-PRXY-01-5, the variant without a list: the file that the
+    /// configuration names decides, and no other rule takes its place.
+    #[test]
+    fn the_list_is_the_file_of_the_configuration() {
+        let dir = Certificates::new();
+        let write = |name: &str, bytes: &[u8]| {
+            let file = dir.0.join(name);
+            std::fs::write(&file, bytes).unwrap();
+            file
+        };
+        let with = |file: &Path| {
+            let mut config = config("full", "example-sessions.org", None);
+            config.content.public_suffix_list = file.to_owned();
+            Ladder::of(&config).admit(at("2026-06-01T00:00:00.000Z"))
+        };
+        let whole = SECTIONS.join("\norg\n");
+        assert!(with(&write("list", whole.as_bytes())).is_ok());
+        assert!(with(&write("crlf", whole.replace('\n', "\r\n").as_bytes())).is_ok());
+
+        let mut large = whole.clone().into_bytes();
+        large.resize(MOST_BYTES as usize + 1, b'\n');
+        let latin = [whole.as_bytes(), b"m\xfcnchen\n"].concat();
+        let page = b"<html><body>Not found</body></html>\n";
+        for (name, bytes) in [
+            ("empty", &b""[..]),
+            ("page", page),
+            ("rules alone", b"com\norg\n"),
+            ("cut off", &whole.as_bytes()[..whole.len() - 10]),
+            ("no rules", SECTIONS.join("\n").as_bytes()),
+            ("not UTF-8", &latin),
+            ("too large", &large),
+        ] {
+            let file = write(name, bytes);
+            let error = SuffixList::load(&file).unwrap_err();
+            assert!(error.contains("is not the Public Suffix List"), "{name}");
+            let error = with(&file).unwrap_err();
+            assert_eq!(error.code, ErrorCode::ProxyLadderRefused, "{name}");
+        }
+        let error = with(&dir.0.join("missing")).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ProxyLadderRefused);
     }
 
     #[test]

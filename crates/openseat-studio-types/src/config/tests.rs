@@ -1,4 +1,5 @@
 use super::*;
+use std::path::Path;
 
 const SMALL: &str =
     "[server]\nhost = \"studio.example.com\"\n[content]\ndomain = \"content.example.org\"\n";
@@ -283,6 +284,24 @@ fn values_and_pairs_are_checked() {
         ))
         .is_ok()
     );
+}
+
+/// ORIG-02: the file of the package, or another one that the operator names.
+/// Whether it can be read is for `serve` and `check` to say.
+#[test]
+fn the_public_suffix_list_has_a_place_and_can_have_another() {
+    let list = |line: &str| Config::parse(&format!("{SMALL}{line}"));
+    assert_eq!(
+        list("").unwrap().content.public_suffix_list,
+        Path::new("/usr/share/publicsuffix/public_suffix_list.dat")
+    );
+    let named = list("public_suffix_list = \"/srv/list.dat\"\n").unwrap();
+    assert_eq!(named.content.public_suffix_list, Path::new("/srv/list.dat"));
+    for wrong in ["\"list.dat\"", "\"\"", "5"] {
+        let text = format!("{SMALL}public_suffix_list = {wrong}\n");
+        let codes: Vec<_> = errors(&text).into_iter().map(|(c, _)| c).collect();
+        assert_eq!(codes, [ErrorCode::ConfigBadValue], "{wrong}");
+    }
 }
 
 /// The content part of AT-PRXY-01.

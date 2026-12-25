@@ -35,6 +35,9 @@
 #level = "full"
 #tls_cert = "/etc/openseat-studio/tls/content.pem"
 #tls_key_file = "/etc/openseat-studio/tls/content.key"
+# The Public Suffix List, by which the server tells whether two names are one
+# site. Without it no session opens at the level "full".
+#public_suffix_list = "/usr/share/publicsuffix/public_suffix_list.dat"
 #allow_insecure_same_origin = false
 # Whether opening the address of a stopped session starts it.
 #auto_resume = false
