@@ -6,6 +6,7 @@ mod agent;
 mod crash;
 mod reconcile;
 mod requests;
+mod review;
 mod run;
 mod worker;
 
@@ -84,9 +85,20 @@ struct Script {
     reached: Notify,
     /// Every status is unknown.
     unknown: AtomicBool,
+    /// The next preparation of a home panics.
+    panics: AtomicBool,
+    /// This object can be neither stopped nor deleted.
+    stuck: Mutex<Option<ObjectName>>,
 }
 
 impl Script {
+    fn holds(&self, object: &ObjectRef) -> Result<()> {
+        if lock(&self.stuck).as_ref() == Some(&object.name) {
+            return Err(Error::of(ErrorCode::LauncherStopFailed));
+        }
+        Ok(())
+    }
+
     /// Lets the program run without a stop, and forgets the points so far.
     fn free(&self) {
         self.stop_after(usize::MAX);
@@ -131,6 +143,10 @@ impl Launcher for Gate {
         home: HomeSpec,
         deadline: Instant,
     ) -> Result<HomeReady> {
+        assert!(
+            !self.script.panics.swap(false, Ordering::SeqCst),
+            "a defect"
+        );
         let call = Launcher::prepare_home(&self.inner, identity, home, deadline);
         self.script.around(call).await
     }
@@ -153,10 +169,12 @@ impl Launcher for Gate {
         self.script.around(call).await
     }
     async fn stop(&self, object: ObjectRef, grace: Duration, deadline: Instant) -> Result<()> {
+        self.script.holds(&object)?;
         let call = Launcher::stop(&self.inner, object, grace, deadline);
         self.script.around(call).await
     }
     async fn delete(&self, object: ObjectRef, deadline: Instant) -> Result<()> {
+        self.script.holds(&object)?;
         let call = Launcher::delete(&self.inner, object, deadline);
         self.script.around(call).await
     }

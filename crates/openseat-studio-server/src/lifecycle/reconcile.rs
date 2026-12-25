@@ -438,12 +438,8 @@ impl Lifecycle {
         }
         if session.state == SessionState::Lost && self.signals(session).agent_connected {
             let step = Step::Transition(Transition::T14, plain(Reason::ObjectFound));
-            let back = self
-                .write(session, change(session, step, SYSTEM), vec![])
+            self.write(session, change(session, step, SYSTEM), vec![])
                 .await?;
-            if let Some(session) = back {
-                self.owner_may(session).await?;
-            }
         }
         Ok(())
     }

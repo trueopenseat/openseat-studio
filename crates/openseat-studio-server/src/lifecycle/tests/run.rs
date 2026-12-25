@@ -5,7 +5,7 @@ use super::*;
 
 /// Waits for something that the running program does. It has no clock of its
 /// own to move, so this looks again and again for a short while.
-async fn soon<T>(what: &str, look: impl AsyncFn() -> Option<T>) -> T {
+pub(super) async fn soon<T>(what: &str, look: impl AsyncFn() -> Option<T>) -> T {
     let looking = async {
         loop {
             if let Some(found) = look().await {
@@ -21,7 +21,7 @@ async fn soon<T>(what: &str, look: impl AsyncFn() -> Option<T>) -> T {
 
 impl World {
     /// The same store with a program that has not begun.
-    async fn fresh(&mut self) {
+    pub(super) async fn fresh(&mut self) {
         self.restart(seconds(1)).await;
         self.clock.advance(self.config.lifecycle.lease_ttl.std());
         self.life = lifecycle(
@@ -35,7 +35,7 @@ impl World {
         .await;
     }
 
-    async fn reaches(&self, id: SessionId, state: SessionState) -> Session {
+    pub(super) async fn reaches(&self, id: SessionId, state: SessionState) -> Session {
         soon(state.as_str(), async || {
             Some(self.session(id).await).filter(|s| s.state == state)
         })

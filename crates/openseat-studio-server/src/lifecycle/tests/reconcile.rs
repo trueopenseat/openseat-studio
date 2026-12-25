@@ -442,3 +442,42 @@ async fn a_lost_session_returns_when_its_object_is_found() {
     assert_eq!(back.state, SessionState::Running);
     assert_eq!(back.reason.code, Reason::ObjectFound);
 }
+
+/// DL-308: a lost session of a person who was disabled does not come back,
+/// whether its agent or a pass finds the object. No moment lies between its
+/// return and its stop, so no crash can keep it running.
+#[tokio::test]
+async fn a_lost_session_of_a_disabled_owner_is_stopped_with_its_return() {
+    for by_pass in [false, true] {
+        let world = World::new().await;
+        let session = world.running().await;
+        world.life.disconnected(session.id, 1).await.unwrap();
+        let step = Step::Transition(Transition::T13, plain(Reason::ObjectMissing));
+        let lost = change(&session, step, SYSTEM);
+        let lost = world.life.write(&session, lost, vec![]).await;
+        assert!(lost.unwrap().is_some());
+        let disable = openseat_studio_store::model::UserChange::Disable;
+        let (ana, now) = (world.ana.caller.user, world.now());
+        world
+            .store
+            .change_user(ana, None, disable, None, vec![], now)
+            .await
+            .unwrap();
+        assert_eq!(world.session(session.id).await.state, SessionState::Lost);
+        world.script.unknown.store(by_pass, Ordering::SeqCst);
+        world.connect(&session).await;
+        world.script.unknown.store(false, Ordering::SeqCst);
+        if by_pass {
+            assert_eq!(world.session(session.id).await.state, SessionState::Lost);
+            world.pass().await;
+        }
+        let stopping = world.session(session.id).await;
+        assert_eq!(stopping.state, SessionState::Stopping, "{by_pass}");
+        assert_eq!(stopping.reason.code, Reason::StopRequestedByPolicy);
+        assert!(lock(&world.life.working).contains_key(&session.id));
+        let events = world.events(AuditKind::SessionStopped).await;
+        assert_eq!(events.last().unwrap().detail["generation"], 1);
+        assert_eq!(world.drive(session.id).await.state, SessionState::Stopped);
+        assert!(world.objects().await.is_empty());
+    }
+}

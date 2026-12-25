@@ -60,13 +60,10 @@ impl Lifecycle {
                     return Ok((session, plan));
                 }
             };
-            let found = matches!(step, Step::Transition(Transition::T14, _));
-            let moved = self
-                .write(&session, change(&session, step, agent), vec![])
+            // The store stops one whose owner was disabled at once, and the
+            // next look sees it.
+            self.write(&session, change(&session, step, agent), vec![])
                 .await?;
-            if let Some(session) = moved.filter(|_| found) {
-                self.owner_may(session).await?;
-            }
         }
     }
 
@@ -109,16 +106,6 @@ impl Lifecycle {
             status,
             Ok(ObjectStatus::Creating | ObjectStatus::Running { .. })
         ))
-    }
-
-    /// Stops a session that came back while its owner may not use it any
-    /// more (DL-308).
-    pub(super) async fn owner_may(&self, session: Session) -> Result<()> {
-        let owner = self.people.user(session.spec.owner).await?;
-        if owner.is_none_or(|u| u.disabled_at.is_some()) {
-            self.stop_by_policy(session).await?;
-        }
-        Ok(())
     }
 
     async fn report(&self, id: SessionId, generation: u32, frame: AgentFrame) -> Result<()> {

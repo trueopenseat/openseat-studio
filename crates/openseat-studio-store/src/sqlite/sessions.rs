@@ -3,8 +3,8 @@
 use super::sign_ins::still_admitted;
 use super::{SqliteStore, db, finish, idempotency};
 use crate::model::{
-    Finding, IntentChange, NewSession, ObjectChange, Page, SessionChange, SessionFilter,
-    SessionObject, StartupLog, Step,
+    ContentCookie, Finding, IntentChange, NewSession, ObjectChange, Page, SessionChange,
+    SessionFilter, SessionObject, StartupLog, Step,
 };
 use crate::repo::{Events, Sessions, unavailable};
 use openseat_studio_types::audit::{Actor, ActorKind, AuditKind, NewAuditEvent, Outcome};
@@ -517,6 +517,52 @@ pub(super) async fn end_sessions_of(
     Ok(events)
 }
 
+/// Whether a user was disabled or deleted.
+async fn owner_is_gone(tx: &mut SqliteConnection, owner: UserId) -> Result<bool> {
+    let active: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM users WHERE id = ? AND disabled_at IS NULL")
+            .bind(owner.to_string())
+            .fetch_optional(tx)
+            .await
+            .map_err(db)?;
+    Ok(active.is_none())
+}
+
+/// The stop of a running session by a rule and not by a person, with its
+/// event.
+fn policy_stop(session: &Session) -> (SessionChange, NewAuditEvent) {
+    let code = Reason::StopRequestedByPolicy;
+    let actor = Actor {
+        kind: ActorKind::Policy,
+        id: None,
+    };
+    let event = NewAuditEvent::new(AuditKind::SessionStopped, actor, Outcome::Success)
+        .about(session.id)
+        .with("generation", session.generation)
+        .with("reason", code.as_str());
+    let reason = StateReason {
+        code,
+        detail: code.sentence().to_owned(),
+    };
+    let stop = SessionChange {
+        id: session.id,
+        row_version: session.row_version,
+        step: Step::Transition(Transition::T6, reason),
+        actor: EventActor {
+            kind: LifecycleActor::Policy,
+            id: None,
+        },
+        event_id: SessionEventId::new(),
+        intent: None,
+        object: None,
+        end_content_access: Some(ContentCookie::STOPPED.to_owned()),
+        // The worker revokes, after the agent got its stop.
+        revoke_agent: false,
+        by: None,
+    };
+    (stop, event)
+}
+
 impl SqliteStore {
     async fn one_session(&self, by: &'static str, value: String) -> Result<Option<Session>> {
         QueryBuilder::new(SESSION)
@@ -535,11 +581,23 @@ impl SqliteStore {
     async fn change(
         &self,
         change: SessionChange,
-        events: Events,
+        mut events: Events,
         now: Timestamp,
     ) -> Result<Option<Session>> {
         let mut tx = self.begin_under_lease().await?;
-        let session = change_in(&mut tx, change, now).await?;
+        let found = matches!(change.step, Step::Transition(Transition::T14, _));
+        let mut session = change_in(&mut tx, change, now).await?;
+        if let Some(back) = session.take_if(|_| found) {
+            // Disabling a user leaves a lost session as it is, so the return
+            // looks at the owner, in the same transaction (DL-308).
+            session = if owner_is_gone(&mut tx, back.spec.owner).await? {
+                let (stop, event) = policy_stop(&back);
+                events.push(event);
+                change_in(&mut tx, stop, now).await?
+            } else {
+                Some(back)
+            };
+        }
         if session.is_some() {
             finish(tx, events, now).await?;
         }

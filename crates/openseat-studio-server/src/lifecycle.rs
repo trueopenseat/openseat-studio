@@ -337,6 +337,14 @@ impl Lifecycle {
         {
             tell(session.id);
         }
+        if session.state == SessionState::Lost
+            && written
+                .as_ref()
+                .is_some_and(|s| s.state == SessionState::Stopping)
+        {
+            // It came back to an owner who may not use it any more.
+            self.nudge(session.id);
+        }
         Ok(written)
     }
 

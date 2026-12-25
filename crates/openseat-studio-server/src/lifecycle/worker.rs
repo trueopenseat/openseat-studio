@@ -612,19 +612,37 @@ impl Lifecycle {
             self.watched(self.parts.agents.revoke(session.id).await)?;
             progress.asked = true;
         }
-        for row in rows.iter().filter(|r| r.status != ObjectRowStatus::Removed) {
-            let launcher = self.parts.backends.get(&row.backend);
-            let launcher = launcher.map_err(Halt::Backend)?;
-            let gone = self
-                .remove_object(session, row, &launcher, grace, deadline)
-                .await;
+        // The one that runs comes first, and one that cannot be removed keeps
+        // no other: what fails is told when all of them were tried.
+        let mut first = Ok(());
+        for row in rows
+            .iter()
+            .rev()
+            .filter(|r| r.status != ObjectRowStatus::Removed)
+        {
+            let gone = match self.parts.backends.get(&row.backend) {
+                Ok(launcher) => {
+                    self.remove_object(session, row, &launcher, grace, deadline)
+                        .await
+                }
+                Err(error) => Err(Halt::Backend(error)),
+            };
             self.note_backend(
                 &row.backend,
                 !matches!(&gone, Err(Halt::Backend(e)) if e.code == ErrorCode::LauncherUnavailable),
             );
-            gone?;
+            match gone {
+                Ok(()) => {}
+                Err(Halt::Backend(error)) => {
+                    if first.is_ok() {
+                        first = Err(Halt::Backend(error));
+                    }
+                }
+                // Another writer or the store itself: nothing goes on.
+                other => return other,
+            }
         }
-        Ok(())
+        first
     }
 
     async fn remove_object(

@@ -522,19 +522,6 @@ impl Lifecycle {
             .await
     }
 
-    /// Records a stop by a rule of the operator.
-    pub(super) async fn stop_by_policy(&self, session: Session) -> Result<Session> {
-        let asker = Asker {
-            actor: Actor {
-                kind: ActorKind::Policy,
-                id: None,
-            },
-            administrator: false,
-            request: None,
-        };
-        self.stop_as(&asker, session).await
-    }
-
     async fn stop_as(&self, asker: &Asker, session: Session) -> Result<Session> {
         let kind = AuditKind::SessionStopped;
         self.decide(asker, kind, session, |session| {
