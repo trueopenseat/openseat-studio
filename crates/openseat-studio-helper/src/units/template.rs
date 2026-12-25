@@ -3,7 +3,6 @@
 
 use super::bus::{Property, Unit};
 use super::{DENIED_ADDRESSES, UnitSpec};
-use openseat_studio_types::catalogue::ResourceProfile;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::helper::Resources;
 use openseat_studio_types::id::{InstallationId, SessionId};
@@ -18,6 +17,8 @@ use zbus::zvariant::Value;
 /// What systemd and D-Bus say for "no limit".
 const INFINITY: u64 = u64::MAX;
 const SECOND: u64 = 1_000_000;
+/// The largest page of memory that a kernel is built with.
+const LARGEST_PAGE: u64 = 64 * 1024;
 
 /// The journal fields that say whose unit it is. Only root sets the
 /// properties of a unit, and a session cannot change them.
@@ -38,8 +39,7 @@ pub fn command(argv: &[String]) -> Value<'static> {
 /// that is not wanted differs from one that was forgotten.
 struct Limits {
     cpu_quota: u64,
-    cpu_weight: Option<u64>,
-    memory_high: u64,
+    cpu_weight: u64,
     memory_max: u64,
     swap_max: Option<u64>,
     tasks_max: u64,
@@ -47,17 +47,11 @@ struct Limits {
 
 impl From<&Resources> for Limits {
     fn from(r: &Resources) -> Self {
-        let high = ResourceProfile {
-            name: String::new(),
-            cpu: r.cpu,
-            memory: r.memory,
-            processes: r.processes,
-        }
-        .memory_high();
         Self {
             cpu_quota: r.cpu.map_or(INFINITY, |c| c.quota_usec_per_sec()),
-            cpu_weight: r.cpu.map(|c| c.weight()),
-            memory_high: high.map_or(INFINITY, |m| m.get()),
+            // Always, because it is what makes systemd switch the controller
+            // on. This is the weight that the kernel gives by itself.
+            cpu_weight: r.cpu.map_or(100, |c| c.weight()),
             memory_max: r.memory.map_or(INFINITY, |m| m.get()),
             swap_max: r.memory.map(|_| 0),
             tasks_max: r.processes.map_or(INFINITY, u64::from),
@@ -70,11 +64,10 @@ impl Limits {
     fn properties(&self) -> Vec<(&'static str, &'static str, u64)> {
         let mut all = vec![
             ("cpu", "CPUQuotaPerSecUSec", self.cpu_quota),
-            ("memory", "MemoryHigh", self.memory_high),
             ("memory", "MemoryMax", self.memory_max),
             ("processes", "TasksMax", self.tasks_max),
+            ("cpu", "CPUWeight", self.cpu_weight),
         ];
-        all.extend(self.cpu_weight.map(|n| ("cpu", "CPUWeight", n)));
         all.extend(self.swap_max.map(|n| ("memory", "MemorySwapMax", n)));
         all
     }
@@ -285,34 +278,37 @@ pub fn check_group(group: &Path, resources: &Resources) -> Result<Option<()>> {
     };
     let has = |name: &str| controllers.split_whitespace().any(|c| c == name);
     let limits = Limits::from(resources);
-    // The kernel rounds memory down to a page, so a smaller value is right.
-    let at_most = |file: &str, wanted: u64| {
-        read(file)
-            .and_then(|text| text.trim().parse::<u64>().ok())
-            .is_some_and(|n| n <= wanted)
+    let number = |file: &str| read(file)?.trim().parse::<u64>().ok();
+    // The kernel rounds memory down to a page.
+    let to_a_page = |file: &str, wanted: u64| {
+        number(file).is_some_and(|n| n <= wanted && wanted - n < LARGEST_PAGE)
     };
     let mut wrong = Vec::new();
-    if let Some(weight) = limits.cpu_weight {
+    if resources.cpu.is_some() {
         let quota = read("cpu.max").and_then(|text| per_second(&text));
         if !has("cpu") || quota.is_none_or(|q| q > limits.cpu_quota) {
             wrong.push(("cpu", "cpu.max"));
         }
-        if !at_most("cpu.weight", weight) {
+        if number("cpu.weight") != Some(limits.cpu_weight) {
             wrong.push(("cpu", "cpu.weight"));
         }
     }
     if resources.memory.is_some() {
-        if !has("memory") || !at_most("memory.max", limits.memory_max) {
+        if !has("memory") || !to_a_page("memory.max", limits.memory_max) {
             wrong.push(("memory", "memory.max"));
         }
-        if !at_most("memory.high", limits.memory_high) {
+        // Below its limit a session is not slowed down: the kernel would hold
+        // it there without an end and never kill what is too large.
+        if read("memory.high").is_none_or(|text| text.trim() != "max") {
             wrong.push(("memory", "memory.high"));
         }
-        if !at_most("memory.swap.max", 0) {
+        if number("memory.swap.max") != Some(0) {
             wrong.push(("memory", "memory.swap.max"));
         }
     }
-    if resources.processes.is_some() && !(has("pids") && at_most("pids.max", limits.tasks_max)) {
+    if resources.processes.is_some()
+        && !(has("pids") && number("pids.max") == Some(limits.tasks_max))
+    {
         wrong.push(("processes", "pids.max"));
     }
     match wrong.first() {
@@ -419,7 +415,7 @@ pub mod tests {
         assert_eq!(limited.number("CPUQuotaPerSecUSec"), Some(500_000));
         assert_eq!(limited.number("CPUWeight"), Some(50));
         assert_eq!(limited.number("MemoryMax"), Some(100 << 20));
-        assert_eq!(limited.number("MemoryHigh"), Some(90 << 20));
+        assert_eq!(limited.number("MemoryHigh"), None);
         assert_eq!(limited.number("MemorySwapMax"), Some(0));
         assert_eq!(limited.number("TasksMax"), Some(64));
         spec.resources = Resources {
@@ -428,12 +424,12 @@ pub mod tests {
             processes: None,
         };
         let open = unit(&session(&spec));
-        for name in ["CPUQuotaPerSecUSec", "MemoryMax", "MemoryHigh", "TasksMax"] {
+        for name in ["CPUQuotaPerSecUSec", "MemoryMax", "TasksMax"] {
             assert_eq!(open.number(name), Some(INFINITY), "{name}");
         }
-        for name in ["CPUWeight", "MemorySwapMax"] {
-            assert_eq!(open.number(name), None, "{name}");
-        }
+        assert_eq!(open.number("MemorySwapMax"), None);
+        // Only a weight switches the controller on.
+        assert_eq!(open.number("CPUWeight"), Some(100));
     }
 
     #[test]
@@ -489,7 +485,6 @@ pub mod tests {
         assert!(check_properties(&read, &spec).is_err());
     }
 
-    /// NT-LNCH-04a, on the files of the kernel.
     /// An account can be called `1234` and have another number; systemd
     /// would take the name for the number.
     #[test]
@@ -530,6 +525,7 @@ pub mod tests {
         assert!(check_process(&path, &who).unwrap().is_none());
     }
 
+    /// NT-LNCH-04a, on the files of the kernel.
     #[test]
     fn nt_lnch_04a_a_weaker_file_or_a_missing_controller_is_a_mismatch() {
         let resources = spec().resources;
@@ -540,7 +536,7 @@ pub mod tests {
             ("cgroup.controllers", "cpuset cpu io memory pids\n"),
             ("cpu.max", "50000 100000\n"),
             ("cpu.weight", "50\n"),
-            ("memory.high", "94371840\n"),
+            ("memory.high", "max\n"),
             // A page less than was asked for.
             ("memory.max", "104853504\n"),
             ("memory.swap.max", "0\n"),
@@ -553,8 +549,11 @@ pub mod tests {
             ("cpu.max", "max 100000\n", "cpu"),
             ("cpu.max", "50001 100000\n", "cpu"),
             ("cpu.weight", "100\n", "cpu"),
-            ("memory.high", "max\n", "memory"),
+            ("memory.high", "94371840\n", "memory"),
             ("memory.max", "104857601\n", "memory"),
+            // Another limit, and no rounding.
+            ("memory.max", "52428800\n", "memory"),
+            ("pids.max", "63\n", "processes"),
             ("memory.swap.max", "max\n", "memory"),
             ("pids.max", "max\n", "processes"),
             ("cgroup.controllers", "cpu pids\n", "memory"),
@@ -566,6 +565,17 @@ pub mod tests {
             let error = check_group(&dir, &resources).unwrap_err();
             assert_eq!(error.detail["resource"], resource, "{file} {text}");
         }
+        // Without a processor limit there is no such file to miss.
+        reset();
+        for file in ["cpu.max", "cpu.weight"] {
+            std::fs::remove_file(dir.join(file)).unwrap();
+        }
+        write("cgroup.controllers", "memory pids\n");
+        let no_cpu = Resources {
+            cpu: None,
+            ..resources
+        };
+        assert!(check_group(&dir, &no_cpu).unwrap().is_some());
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(check_group(&dir, &resources).unwrap().is_none());
     }

@@ -466,6 +466,34 @@ mod tests {
         assert_eq!(names(&asked), made);
     }
 
+    /// With no PAM session the helper alone judges an account, and what it
+    /// says is what the person and the operator read.
+    #[tokio::test]
+    async fn a_refusal_of_the_account_keeps_its_code() {
+        for code in [
+            ErrorCode::IdentityAccountExpired,
+            ErrorCode::IdentityAccountLocked,
+            ErrorCode::IdentityGroupNotAllowed,
+            ErrorCode::IdentityHomeNotOwned,
+            ErrorCode::IdentityUidRefused,
+            ErrorCode::IdentityDirectoryUnavailable,
+        ] {
+            let (launcher, _) = helper(move |operation| match operation {
+                Operation::CheckHost(_) => Ok(facts()),
+                _ => Err(Error::of(code).with("resolved", true)),
+            });
+            let (request, material) = wanted();
+            let identity = request.identity.clone();
+            let home = launcher.prepare_home(identity, request.home, later()).await;
+            let start = launcher.start(request, material, later()).await;
+            for error in [home.unwrap_err(), start.unwrap_err()] {
+                assert_eq!(error.code, code);
+                assert_eq!(error.message, Error::of(code).message);
+                assert_eq!(error.detail["resolved"], true);
+            }
+        }
+    }
+
     /// NT-LNCH-05a: what the host does not provide is refused before the
     /// helper is asked to make anything.
     #[tokio::test]

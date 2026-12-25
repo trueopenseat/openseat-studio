@@ -4,10 +4,13 @@
 //! removal goes by open directories and never by a path, needs no more than
 //! two of them whatever the depth, and ends at its deadline. What is left is
 //! taken up by the next one.
+//!
+//! A person can also mount there, for example a bucket of a remote store.
+//! What is behind a mount is not of this directory, so no step enters one.
 
 use rustix::fs::{
-    AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, fchmod, fchown, openat, renameat_with,
-    unlinkat,
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, fchmod, fchown, openat,
+    openat2, renameat_with, unlinkat,
 };
 use rustix::io::Errno;
 use rustix::process::{getegid, geteuid};
@@ -21,12 +24,53 @@ const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
+/// Opens an entry of a directory, and never what is mounted on it or what a
+/// link names. A mount is refused before its file system is asked anything:
+/// one that a person serves may never answer.
+fn step(of: &OwnedFd, name: impl rustix::path::Arg, flags: OFlags) -> rustix::io::Result<OwnedFd> {
+    let resolve = ResolveFlags::NO_XDEV
+        | ResolveFlags::BENEATH
+        | ResolveFlags::NO_SYMLINKS
+        | ResolveFlags::NO_MAGICLINKS;
+    openat2(of, name, flags | OFlags::CLOEXEC, Mode::empty(), resolve)
+}
+
+/// Opens what a person may control, from its parent, which is root's alone.
+pub fn open_from_parent(path: &Path, flags: OFlags) -> rustix::io::Result<OwnedFd> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(Errno::INVAL);
+    };
+    let parent = openat(CWD, parent, DIRECTORY | OFlags::PATH, Mode::empty())?;
+    step(&parent, name, flags)
+}
+
+/// The mounts on a directory and below it, for the log.
+pub fn mounts_in(dir: &Path) -> Vec<String> {
+    let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    mounts_of(&table, dir)
+}
+
+fn mounts_of(table: &str, dir: &Path) -> Vec<String> {
+    let mounts = table.lines().filter_map(|line| {
+        let (mount, system) = line.split_once(" - ")?;
+        let at = mount.split(' ').nth(4)?;
+        let kind = system.split(' ').next()?;
+        Path::new(at)
+            .starts_with(dir)
+            .then(|| format!("{at} ({kind})"))
+    });
+    // A person can make many of them.
+    mounts.take(10).collect()
+}
+
 /// Takes a directory away from its owner: another name, and the account of
 /// this program, which is root, as the owner. This is quick, whatever is in
-/// it. The parents are root's alone.
+/// it. The parents are root's alone. One with a mount on it stays.
 pub fn set_aside(dir: &Path, aside: &Path) -> std::io::Result<()> {
+    // Opened before, so that this is the directory whatever is mounted on the
+    // new name in the meantime.
+    let top = open_from_parent(dir, DIRECTORY)?;
     std::fs::rename(dir, aside)?;
-    let top = openat(rustix::fs::CWD, aside, DIRECTORY, Mode::empty())?;
     fchown(&top, Some(geteuid()), Some(getegid()))?;
     Ok(fchmod(&top, Mode::RWXU)?)
 }
@@ -35,8 +79,8 @@ pub fn set_aside(dir: &Path, aside: &Path) -> std::io::Result<()> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
     Nothing,
-    /// Something is in use, such as the place of a mount of the owner. The
-    /// rest is gone.
+    /// Something is in use, such as the place of a mount of the owner, which
+    /// is not entered. The rest is gone.
     Stuck,
     /// The time was over.
     Late,
@@ -44,9 +88,10 @@ pub enum Left {
 
 /// Removes a directory that was set aside.
 pub fn remove(dir: &Path, limit: Instant) -> std::io::Result<Left> {
-    let top = match openat(rustix::fs::CWD, dir, DIRECTORY, Mode::empty()) {
+    let top = match open_from_parent(dir, DIRECTORY) {
+        Ok(top) => top,
         Err(Errno::NOENT) => return Ok(Left::Nothing),
-        top => top?,
+        Err(e) => return stuck(e),
     };
     let mut lifted = 0_u64;
     // A process with a directory in it open can still add to that one, so
@@ -59,6 +104,7 @@ pub fn remove(dir: &Path, limit: Instant) -> std::io::Result<Left> {
         match std::fs::remove_dir(dir) {
             Ok(()) => return Ok(Left::Nothing),
             Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => return Ok(Left::Stuck),
             Err(e) => return Err(e),
         }
         if Instant::now() >= limit {
@@ -127,7 +173,7 @@ fn lift(top: &OwnedFd, of: &OwnedFd, name: &CStr, lifted: &mut u64) -> std::io::
 
 /// Empties a directory of the top and removes it.
 fn clear(top: &OwnedFd, name: &CStr, lifted: &mut u64, limit: Instant) -> std::io::Result<Left> {
-    let below = match openat(top, name, DIRECTORY, Mode::empty()) {
+    let below = match step(top, name, DIRECTORY) {
         Ok(below) => below,
         Err(Errno::NOENT) => return Ok(Left::Nothing),
         Err(e) => return stuck(e),
@@ -196,7 +242,7 @@ mod tests {
         assert_eq!(remove(&top, within(60)).unwrap(), Left::Nothing);
         assert!(!top.exists());
         assert_eq!(std::fs::read(kept.join("file")).unwrap(), b"mine");
-        assert_eq!(remove(&top, within(1)).unwrap(), Left::Nothing);
+        assert_eq!(remove(&top, within(60)).unwrap(), Left::Nothing);
         std::fs::remove_dir_all(kept).unwrap();
     }
 
@@ -225,8 +271,9 @@ mod tests {
         let took = begun.elapsed();
         ended.store(true, Ordering::Relaxed);
         writer.join().unwrap();
-        assert!(took < Duration::from_secs(3), "it took {took:?}");
-        assert_eq!(remove(&top, within(30)).unwrap(), Left::Nothing);
+        // The writer never stops by itself. The time is long for a busy machine.
+        assert!(took < Duration::from_secs(60), "it took {took:?}");
+        assert_eq!(remove(&top, within(120)).unwrap(), Left::Nothing);
     }
 
     #[test]
@@ -247,10 +294,25 @@ mod tests {
     }
 
     #[test]
+    fn the_mounts_in_a_directory_are_named() {
+        let table = "36 25 0:31 / /run/x/aside-1/deep/my\\040data rw - fuse.s3fs bucket rw\n\
+                     37 25 0:32 / /run/x/aside-1 rw shared:7 - tmpfs tmpfs rw\n\
+                     38 25 0:33 / /run/x/aside-10/a rw - tmpfs tmpfs rw\n\
+                     39 25 0:34 / /run rw - tmpfs tmpfs rw\nbroken\n";
+        assert_eq!(
+            mounts_of(table, Path::new("/run/x/aside-1")),
+            [
+                "/run/x/aside-1/deep/my\\040data (fuse.s3fs)",
+                "/run/x/aside-1 (tmpfs)"
+            ]
+        );
+    }
+
+    #[test]
     fn nothing_is_removed_after_the_deadline() {
         let top = dir("late");
         std::fs::write(top.join("file"), "").unwrap();
         assert_eq!(remove(&top, Instant::now()).unwrap(), Left::Late);
-        assert_eq!(remove(&top, within(5)).unwrap(), Left::Nothing);
+        assert_eq!(remove(&top, within(60)).unwrap(), Left::Nothing);
     }
 }

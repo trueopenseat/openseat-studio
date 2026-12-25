@@ -31,13 +31,6 @@ impl ResourceProfile {
     pub const fn sets_a_limit(&self) -> bool {
         self.cpu.is_some() || self.memory.is_some() || self.processes.is_some()
     }
-
-    /// Where the kernel begins to reclaim memory: nine tenths of the limit.
-    #[must_use]
-    pub fn memory_high(&self) -> Option<Size> {
-        self.memory
-            .map(|m| Size::bytes(m.get() / 10 * 9 + m.get() % 10 * 9 / 10))
-    }
 }
 
 /// The most that a profile may state.
@@ -269,16 +262,7 @@ mod tests {
         assert!(limits.exceeded(&profile).is_empty());
         profile.cpu = Cpu::parse("4.001");
         assert_eq!(limits.exceeded(&profile), ["cpu"]);
-    }
-
-    #[test]
-    fn reclaim_begins_at_nine_tenths() {
-        let profile = ResourceProfile {
-            memory: Some(Size::bytes(1005)),
-            ..Default::default()
-        };
-        assert_eq!(profile.memory_high().unwrap().get(), 904);
-        assert!(profile.sets_a_limit());
+        assert!(profile.sets_a_limit() && !ResourceProfile::default().sets_a_limit());
     }
 
     const FILE: &str = r#"

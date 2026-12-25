@@ -101,7 +101,7 @@ jobs:
       - name: Host tests
         run: |
           program=$(scripts/host-tests.sh --build)
-          sudo scripts/host-tests.sh --inner "$program"
+          sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes scripts/host-tests.sh --inner "$program"
       - name: Journal of the units
         if: failure()
         run: sudo journalctl --no-pager -u 'openseat-studio-s-*' | tail -n 200

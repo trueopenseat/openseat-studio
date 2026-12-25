@@ -13,6 +13,10 @@
 #   host-tests.sh --build            builds the test program and names it;
 #                                    the only one that needs no root
 #
+# All but --build change the machine: accounts, units, mounts and files. They
+# refuse to start without OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes, which is only
+# for a machine that is thrown away.
+#
 # The tests run twice: as root without bounds, and in the sandbox of the
 # helper's own unit, since that is where the code runs in the end.
 set -euo pipefail
@@ -21,7 +25,11 @@ account=studio-host-test
 agent=/usr/lib/openseat-studio/openseat-studio-agent
 
 die() { echo "host-tests: $*" >&2; exit 1; }
-[ "$(id -u)" = 0 ] || [ "${1:-}" = --build ] || die "needs root"
+if [ "${1:-}" != --build ]; then
+  [ "${OPENSEAT_STUDIO_CHANGE_THIS_HOST:-}" = yes ] ||
+    die "refused: this changes the machine, see the head of this file"
+  [ "$(id -u)" = 0 ] || die "needs root"
+fi
 
 inner() {
   local program=$1 filter=${2:-}
@@ -44,7 +52,8 @@ inner() {
   # AT-LNCH-07-4 listens on the network, which this sandbox has not.
   # The properties of openseat-studio-helper.service that bound it.
   systemd-run --wait --pipe --quiet --collect \
-    --setenv=OPENSEAT_STUDIO_TEST_ACCOUNT="$account" --setenv=PATH="$PATH" \
+    --setenv=OPENSEAT_STUDIO_TEST_ACCOUNT="$account" \
+    --setenv=OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes --setenv=PATH="$PATH" \
     -p CapabilityBoundingSet="CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE" \
     -p NoNewPrivileges=yes -p PrivateNetwork=yes -p RestrictAddressFamilies=AF_UNIX \
     -p ProtectSystem=strict -p PrivateTmp=yes -p IPAddressDeny=any \

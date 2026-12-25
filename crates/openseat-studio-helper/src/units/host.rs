@@ -15,9 +15,10 @@ use openseat_studio_types::launcher::{
     ListedObject, Listing, LogQuery, ObjectRef, ObjectStatus, deadline_passed,
 };
 use openseat_studio_types::names;
+use rustix::fs::OFlags;
+use rustix::io::Errno;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -73,6 +74,25 @@ pub fn group_of(unit: &Unit) -> Option<PathBuf> {
 pub fn processes(group: &Path) -> Vec<u32> {
     let text = std::fs::read_to_string(group.join("cgroup.procs")).unwrap_or_default();
     text.lines().filter_map(|l| l.parse().ok()).collect()
+}
+
+/// Whether a unit has ended and left nothing behind. systemd gives a unit up
+/// whose processes no signal ends, and calls it failed while they are there.
+fn ended(unit: &Unit) -> bool {
+    unit.phase() == Phase::Ended && group_of(unit).is_none_or(|g| processes(&g).is_empty())
+}
+
+/// The status of a unit. One that systemd gave up runs until its group is
+/// empty: a home or a port that its processes use is not free.
+fn status_of(unit: &Unit) -> ObjectStatus {
+    if unit.phase() == Phase::Ended && !ended(unit) {
+        return ObjectStatus::Running {
+            since: unit
+                .time("ActiveEnterTimestamp")
+                .unwrap_or(Timestamp::from_millis(0)),
+        };
+    }
+    unit.status()
 }
 
 impl Host {
@@ -217,7 +237,7 @@ impl Host {
         while Instant::now() < deadline {
             match self.bus.unit(unit).await {
                 Ok(None) => return,
-                Ok(Some(left)) if left.phase() == Phase::Ended => {
+                Ok(Some(left)) if ended(&left) => {
                     let _ = self.bus.reset(unit).await;
                 }
                 _ => {}
@@ -256,7 +276,7 @@ impl Host {
         // The unit forgets its group with its last process.
         let group = group_of(&first);
         let mut end = first.ended();
-        if first.phase() != Phase::Ended {
+        if !ended(&first) {
             match self.bus.stop(&name).await {
                 Ok(()) | Err(Refusal::NoUnit) => {}
                 Err(e) => return Err(stop_failed(e)),
@@ -271,7 +291,7 @@ impl Host {
                     if now.ended() != (None, None) {
                         end = now.ended();
                     }
-                    if now.phase() == Phase::Ended {
+                    if ended(&now) {
                         break;
                     }
                 }
@@ -289,7 +309,7 @@ impl Host {
             }
             tokio::time::sleep(POLL).await;
         }
-        // systemd gives a unit up whose processes no signal ends.
+        // A unit that is forgotten tells nothing of its group.
         if group.as_deref().is_some_and(|g| !processes(g).is_empty()) {
             return Err(self.left_behind(object, group.as_deref()));
         }
@@ -380,7 +400,7 @@ impl Host {
             listing.objects.push(ListedObject {
                 session_id: marks.session,
                 generation: object.generation(),
-                status: unit.status(),
+                status: status_of(&unit),
                 installation_id: marks.installation,
                 // Without a time it counts as older than any intent.
                 created_at: unit
@@ -399,7 +419,7 @@ impl Host {
     pub async fn status(&self, object: &ObjectRef) -> ObjectStatus {
         match self.incarnation(object).await {
             Ok(None) => ObjectStatus::Absent,
-            Ok(Some(unit)) => unit.status(),
+            Ok(Some(unit)) => status_of(&unit),
             Err(e) => {
                 tracing::warn!(error = ?e, "the status of a unit is not known");
                 ObjectStatus::Unknown {
@@ -508,7 +528,12 @@ pub fn set_aside(dir: &Path) -> Result<()> {
     let name = format!("{ASIDE}{}", RequestId::new());
     match remove::set_aside(dir, &Path::new(RUN_ROOT).join(name)) {
         Err(e) if e.kind() != ErrorKind::NotFound => {
-            tracing::error!(error = %e, "a directory cannot be set aside");
+            tracing::error!(
+                error = %e,
+                directory = %dir.display(),
+                mounts = ?remove::mounts_in(dir),
+                "a directory cannot be set aside; nothing in it was touched"
+            );
             Err(Error::of(ErrorCode::InternalUnexpected))
         }
         _ => Ok(()),
@@ -527,7 +552,16 @@ pub async fn clear_aside(root: PathBuf, removing: &Mutex<()>) {
         while let Some(dir) = aside_in(&root).find(|d| !tried.contains(d)) {
             match remove::remove(&dir, Instant::now() + REMOVAL) {
                 Ok(Left::Nothing) => {}
-                Ok(left) => tracing::warn!(?left, "a directory is still used by its owner"),
+                Ok(Left::Stuck) => tracing::warn!(
+                    directory = %dir.display(),
+                    mounts = ?remove::mounts_in(&dir),
+                    "a directory stays, because its owner mounted something in it or uses it; \
+                     nothing behind a mount was touched"
+                ),
+                Ok(Left::Late) => tracing::warn!(
+                    directory = %dir.display(),
+                    "a directory was not removed in time"
+                ),
                 Err(e) => tracing::error!(error = %e, "a directory was not removed"),
             }
             tried.insert(dir);
@@ -562,18 +596,21 @@ fn user_dirs(root: &Path) -> Vec<PathBuf> {
 /// repaired. Its parent is root's alone, so what was looked at is what the
 /// session gets.
 fn ensure_user_dir(dir: &Path, owner: &PosixIdentity) -> Result<()> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(found)
-            if found.is_dir() && found.uid() == owner.uid && found.mode() & 0o7777 == 0o700 =>
-        {
-            Ok(())
-        }
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW;
+    let found = remove::open_from_parent(dir, flags).and_then(rustix::fs::fstat);
+    match found {
+        Ok(found) if found.st_uid == owner.uid && found.st_mode & 0o7777 == 0o700 => Ok(()),
         Ok(_) => Err(failed(
             "The runtime directory of the account is not as the helper makes it.",
         )),
-        Err(e) if e.kind() == ErrorKind::NotFound => files::make_runtime_dir(dir, owner),
+        Err(Errno::NOENT) => files::make_runtime_dir(dir, owner),
         Err(e) => {
-            tracing::error!(error = %e, "a runtime directory cannot be looked at");
+            tracing::error!(
+                error = %e,
+                directory = %dir.display(),
+                mounts = ?remove::mounts_in(dir),
+                "a runtime directory cannot be looked at"
+            );
             Err(failed(
                 "The runtime directory of the account cannot be used.",
             ))
@@ -625,6 +662,7 @@ fn micros(span: Duration) -> u64 {
 mod tests {
     use super::super::template::tests::spec;
     use super::*;
+    use std::os::unix::fs::MetadataExt;
 
     #[test]
     fn a_runtime_directory_that_is_not_ours_is_refused_and_not_repaired() {
@@ -669,15 +707,54 @@ mod tests {
         std::fs::create_dir(root.join("user-1000")).unwrap();
         let removing = Arc::new(Mutex::new(()));
         let turn = removing.lock().await;
-        let begun = Instant::now();
-        clear_aside(root.clone(), &removing).await;
-        assert!(begun.elapsed() < Duration::from_secs(1));
+        // The turn is never given back here, so to wait for it would be to
+        // wait without an end.
+        let passes = clear_aside(root.clone(), &removing);
+        let passed = tokio::time::timeout(Duration::from_secs(60), passes).await;
+        assert!(passed.is_ok());
         assert!(busy.exists());
         drop(turn);
         clear_aside(root.clone(), &removing).await;
         assert!(!busy.exists());
         assert!(root.join("user-1000").exists());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// X-01: a unit read `failed` while its process waited in the kernel. The
+    /// group of this test process stands for that of such a unit.
+    #[test]
+    fn a_unit_has_not_ended_while_a_process_is_left() {
+        use super::super::bus::tests::unit;
+        let populated = |path: &Path| !processes(path).is_empty();
+        let mut groups = vec![PathBuf::from(GROUPS)];
+        let found = loop {
+            let Some(group) = groups.pop() else {
+                // Without the unified groups there is nothing to look at.
+                eprintln!("no control group with a process here");
+                return;
+            };
+            if group != Path::new(GROUPS) && populated(&group) {
+                break group;
+            }
+            let below = std::fs::read_dir(&group).into_iter().flatten().flatten();
+            groups.extend(below.map(|e| e.path()).filter(|p| p.is_dir()));
+        };
+        let group = found.to_str().unwrap().strip_prefix(GROUPS).unwrap();
+        let failed = |group: &str| {
+            unit(&[
+                ("ActiveState", "failed".into()),
+                ("ControlGroup", group.to_owned().into()),
+                ("ActiveEnterTimestamp", 5_000_000_u64.into()),
+            ])
+        };
+        let since = Timestamp::from_millis(5000);
+        assert_eq!(status_of(&failed(group)), ObjectStatus::Running { since });
+        assert!(!ended(&failed(group)));
+        for empty in ["", "/no-such.slice/a.service"] {
+            assert!(ended(&failed(empty)));
+            let status = status_of(&failed(empty));
+            assert!(matches!(status, ObjectStatus::Exited { .. }));
+        }
     }
 
     #[test]

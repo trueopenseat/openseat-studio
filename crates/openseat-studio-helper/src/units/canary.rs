@@ -7,6 +7,7 @@
 
 use super::bus::{Phase, Refusal};
 use super::host::{Host, Query, RUN_ROOT, blocking, clear_aside, processes, set_aside};
+use super::remove::open_from_parent;
 use super::{UnitSpec, evidence};
 use crate::files;
 use openseat_studio_types::agent::{
@@ -20,7 +21,7 @@ use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::launcher::{Labels, ObjectRef, ProbeReason};
 use openseat_studio_types::names;
 use openseat_studio_types::time::{Clock, SystemClock};
-use rustix::fs::{FileType, Mode, OFlags};
+use rustix::fs::{FileType, OFlags};
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -416,8 +417,8 @@ fn same_account(report: &CanaryReport, who: &PosixIdentity) -> Seen {
 /// Reads the report as something that a person wrote: no link is followed,
 /// and only a plain file of the account and of a bounded size counts.
 fn read_report(path: &Path, uid: u32) -> Option<CanaryReport> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = rustix::fs::open(path, flags, Mode::empty()).ok()?;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let file = open_from_parent(path, flags).ok()?;
     let stat = rustix::fs::fstat(&file).ok()?;
     let plain = FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
         && stat.st_uid == uid

@@ -18,13 +18,25 @@ use openseat_studio_types::launcher::{
 use openseat_studio_types::names;
 use openseat_studio_types::time::{Clock, SystemClock};
 use openseat_studio_types::units::{Cpu, Size};
-use std::os::unix::fs::{PermissionsExt, chown};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 const AGENT: &str =
     "#!/bin/bash\n# stand-in of host_units.rs\n. \"$OPENSEAT_STUDIO_RUNTIME_DIR/act\"\n";
+
+/// These tests start and kill units, mount and change accounts' directories.
+/// So `--ignored` alone does not start them: whoever runs them says that the
+/// machine may be changed.
+fn asked_for() {
+    let said = std::env::var("OPENSEAT_STUDIO_CHANGE_THIS_HOST");
+    assert!(
+        said.as_deref() == Ok("yes"),
+        "refused: this changes the machine. Set OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes on one \
+         that is thrown away."
+    );
+}
 
 fn out(program: &str, arguments: &[&str]) -> String {
     let done = Command::new(program).args(arguments).output().unwrap();
@@ -94,7 +106,8 @@ impl Case {
             identity,
             resources: Resources {
                 cpu: Cpu::parse("0.5"),
-                memory: Some(Size::mib(64)),
+                // Not a number of whole pages.
+                memory: Some(Size::bytes((64 << 20) + 1001)),
                 processes: Some(32),
             },
             labels: Labels {
@@ -169,9 +182,13 @@ fn soon() -> Instant {
     Instant::now() + Duration::from_secs(40)
 }
 
-async fn until(what: &str, mut holds: impl FnMut() -> bool) {
+async fn until(what: &str, holds: impl FnMut() -> bool) {
     // Long, for a host that has other work. Nothing here measures speed.
-    let end = Instant::now() + Duration::from_secs(90);
+    until_for(Duration::from_secs(90), what, holds).await;
+}
+
+async fn until_for(time: Duration, what: &str, mut holds: impl FnMut() -> bool) {
+    let end = Instant::now() + time;
     while !holds() {
         assert!(Instant::now() < end, "never: {what}");
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -194,6 +211,7 @@ const STUBBORN: &str = "\
 #[tokio::test]
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
 async fn at_lnch_03_1_a_session_runs_as_the_account() {
+    asked_for();
     let case = Case::new(
         "cat /proc/self/status > \"$OPENSEAT_STUDIO_RUNTIME_DIR/status.new\"\n\
          env > \"$OPENSEAT_STUDIO_RUNTIME_DIR/env\"\n\
@@ -229,6 +247,9 @@ async fn at_lnch_03_1_a_session_runs_as_the_account() {
     ] {
         assert!(env.lines().any(|l| l == wanted), "{wanted}");
     }
+    // A dash in the name of a slice makes a level.
+    let group = format!("/openseat.slice/openseat-studio.slice/{}", case.unit());
+    assert_eq!(case.show("ControlGroup"), group);
     // The same launch again, by the same helper and by a new one.
     assert_eq!(case.start().await, object);
     let mut again = Case {
@@ -247,6 +268,7 @@ async fn at_lnch_03_1_a_session_runs_as_the_account() {
 #[tokio::test]
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
 async fn l04_an_older_object_and_one_of_another_session_are_conflicts() {
+    asked_for();
     let case = Case::new("exec sleep 1000\n");
     let object = case.start().await;
     let processes = case.processes();
@@ -276,6 +298,7 @@ async fn l04_an_older_object_and_one_of_another_session_are_conflicts() {
 #[tokio::test]
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
 async fn a_failed_start_leaves_no_unit() {
+    asked_for();
     let mut case = Case::new("exec sleep 1000\n");
     case.spec.identity.home = "/nonexistent".into();
     let error = case
@@ -299,6 +322,7 @@ async fn a_failed_start_leaves_no_unit() {
 #[tokio::test]
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
 async fn l24_a_start_that_nobody_waits_for_is_seen_through() {
+    asked_for();
     let case = Case::new("exec sleep 1000\n");
     let start = case.units.start(case.spec.clone(), soon());
     let _ = tokio::time::timeout(Duration::from_millis(5), start).await;
@@ -312,6 +336,7 @@ async fn l24_a_start_that_nobody_waits_for_is_seen_through() {
 #[tokio::test]
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
 async fn at_lnch_03_5_a_stop_ends_every_process() {
+    asked_for();
     let case = Case::new(STUBBORN);
     let object = case.start().await;
     let child = case.written("child").await;
@@ -359,6 +384,7 @@ async fn at_lnch_03_5_a_stop_ends_every_process() {
 #[tokio::test]
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
 async fn l11_the_listing_has_units_that_ended() {
+    asked_for();
     let mut case = Case::new("echo to be read; echo and this >&2; exit 7\n");
     let object = case.start().await;
     until("the unit ends", || case.show("SubState") == "failed").await;
@@ -405,11 +431,11 @@ async fn l11_the_listing_has_units_that_ended() {
 #[tokio::test]
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
 async fn at_lnch_07_1_the_limits_are_those_of_the_kernel() {
+    asked_for();
     let case = Case::new(
-        // One read takes it all. A process that grows page by page is slowed
-        // down from nine tenths of the limit, and comes there in minutes.
-        "dd if=/dev/zero of=/dev/null bs=200M count=1\n\
-         echo $? > \"$OPENSEAT_STUDIO_RUNTIME_DIR/ended.new\"\n\
+        // It grows bit by bit, as a program with a leak does.
+        "head -c 200000000 /dev/zero | tail -n 1 > /dev/null\n\
+         echo ${PIPESTATUS[1]} > \"$OPENSEAT_STUDIO_RUNTIME_DIR/ended.new\"\n\
          mv \"$OPENSEAT_STUDIO_RUNTIME_DIR/ended.new\" \"$OPENSEAT_STUDIO_RUNTIME_DIR/ended\"\n\
          for i in $(seq 60); do sleep 1000 & done 2>/dev/null\n\
          while :; do :; done\n",
@@ -419,7 +445,7 @@ async fn at_lnch_07_1_the_limits_are_those_of_the_kernel() {
         let text = std::fs::read_to_string(case.group().join(file)).unwrap();
         text.trim().to_owned()
     };
-    assert_eq!(read("memory.max"), (64 << 20).to_string());
+    assert_eq!(read("memory.max"), (64 << 20).to_string(), "a whole page");
     assert_eq!(read("memory.swap.max"), "0");
     assert_eq!(read("pids.max"), "32");
     let cpu = read("cpu.max");
@@ -431,6 +457,15 @@ async fn at_lnch_07_1_the_limits_are_those_of_the_kernel() {
     let events = read("memory.events");
     let kills = events.lines().find_map(|l| l.strip_prefix("oom_kill "));
     assert_ne!(kills, Some("0"));
+    // The person reads the reason in the log of the session.
+    let query = LogQuery {
+        since: None,
+        tail: None,
+        follow: false,
+    };
+    let log = case.units.logs(object.clone(), query, None).await.unwrap();
+    let mut lines = log.lines.iter().map(|l| &l.text);
+    assert!(lines.any(|l| l.contains("killed by the OOM killer")));
     // The fork that is refused is counted, and the agent runs on.
     until("a process is refused", || {
         !read("pids.events").ends_with(" 0")
@@ -449,11 +484,30 @@ async fn at_lnch_07_1_the_limits_are_those_of_the_kernel() {
     ));
 }
 
+/// A profile without limits starts, and the controllers are on all the same.
+#[tokio::test]
+#[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
+async fn a_session_without_limits_starts() {
+    asked_for();
+    let mut case = Case::new("exec sleep 1000\n");
+    case.spec.resources = Resources {
+        cpu: None,
+        memory: None,
+        processes: None,
+    };
+    case.start().await;
+    let read = |file: &str| std::fs::read_to_string(case.group().join(file)).unwrap();
+    assert!(read("cpu.max").starts_with("max "));
+    assert_eq!(read("cpu.weight").trim(), "100");
+    assert_eq!(read("memory.max").trim(), "max");
+}
+
 /// AT-LNCH-07-4, NT-LNCH-05a: without outbound network there is no way out,
 /// and only then has a session a network of its own.
 #[tokio::test]
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
 async fn at_lnch_07_4_deny_all_has_no_way_out() {
+    asked_for();
     let act = "cd \"$OPENSEAT_STUDIO_RUNTIME_DIR\"\n\
                readlink /proc/self/ns/net > ns\n\
                (exec 3<>/dev/tcp/127.0.0.1/PORT) 2>/dev/null && echo open > port || echo closed > port\n\
@@ -481,6 +535,7 @@ async fn at_lnch_07_4_deny_all_has_no_way_out() {
 #[tokio::test]
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
 async fn the_facts_of_the_host_are_there() {
+    asked_for();
     let facts = Systemd::default().facts().await.unwrap().facts;
     let version = facts[fact::SYSTEMD_VERSION].as_str().unwrap();
     assert!(fact::is_supported_systemd(version), "{version}");
@@ -497,6 +552,7 @@ async fn the_facts_of_the_host_are_there() {
 #[tokio::test]
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
 async fn alone_at_lnch_07_2_a_limit_that_does_not_hold_fails_the_start() {
+    asked_for();
     struct Dropin(PathBuf);
     impl Drop for Dropin {
         fn drop(&mut self) {
@@ -539,6 +595,7 @@ async fn alone_at_lnch_07_2_a_limit_that_does_not_hold_fails_the_start() {
 #[tokio::test]
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
 async fn alone_at_lnch_03_1_the_variants() {
+    asked_for();
     const ADDRESS: &str = "169.254.169.254";
     struct Added;
     impl Drop for Added {
@@ -583,6 +640,7 @@ async fn alone_at_lnch_03_1_the_variants() {
 #[tokio::test]
 #[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
 async fn alone_a_directory_that_is_kept_full_holds_nobody() {
+    asked_for();
     struct Filler(String);
     impl Drop for Filler {
         fn drop(&mut self) {
@@ -646,4 +704,203 @@ async fn alone_a_directory_that_is_kept_full_holds_nobody() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// AT-LNCH-03-5: a process that waits in the kernel ends by no signal. The
+/// stop says so, and the session has not ended before the process has, also
+/// when systemd has given the unit up.
+#[tokio::test]
+#[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
+async fn alone_at_lnch_03_5_a_process_in_the_kernel_is_not_an_end() {
+    asked_for();
+    /// A file system that can be frozen.
+    struct Frozen(PathBuf);
+    impl Frozen {
+        fn at(&self) -> String {
+            self.0.join("mnt").display().to_string()
+        }
+    }
+    impl Drop for Frozen {
+        fn drop(&mut self) {
+            out("fsfreeze", &["--unfreeze", &self.at()]);
+            // The process that hung may need a moment to go.
+            for _ in 0..50 {
+                out("umount", &[&self.at()]);
+                if out("findmnt", &["-n", &self.at()]).is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = std::fs::remove_file(self.0.join("image"));
+            let _ = std::fs::remove_dir(self.0.join("mnt"));
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+    let disk = Frozen(PathBuf::from(format!(
+        "/var/tmp/studio-{}",
+        SessionId::new()
+    )));
+    std::fs::create_dir_all(disk.0.join("mnt")).unwrap();
+    let image = disk.0.join("image").display().to_string();
+    out("truncate", &["-s", "32M", &image]);
+    out("mkfs.ext4", &["-q", "-F", &image]);
+    out("mount", &["-o", "loop", &image, &disk.at()]);
+    assert!(!out("findmnt", &["-n", &disk.at()]).is_empty());
+    let case = Case::new(&format!(
+        "cd \"$OPENSEAT_STUDIO_RUNTIME_DIR\"; echo > ready\n\
+         until [ -e go ]; do sleep 0.1; done; echo > going; echo > {}/file\nexec sleep 1000\n",
+        disk.at()
+    ));
+    own(Path::new(&disk.at()), &case.spec.identity, 0o755);
+    let object = case.start().await;
+    case.written("ready").await;
+    out("fsfreeze", &["--freeze", &disk.at()]);
+    std::fs::write(case.spec.runtime_dir.join("go"), "").unwrap();
+    case.written("going").await;
+    let [pid] = case.processes()[..] else {
+        panic!("{:?}", case.processes())
+    };
+    until("it waits in the kernel", || {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        stat.contains(") D ")
+    })
+    .await;
+    let grace = Duration::from_secs(1);
+    let limit = Instant::now() + Duration::from_secs(5);
+    let error = case
+        .units
+        .stop(object.clone(), grace, limit)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::LauncherStopFailed);
+    assert_eq!(error.detail["processes"], serde_json::json!([pid]));
+    // systemd can wait for `TimeoutStopSec` up to four times.
+    let four = Duration::from_secs(4 * 35 + 60);
+    until_for(four, "systemd gives up", || {
+        case.show("ActiveState") == "failed"
+    })
+    .await;
+    assert!(alive(&pid.to_string()));
+    let runs = |status: &ObjectStatus| matches!(status, ObjectStatus::Running { .. });
+    assert!(runs(&case.status(&object).await));
+    assert!(runs(&case.listed("host").await[0].status));
+    let limit = Instant::now() + Duration::from_secs(2);
+    let error = case.units.delete(object.clone(), limit).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::LauncherStopFailed);
+    assert!(runs(&case.status(&object).await), "it is not forgotten");
+    out("fsfreeze", &["--unfreeze", &disk.at()]);
+    case.units.delete(object.clone(), soon()).await.unwrap();
+    assert!(!alive(&pid.to_string()));
+    assert_eq!(case.status(&object).await, ObjectStatus::Absent);
+}
+
+/// A person mounts something in the directory of the account and on it. What
+/// is behind a mount is not the helper's to remove, whatever happens.
+#[tokio::test]
+#[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
+async fn alone_a_mount_of_a_person_is_never_entered() {
+    /// Files elsewhere, and the mounts that lead to them.
+    struct Elsewhere(PathBuf);
+    impl Elsewhere {
+        fn mounts(&self) -> Vec<String> {
+            let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+            let at = table.lines().filter_map(|l| l.split(' ').nth(4));
+            let ours = at.filter(|p| {
+                p.starts_with("/run/openseat-studio/aside-")
+                    || p.starts_with("/run/openseat-studio/user-")
+            });
+            ours.map(str::to_owned).collect()
+        }
+        fn unmount(&self) {
+            for at in self.mounts().iter().rev() {
+                out("umount", &["--lazy", at]);
+            }
+        }
+    }
+    impl Drop for Elsewhere {
+        fn drop(&mut self) {
+            self.unmount();
+            if self.mounts().is_empty() {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+    asked_for();
+    let case = Case::new("exec sleep 1000\n");
+    let who = case.spec.identity.clone();
+    let dir = user_dir(&who);
+    let object = case.start().await;
+    let away = Elsewhere(PathBuf::from(format!(
+        "/var/tmp/studio-{}",
+        SessionId::new()
+    )));
+    let kept = away.0.join("in/kept");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::write(&kept, "mine").unwrap();
+    own(&kept, &who, 0o600);
+    own(kept.parent().unwrap(), &who, 0o750);
+    own(&away.0, &who, 0o700);
+    let source = away.0.display().to_string();
+    let intact = || {
+        assert_eq!(std::fs::read(&kept).unwrap(), b"mine");
+        let top = std::fs::metadata(&away.0).unwrap();
+        assert_eq!((top.uid(), top.mode() & 0o777), (who.uid, 0o700));
+    };
+    // One deep in it, one of another kind, and one file.
+    let [deep, memory, file] = ["deep/er/mnt", "memory", "file"].map(|n| dir.join(n));
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::create_dir(&memory).unwrap();
+    std::fs::write(&file, "").unwrap();
+    std::fs::write(dir.join("deep/plain"), "").unwrap();
+    std::fs::write(dir.join("plain"), "").unwrap();
+    let text = |p: &Path| p.display().to_string();
+    out("mount", &["--bind", &source, &text(&deep)]);
+    out("mount", &["-t", "tmpfs", "tmpfs", &text(&memory)]);
+    out("mount", &["--bind", &text(&kept), &text(&file)]);
+    assert_eq!(away.mounts().len(), 3);
+    std::fs::write(memory.join("kept"), "too").unwrap();
+    case.units.delete(object.clone(), soon()).await.unwrap();
+    assert!(!dir.exists(), "the account has a free place again");
+    let aside = || -> Vec<PathBuf> {
+        let entries = std::fs::read_dir("/run/openseat-studio").unwrap().flatten();
+        let named = entries.filter(|e| e.file_name().to_string_lossy().starts_with("aside-"));
+        named.map(|e| e.path()).collect()
+    };
+    let [left] = &aside()[..] else {
+        panic!("{:?}", aside())
+    };
+    until("what is beside the mounts goes", || {
+        !left.join("plain").exists() && !left.join("deep").exists()
+    })
+    .await;
+    // And once more over what is left.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    case.units.delete(object.clone(), soon()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    intact();
+    let mounts = away.mounts();
+    assert_eq!(mounts.len(), 3, "none is taken off: {mounts:?}");
+    assert_eq!(std::fs::read(left.join("memory/kept")).unwrap(), b"too");
+    away.unmount();
+    case.units.delete(object.clone(), soon()).await.unwrap();
+    until("the rest goes without the mounts", || aside().is_empty()).await;
+    intact();
+
+    // On the directory itself: it stays, and no session gets it.
+    let dir = user_dir(&who);
+    out("mount", &["--bind", &source, &text(&dir)]);
+    assert_eq!(away.mounts().len(), 1);
+    let error = case.units.start(case.spec.clone(), soon()).await;
+    assert_eq!(error.unwrap_err().code, ErrorCode::LauncherStartFailed);
+    case.units.delete(object.clone(), soon()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    intact();
+    assert_eq!(away.mounts().len(), 1);
+    away.unmount();
+    case.units.delete(object, soon()).await.unwrap();
+    until("it goes without the mount", || {
+        !dir.exists() && aside().is_empty()
+    })
+    .await;
+    intact();
 }
