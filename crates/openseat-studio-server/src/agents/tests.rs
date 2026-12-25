@@ -144,7 +144,7 @@ struct Host {
     serving: JoinHandle<Result<()>>,
 }
 
-fn uid() -> u32 {
+pub(crate) fn uid() -> u32 {
     std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap())
 }
 
@@ -313,45 +313,11 @@ impl Host {
 
     /// Dials with a bearer: the agent, or the status of the refusal.
     async fn dial(&self, bearer: &Secret) -> std::result::Result<Agent, u16> {
-        let request = http::Request::get(format!("ws://localhost{PATH}"))
-            .header("Host", "localhost")
-            .header("Connection", "Upgrade")
-            .header("Upgrade", "websocket")
-            .header("Sec-WebSocket-Version", "13")
-            .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
-            .header("Sec-WebSocket-Protocol", PROTOCOL)
-            .header("Authorization", format!("Bearer {}", bearer.expose()))
-            .body(())
-            .unwrap();
-        let stream = UnixStream::connect(self.socket()).await.unwrap();
-        let config = Some(websocket_config(MAX));
-        let dialled = tokio_tungstenite::client_async_with_config(request, stream, config).await;
-        match dialled {
-            Ok((socket, response)) => {
-                assert_eq!(response.headers()["sec-websocket-protocol"], PROTOCOL);
-                let (mux, inbound) = Mux::start(WsByteStream::new(socket, MAX), Role::Agent, 256);
-                let control = mux.open().await.unwrap();
-                Ok(Agent {
-                    mux,
-                    inbound,
-                    control,
-                })
-            }
-            Err(tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
-            Err(error) => panic!("{error}"),
-        }
+        dial(&self.socket(), bearer).await
     }
 
-    /// Dials with a bearer until the end of an older connection is seen.
     async fn redial(&self, bearer: &Secret) -> Agent {
-        for _ in 0..200 {
-            match self.dial(bearer).await {
-                Ok(agent) => return agent,
-                Err(409) => tokio::time::sleep(Duration::from_millis(10)).await,
-                Err(status) => panic!("refused with {status}"),
-            }
-        }
-        panic!("the older connection never ended");
+        redial(&self.socket(), bearer).await
     }
 
     /// The first connection of a session, with its plan and one heartbeat.
@@ -421,8 +387,51 @@ impl Host {
     }
 }
 
+/// Dials with a bearer: the agent, or the status of the refusal.
+pub(crate) async fn dial(socket: &Path, bearer: &Secret) -> std::result::Result<Agent, u16> {
+    let request = http::Request::get(format!("ws://localhost{PATH}"))
+        .header("Host", "localhost")
+        .header("Connection", "Upgrade")
+        .header("Upgrade", "websocket")
+        .header("Sec-WebSocket-Version", "13")
+        .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("Sec-WebSocket-Protocol", PROTOCOL)
+        .header("Authorization", format!("Bearer {}", bearer.expose()))
+        .body(())
+        .unwrap();
+    let stream = UnixStream::connect(socket).await.unwrap();
+    let config = Some(websocket_config(MAX));
+    let dialled = tokio_tungstenite::client_async_with_config(request, stream, config).await;
+    match dialled {
+        Ok((socket, response)) => {
+            assert_eq!(response.headers()["sec-websocket-protocol"], PROTOCOL);
+            let (mux, inbound) = Mux::start(WsByteStream::new(socket, MAX), Role::Agent, 256);
+            let control = mux.open().await.unwrap();
+            Ok(Agent {
+                mux,
+                inbound,
+                control,
+            })
+        }
+        Err(tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// Dials with a bearer until the end of an older connection is seen.
+pub(crate) async fn redial(socket: &Path, bearer: &Secret) -> Agent {
+    for _ in 0..200 {
+        match dial(socket, bearer).await {
+            Ok(agent) => return agent,
+            Err(409) => tokio::time::sleep(Duration::from_millis(10)).await,
+            Err(status) => panic!("refused with {status}"),
+        }
+    }
+    panic!("the older connection never ended");
+}
+
 /// Waits for something that the server does by itself.
-async fn until(mut done: impl AsyncFnMut() -> bool) {
+pub(crate) async fn until(mut done: impl AsyncFnMut() -> bool) {
     for _ in 0..500 {
         if done().await {
             return;
@@ -432,20 +441,20 @@ async fn until(mut done: impl AsyncFnMut() -> bool) {
     panic!("it did not happen");
 }
 
-struct Agent {
+pub(crate) struct Agent {
     mux: Mux,
     inbound: Inbound,
     control: ChannelStream,
 }
 
 impl Agent {
-    async fn send(&mut self, frame: &AgentFrame) {
+    pub(crate) async fn send(&mut self, frame: &AgentFrame) {
         write_control(&mut self.control, frame).await.unwrap();
     }
-    async fn next(&mut self) -> ServerFrame {
+    pub(crate) async fn next(&mut self) -> ServerFrame {
         read_control(&mut self.control).await.unwrap()
     }
-    async fn hello(&mut self, session: &Session, has_plan: bool) {
+    pub(crate) async fn hello(&mut self, session: &Session, has_plan: bool) {
         let hello = Hello {
             protocol_versions: vec![1],
             agent_version: "0.1.0".into(),
@@ -458,21 +467,21 @@ impl Agent {
         };
         self.send(&AgentFrame::Hello(hello)).await;
     }
-    async fn welcome(&mut self) -> Welcome {
+    pub(crate) async fn welcome(&mut self) -> Welcome {
         match self.next().await {
             ServerFrame::Welcome(welcome) => *welcome,
             other => panic!("no welcome: {other:?}"),
         }
     }
     /// Sends a heartbeat. The next frame has to be its answer.
-    async fn beat(&mut self, seq: u64) {
+    pub(crate) async fn beat(&mut self, seq: u64) {
         self.send(&AgentFrame::Heartbeat(Seq { seq })).await;
         match self.next().await {
             ServerFrame::HeartbeatAck(ack) => assert_eq!(ack.seq, seq),
             other => panic!("no answer to a heartbeat: {other:?}"),
         }
     }
-    async fn ready(&mut self, seq: u64, detail: &str) {
+    pub(crate) async fn ready(&mut self, seq: u64, detail: &str) {
         self.send(&AgentFrame::Ready(ReadyReport {
             seq,
             since: START,
@@ -481,7 +490,7 @@ impl Agent {
         .await;
     }
     /// The code of the `close` frame, which has to be the next one.
-    async fn closed(&mut self) -> String {
+    pub(crate) async fn closed(&mut self) -> String {
         match self.next().await {
             ServerFrame::Close(close) => close.code,
             other => panic!("no close: {other:?}"),

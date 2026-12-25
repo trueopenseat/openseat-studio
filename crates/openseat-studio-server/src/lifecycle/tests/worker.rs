@@ -1,0 +1,392 @@
+//! The worker with a backend that fails, and the logs.
+
+use super::*;
+use crate::lifecycle::logs::LogQuery as Query;
+use openseat_studio_types::agent::{ActivityReport, ExitReason};
+use openseat_studio_types::api::LogSource;
+
+fn whole(source: LogSource, generation: Option<u32>) -> Query {
+    Query {
+        source,
+        generation,
+        tail: 1000,
+        since: None,
+    }
+}
+
+fn texts(view: &openseat_studio_types::api::LogView) -> Vec<&str> {
+    view.lines.iter().map(|l| l.text.as_str()).collect()
+}
+
+/// AT-SESS-05-6 and NT-SESS-02a.
+#[tokio::test]
+async fn a_start_that_keeps_failing_ends_in_its_limit_and_never_in_lost() {
+    let world = World::new().await;
+    world
+        .host
+        .fail("start", ErrorCode::LauncherStartFailed, None);
+    let session = world.start().await;
+    let during = async |span| {
+        let now = world.work(session.id, span).await;
+        world.pass().await;
+        now
+    };
+    let starting = during(seconds(200)).await;
+    assert_eq!(starting.state, SessionState::Starting);
+    assert!(world.count("start") > 1);
+    during(seconds(99)).await;
+    assert_eq!(
+        world.session(session.id).await.state,
+        SessionState::Starting
+    );
+    let failed = during(seconds(1)).await;
+    assert_eq!(failed.state, SessionState::Failed);
+    assert_eq!(failed.reason.code, Reason::StartTimeout);
+    assert!(failed.reason.detail.contains("launcher.start_failed"));
+    assert!(world.events(AuditKind::SessionLost).await.is_empty());
+    let events = world.events(AuditKind::SessionFailed).await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].detail["reason"], "start_timeout");
+}
+
+/// The pauses between the calls are the ones of LIFE-06, also when somebody
+/// wakes the worker.
+#[tokio::test]
+async fn a_backend_that_is_away_is_asked_less_and_less() {
+    let world = World::new().await;
+    world
+        .host
+        .fail("prepare_home", ErrorCode::LauncherUnavailable, None);
+    let session = world.start().await;
+    let mut progress = Progress::default();
+    let began = world.now();
+    let mut waits = Vec::new();
+    for _ in 0..5 {
+        let Next::At(at) = world.drive_with(session.id, &mut progress).await else {
+            panic!("the start goes on");
+        };
+        world.drive_with(session.id, &mut progress).await;
+        waits.push(at.since(world.now()).as_secs());
+        world.clock.set(at);
+    }
+    assert_eq!(waits, [5, 10, 20, 40, 80]);
+    assert_eq!(world.count("prepare_home"), 5);
+    assert!(
+        world
+            .life
+            .signals(&world.session(session.id).await)
+            .backend_unreachable
+    );
+    world.host.heal("prepare_home");
+    world.drive_with(session.id, &mut progress).await;
+    assert_eq!(world.ready(session.id).await.state, SessionState::Running);
+    assert_eq!(world.now().since(began), seconds(155));
+}
+
+/// AT-SESS-05-2 (a): the process ended while the session was starting.
+#[tokio::test]
+async fn an_object_that_ends_at_start_fails_the_session() {
+    let world = World::new().await;
+    let session = world.start().await;
+    world.drive(session.id).await;
+    world.host.exit(&session.handle.object_name(1), 3);
+    world.pass().await;
+    let failed = world.drive(session.id).await;
+    assert_eq!(failed.reason.code, Reason::ObjectExited);
+    assert!(failed.reason.detail.contains("exit code was 3"));
+    assert_eq!(world.events(AuditKind::SessionFailed).await.len(), 1);
+    // The object stays until its person decides.
+    assert_eq!(world.objects().await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_agent_that_never_connects_fails_the_start() {
+    let world = World::new().await;
+    let session = world.start().await;
+    let waiting = world.work(session.id, seconds(100)).await;
+    assert_eq!(waiting.reason.code, Reason::WaitingForAgent);
+    let failed = world.work(session.id, seconds(130)).await;
+    assert_eq!(failed.reason.code, Reason::AgentNeverConnected);
+}
+
+/// NT-SESS-04a and LIFE-06: no answer of the backend is never "gone", in any
+/// state.
+#[tokio::test]
+async fn an_unknown_status_ends_no_stop_and_no_start() {
+    let world = World::new().await;
+    let running = world.running().await;
+    let starting = world.start().await;
+    world.drive(starting.id).await;
+    world.script.unknown.store(true, Ordering::SeqCst);
+
+    // A stop is not finished on it.
+    world
+        .life
+        .stop(&world.ana, running.clone(), origin())
+        .await
+        .unwrap();
+    let stopping = world.work(running.id, seconds(20)).await;
+    assert_eq!(stopping.state, SessionState::Stopping);
+    let failed = world.work(running.id, seconds(100)).await;
+    assert_eq!(failed.reason.code, Reason::StopTimeout);
+    assert_ne!(
+        world.row(&running, 1).await.status,
+        ObjectRowStatus::Removed
+    );
+    // A start waits for it, and its limit ends it.
+    let waiting = world.session(starting.id).await;
+    assert_eq!(waiting.state, SessionState::Starting);
+    // A delete tries again and again.
+    world
+        .life
+        .delete(&world.ana, failed, origin())
+        .await
+        .unwrap();
+    let deleting = world.work(running.id, seconds(60)).await;
+    assert_eq!(deleting.state, SessionState::Deleting);
+    assert!(deleting.intent_attempts >= 3);
+
+    world.script.unknown.store(false, Ordering::SeqCst);
+    let deleted = world.work(running.id, seconds(300)).await;
+    assert_eq!(deleted.state, SessionState::Deleted);
+    assert!(world.events(AuditKind::SessionLost).await.is_empty());
+}
+
+/// A stop that finds no recorded nonce asks the backend, and believes only a
+/// complete listing.
+#[tokio::test]
+async fn a_stop_without_a_nonce_needs_a_complete_listing() {
+    for mode in [ListingMode::Partial, ListingMode::Error] {
+        let world = World::new().await;
+        let session = world.start().await;
+        world
+            .life
+            .step(session.id, &mut Progress::default())
+            .await
+            .unwrap();
+        world
+            .plant(&session.handle.object_name(1), session.id)
+            .await;
+        let from = world.now();
+        world
+            .host
+            .incomplete_listing(from, from.plus(seconds(30)), mode);
+        let session = world.session(session.id).await;
+        world
+            .life
+            .stop(&world.ana, session.clone(), origin())
+            .await
+            .unwrap();
+        let stopping = world.drive(session.id).await;
+        assert_eq!(stopping.state, SessionState::Stopping, "{mode:?}");
+        let stopped = world.work(session.id, seconds(60)).await;
+        assert_eq!(stopped.state, SessionState::Stopped, "{mode:?}");
+        assert!(world.objects().await.is_empty());
+    }
+}
+
+/// SOPS-03: a refusal of the backend ends the stop, and the person tries
+/// again.
+#[tokio::test]
+async fn a_stop_that_the_backend_refuses_can_be_repeated() {
+    let world = World::new().await;
+    let session = world.running().await;
+    world
+        .host
+        .fail("stop", ErrorCode::LauncherStopFailed, Some(1));
+    world
+        .life
+        .stop(&world.ana, session.clone(), origin())
+        .await
+        .unwrap();
+    let failed = world.drive(session.id).await;
+    assert_eq!(failed.reason.code, Reason::LauncherError);
+    assert!(failed.reason.detail.contains("launcher.stop_failed"));
+    world.life.stop(&world.ana, failed, origin()).await.unwrap();
+    assert_eq!(world.drive(session.id).await.state, SessionState::Stopped);
+}
+
+/// AT-SESS-05-3 and AT-SESS-10-5.
+#[tokio::test]
+async fn idleness_changes_no_state() {
+    let world = World::new().await;
+    let session = world.running().await;
+    let quiet = |at| {
+        AgentFrame::Activity(ActivityReport {
+            seq: 5,
+            last_stream_activity_at: at,
+            open_streams: 0,
+            terminal_input_at: None,
+            child_cpu_ms_delta: 0,
+            established_connections: 0,
+            cgroup_cpu_ms_delta: None,
+            product_busy: None,
+        })
+    };
+    let used = world.now();
+    world.say(&session, quiet(Some(used))).await;
+    for _ in 0..24 {
+        world.clock.advance(seconds(3600));
+        world.say(&session, quiet(Some(used))).await;
+        world.life.check_contacts().await.unwrap();
+        world.pass().await;
+    }
+    let after = world.session(session.id).await;
+    assert_eq!(after, session);
+    let signals = world.life.signals(&after);
+    assert_eq!(signals.idle_since, Some(used));
+    assert!(signals.agent_connected && !signals.backend_unreachable);
+    // A clock that the session sets ahead counts as now.
+    world
+        .say(&session, quiet(Some(world.now().plus(seconds(900)))))
+        .await;
+    assert_eq!(world.life.signals(&after).idle_since, Some(world.now()));
+}
+
+/// AT-SESS-06-1.
+#[tokio::test]
+async fn the_start_up_log_outlives_its_object() {
+    let world = World::new().await;
+    let session = world.start().await;
+    world.drive(session.id).await;
+    let name = session.handle.object_name(1);
+    let ten: Vec<String> = (1..=10).map(|n| format!("line {n}")).collect();
+    let ten: Vec<&str> = ten.iter().map(String::as_str).collect();
+    world.host.log_lines(&name, &ten);
+    world.host.exit(&name, 1);
+    let failed = world.drive(session.id).await;
+    assert_eq!(failed.reason.code, Reason::ObjectExited);
+    let first = world
+        .life
+        .logs(&failed, whole(LogSource::Startup, None))
+        .await
+        .unwrap();
+    assert!(first.object_present && first.note.is_none());
+
+    let resumed = world
+        .life
+        .resume(&world.ana, failed, origin())
+        .await
+        .unwrap();
+    world.drive(resumed.id).await;
+    let resumed = world.ready(resumed.id).await;
+    world.passes(seconds(360)).await;
+    assert_eq!(world.objects().await.len(), 1);
+    let query = whole(LogSource::Startup, Some(1));
+    let view = world.life.logs(&resumed, query).await.unwrap();
+    let lines = texts(&view);
+    assert_eq!(lines.iter().filter(|l| l.starts_with("line ")).count(), 10);
+    assert!(!view.object_present);
+    assert!(view.note.unwrap().contains("does not exist any more"));
+    let runtime = whole(LogSource::Runtime, Some(1));
+    let runtime = world.life.logs(&resumed, runtime).await.unwrap();
+    assert!(runtime.lines.is_empty() && runtime.note.is_some());
+
+    let few = Query {
+        tail: 2,
+        ..whole(LogSource::Startup, Some(1))
+    };
+    let few = world.life.logs(&resumed, few).await.unwrap();
+    assert!(few.lines.len() == 2 && few.truncated);
+    for generation in [0, 3] {
+        let none = whole(LogSource::Startup, Some(generation));
+        let error = world.life.logs(&resumed, none).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::RequestInvalid);
+    }
+}
+
+/// The part of AT-SESS-06-4 that is here: what the agent said is in the
+/// stored log, with the exit code, and nobody reads the product's output
+/// without the agent.
+#[tokio::test]
+async fn the_start_up_log_tells_how_the_product_ended() {
+    let world = World::new().await;
+    let session = world.start().await;
+    world.drive(session.id).await;
+    world.connect(&session).await;
+    let secret = format!("oss_agl_{}", "k".repeat(43));
+    world
+        .say(&session, agent_line(&format!("starting {secret}")))
+        .await;
+    world.say(&session, exit(7)).await;
+    let failed = world.session(session.id).await;
+    assert_eq!(failed.reason.code, Reason::ProductExited);
+    // What comes after the end of the start is not kept.
+    world.say(&session, agent_line("late")).await;
+    let view = world
+        .life
+        .logs(&failed, whole(LogSource::Startup, None))
+        .await
+        .unwrap();
+    let lines = texts(&view);
+    assert!(lines.contains(&"starting [masked]"));
+    assert!(lines.iter().any(|l| l.contains("exit code was 7")));
+    assert!(!lines.contains(&"late"));
+
+    world.life.disconnected(session.id, 1).await.unwrap();
+    let runtime = world
+        .life
+        .logs(&failed, whole(LogSource::Runtime, None))
+        .await
+        .unwrap();
+    assert!(runtime.lines.is_empty() && runtime.object_present);
+    assert!(runtime.note.unwrap().contains("agent"));
+    world
+        .host
+        .log_lines(&session.handle.object_name(1), &["agent says"]);
+    let agent = world
+        .life
+        .logs(&failed, whole(LogSource::Agent, None))
+        .await
+        .unwrap();
+    assert_eq!(texts(&agent), ["agent says"]);
+}
+
+/// The size of the stored log, and a restart in the middle of a start.
+#[tokio::test]
+async fn the_start_up_log_is_cut_and_goes_on_after_a_restart() {
+    let mut world = World::with("[lifecycle]\nstartup_log_bytes = \"4KiB\"\n").await;
+    let session = world.start().await;
+    world.drive(session.id).await;
+    let name = session.handle.object_name(1);
+    world.host.log_lines(&name, &["from the host"]);
+    world.connect(&session).await;
+    world.say(&session, agent_line("before")).await;
+    world.drive(session.id).await;
+    world.restart(seconds(1)).await;
+    world.connect(&session).await;
+    world.say(&session, agent_line("after")).await;
+    world.drive(session.id).await;
+    let query = whole(LogSource::Startup, None);
+    let now = world.session(session.id).await;
+    let view = world.life.logs(&now, query).await.unwrap();
+    assert!(!view.truncated);
+    let mut lines = texts(&view);
+    lines.sort_unstable();
+    assert_eq!(lines, ["after", "before", "from the host"]);
+    world.say(&session, agent_line(&"x".repeat(4000))).await;
+    world.say(&session, agent_line(&"y".repeat(90))).await;
+    let view = world.life.logs(&now, query).await.unwrap();
+    assert!(view.truncated);
+    assert_eq!(view.lines.last().unwrap().text.len(), 90);
+    let size: usize = view.lines.iter().map(|l| l.text.len() + 1).sum();
+    assert!(size <= 4096);
+}
+
+#[tokio::test]
+async fn a_product_that_is_never_ready_ends_the_start() {
+    let world = World::new().await;
+    let session = world.start().await;
+    world.drive(session.id).await;
+    world.connect(&session).await;
+    let frame = AgentFrame::Exit(ExitReport {
+        seq: 2,
+        code: None,
+        signal: None,
+        reason: Some(ExitReason::ReadinessTimeout),
+    });
+    world.say(&session, frame).await;
+    let failed = world.session(session.id).await;
+    assert_eq!(failed.state, SessionState::Failed);
+    assert!(failed.reason.detail.contains("ready in time"));
+}

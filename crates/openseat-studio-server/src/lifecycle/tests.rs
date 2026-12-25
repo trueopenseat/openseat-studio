@@ -1,0 +1,614 @@
+//! The lifecycle over a store in a directory, a host in memory and a clock
+//! that the test moves. The steps of the worker and the passes are called
+//! one by one, so a test decides what happens between them.
+
+mod agent;
+mod crash;
+mod reconcile;
+mod requests;
+mod run;
+mod worker;
+
+use super::people::People;
+use super::worker::{Next, Progress};
+use super::*;
+use openseat_studio_auth::identity::Lookup;
+use openseat_studio_auth::{Admitted, Origin};
+use openseat_studio_launch::fake::{FakeHost, FakeLauncher, ListingMode};
+use openseat_studio_launch::{Launcher, LogQuery as LauncherLogs, *};
+use openseat_studio_store::SqliteStore;
+use openseat_studio_store::model::{AuditFilter, LoginIdentity, SessionObject, User};
+use openseat_studio_store::repo::{
+    AgentCredentials as _, Audit as _, Installation as _, Sessions as _, Users as _,
+};
+use openseat_studio_types::agent::{
+    AgentFrame, AgentLogSource, AgentLogStream, ExitReport, LogReport, ReadyReport,
+};
+use openseat_studio_types::api::StartSession;
+use openseat_studio_types::audit::AuditEvent;
+use openseat_studio_types::authz::{Caller, Credential};
+use openseat_studio_types::handle::ObjectName;
+use openseat_studio_types::id::{InstanceId, LoginIdentityId, RequestId, UserId};
+use openseat_studio_types::identity::{LookupAnswer, PosixIdentity, SignInMethod};
+use openseat_studio_types::session::{Environment, ObjectRowStatus, Transition};
+use openseat_studio_types::time::FakeClock;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Instant;
+
+use crate::agents::Events;
+
+const CONFIG: &str = r#"
+[server]
+host = "studio.example.org"
+[content]
+domain = "sessions.example.net"
+[session_types]
+enabled = ["code-server", "terminal"]
+[[backends]]
+name = "local"
+kind = "systemd"
+default = true
+[[profiles]]
+name = "small"
+cpu = "0.5"
+memory = "2GiB"
+[[presets]]
+name = "team"
+base = "team-host"
+session_types = ["terminal"]
+resource_profiles = ["small"]
+"#;
+
+fn seconds(count: u64) -> Duration {
+    Duration::from_secs(count)
+}
+
+/// A backend between the lifecycle and the host. It can stop the program at
+/// a chosen point and give answers that say nothing.
+struct Gate {
+    inner: FakeLauncher,
+    script: Arc<Script>,
+}
+
+#[derive(Default)]
+struct Script {
+    /// The point at which the call never returns. Each call has two: before
+    /// it reaches the host and after.
+    stop_at: AtomicUsize,
+    points: AtomicUsize,
+    /// Told when that point is reached.
+    reached: Notify,
+    /// Every status is unknown.
+    unknown: AtomicBool,
+}
+
+impl Script {
+    /// Lets the program run without a stop, and forgets the points so far.
+    fn free(&self) {
+        self.stop_after(usize::MAX);
+    }
+
+    fn stop_after(&self, points: usize) {
+        self.points.store(0, Ordering::SeqCst);
+        self.stop_at.store(points, Ordering::SeqCst);
+    }
+
+    async fn point(&self) {
+        if self.points.fetch_add(1, Ordering::SeqCst) == self.stop_at.load(Ordering::SeqCst) {
+            self.reached.notify_one();
+            std::future::pending::<()>().await;
+        }
+    }
+
+    async fn around<T>(&self, call: impl Future<Output = T>) -> T {
+        self.point().await;
+        let answer = call.await;
+        self.point().await;
+        answer
+    }
+}
+
+impl Launcher for Gate {
+    fn kind(&self) -> BackendKind {
+        Launcher::kind(&self.inner)
+    }
+    async fn capabilities(&self) -> Result<Capabilities> {
+        Launcher::capabilities(&self.inner).await
+    }
+    async fn check(&self, deadline: Instant) -> Result<CheckReport> {
+        Launcher::check(&self.inner, deadline).await
+    }
+    async fn validate(&self, request: LaunchRequest) -> Result<Validation> {
+        Launcher::validate(&self.inner, request).await
+    }
+    async fn prepare_home(
+        &self,
+        identity: PosixIdentity,
+        home: HomeSpec,
+        deadline: Instant,
+    ) -> Result<HomeReady> {
+        let call = Launcher::prepare_home(&self.inner, identity, home, deadline);
+        self.script.around(call).await
+    }
+    async fn agent_bootstrap(
+        &self,
+        object: ObjectName,
+        material: BootstrapMaterial,
+        deadline: Instant,
+    ) -> Result<Delivered> {
+        let call = Launcher::agent_bootstrap(&self.inner, object, material, deadline);
+        self.script.around(call).await
+    }
+    async fn start(
+        &self,
+        request: LaunchRequest,
+        material: BootstrapMaterial,
+        deadline: Instant,
+    ) -> Result<ObjectRef> {
+        let call = Launcher::start(&self.inner, request, material, deadline);
+        self.script.around(call).await
+    }
+    async fn stop(&self, object: ObjectRef, grace: Duration, deadline: Instant) -> Result<()> {
+        let call = Launcher::stop(&self.inner, object, grace, deadline);
+        self.script.around(call).await
+    }
+    async fn delete(&self, object: ObjectRef, deadline: Instant) -> Result<()> {
+        let call = Launcher::delete(&self.inner, object, deadline);
+        self.script.around(call).await
+    }
+    async fn list(&self, scope: ListScope) -> Result<Listing> {
+        self.script.around(Launcher::list(&self.inner, scope)).await
+    }
+    async fn status(&self, object: ObjectRef) -> Result<ObjectStatus> {
+        let status = self
+            .script
+            .around(Launcher::status(&self.inner, object))
+            .await;
+        if self.script.unknown.load(Ordering::SeqCst) {
+            return Ok(ObjectStatus::Unknown {
+                why: "The test says nothing.".to_owned(),
+            });
+        }
+        status
+    }
+    async fn logs(
+        &self,
+        object: ObjectRef,
+        query: LauncherLogs,
+    ) -> Result<Box<dyn Source<LogChunk>>> {
+        Launcher::logs(&self.inner, object, query).await
+    }
+    async fn events(&self, cursor: Option<String>) -> Result<Box<dyn Source<LauncherEvent>>> {
+        // The stream of the fake host ends where a real one waits. Without a
+        // cursor it would pass over what came between two of them.
+        let cursor = cursor.or_else(|| Some("0".to_owned()));
+        Launcher::events(&self.inner, cursor).await
+    }
+    async fn remove_home(
+        &self,
+        identity: PosixIdentity,
+        authority: HomeRemovalAuthority,
+        deadline: Instant,
+    ) -> Result<()> {
+        Launcher::remove_home(&self.inner, identity, authority, deadline).await
+    }
+}
+
+/// The accounts of the test, and the users of the store.
+struct Known {
+    store: Arc<SqliteStore>,
+    accounts: Arc<Mutex<HashMap<UserId, PosixIdentity>>>,
+}
+
+impl People for Known {
+    fn user(&self, id: UserId) -> BoxFuture<'_, Result<Option<User>>> {
+        self.store.user(id)
+    }
+    fn account(
+        &self,
+        user: UserId,
+        _backend: String,
+        _request: RequestId,
+    ) -> BoxFuture<'_, Result<PosixIdentity>> {
+        let found = lock(&self.accounts).get(&user).cloned();
+        Box::pin(async move { found.ok_or_else(|| Error::of(ErrorCode::IdentityNoAccount)) })
+    }
+}
+
+/// The tests ask [`Known`] and not the host.
+struct Nobody;
+
+impl Lookup for Nobody {
+    fn lookup(&self, _name: String) -> BoxFuture<'_, Result<LookupAnswer>> {
+        Box::pin(async { Err(Error::of(ErrorCode::IdentityDirectoryUnavailable)) })
+    }
+}
+
+struct World {
+    dir: PathBuf,
+    config: Arc<Config>,
+    clock: Arc<FakeClock>,
+    host: FakeHost,
+    script: Arc<Script>,
+    accounts: Arc<Mutex<HashMap<UserId, PosixIdentity>>>,
+    store: Arc<SqliteStore>,
+    life: Arc<Lifecycle>,
+    ana: Admitted,
+    adm: Admitted,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn open(dir: &std::path::Path, now: Timestamp) -> Arc<SqliteStore> {
+    let path = dir.join("studio.db");
+    Arc::new(SqliteStore::open(&path, seconds(5), now).await.unwrap())
+}
+
+impl World {
+    async fn new() -> Self {
+        Self::with("").await
+    }
+
+    /// A Studio with more configuration, whose lease is taken and whose first
+    /// passes are done.
+    async fn with(more: &str) -> Self {
+        Self::tuned(more, |_| {}).await
+    }
+
+    /// The same with values that no configuration file may have.
+    async fn tuned(more: &str, tune: impl FnOnce(&mut Config)) -> Self {
+        let dir = std::env::temp_dir().join(format!("studio-life-{}", RequestId::new()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut config = Config::parse(&format!("{CONFIG}{more}")).unwrap();
+        config.agent.unix_socket = dir.join("agent.sock");
+        tune(&mut config);
+        let config = Arc::new(config);
+        let clock = Arc::new(FakeClock::at(Timestamp::from_millis(1_760_000_000_000)));
+        let host = FakeHost::new(clock.clone());
+        let script = Arc::new(Script::default());
+        script.free();
+        let accounts = Arc::default();
+        let store = open(&dir, clock.now()).await;
+        let life = lifecycle(&config, &clock, &host, &script, &accounts, &store).await;
+        let (ana, adm) = (admitted("ana", false), admitted("adm", true));
+        let world = Self {
+            dir,
+            config,
+            clock,
+            host,
+            script,
+            accounts,
+            store,
+            life,
+            ana,
+            adm,
+        };
+        world.add(&world.ana.clone(), 1001).await;
+        world.add(&world.adm.clone(), 1002).await;
+        world.begin().await;
+        world.pass().await;
+        world
+    }
+
+    /// Adds a user with an account.
+    async fn add(&self, who: &Admitted, uid: u32) {
+        let caller = &who.caller;
+        let user = User {
+            id: caller.user,
+            name: caller.name.clone(),
+            display_name: None,
+            disabled_at: None,
+            external_groups: Vec::new(),
+            groups_at: None,
+            allocated_uid: None,
+            created_at: self.clock.now(),
+            row_version: 1,
+            administrator: caller.administrator,
+        };
+        let identity = LoginIdentity {
+            id: LoginIdentityId::new(),
+            user_id: caller.user,
+            method: SignInMethod::Local,
+            account_key: caller.name.clone(),
+            posix_name_proposals: Vec::new(),
+            password_hash: None,
+            one_time_expires_at: None,
+        };
+        let now = self.clock.now();
+        self.store
+            .create_user(user, identity, vec![], now)
+            .await
+            .unwrap();
+        lock(&self.accounts).insert(caller.user, account(&caller.name, uid));
+    }
+
+    async fn begin(&self) {
+        let ttl = self.config.lifecycle.lease_ttl.std();
+        let lease = self.store.take_lease(InstanceId::new(), ttl, self.now());
+        assert!(lease.await.unwrap().is_some());
+        self.life.begin_run().await.unwrap();
+    }
+
+    /// The program ends and starts again after this time. Nothing that it
+    /// had in memory is left.
+    async fn restart(&mut self, away: Duration) {
+        self.clock.advance(away);
+        self.store.close().await;
+        self.store = open(&self.dir, self.now()).await;
+        // A lease that was not released has to expire.
+        self.clock.advance(self.config.lifecycle.lease_ttl.std());
+        self.life = lifecycle(
+            &self.config,
+            &self.clock,
+            &self.host,
+            &self.script,
+            &self.accounts,
+            &self.store,
+        )
+        .await;
+        self.begin().await;
+    }
+
+    fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    async fn pass(&self) -> bool {
+        let complete = self.life.pass("local").await.unwrap();
+        self.life
+            .passed
+            .send_if_modified(|p| p.insert("local".to_owned()));
+        complete
+    }
+
+    /// Passes during a time, one each half minute as the default has it.
+    async fn passes(&self, during: Duration) {
+        let end = self.now().plus(during);
+        while self.now() < end {
+            self.clock.advance(end.since(self.now()).min(seconds(30)));
+            self.pass().await;
+        }
+    }
+
+    async fn start(&self) -> Session {
+        self.life
+            .start(&self.ana, request(), None, origin())
+            .await
+            .unwrap()
+    }
+
+    /// A session that runs, with its agent connected.
+    async fn running(&self) -> Session {
+        let session = self.start().await;
+        self.drive(session.id).await;
+        let session = self.ready(session.id).await;
+        assert_eq!(session.state, SessionState::Running);
+        session
+    }
+
+    async fn session(&self, id: SessionId) -> Session {
+        self.store.session(id).await.unwrap().unwrap()
+    }
+
+    /// Steps until the worker has nothing to do before a time passes.
+    async fn drive(&self, id: SessionId) -> Session {
+        let mut progress = Progress::default();
+        self.drive_with(id, &mut progress).await;
+        self.session(id).await
+    }
+
+    async fn drive_with(&self, id: SessionId, progress: &mut Progress) -> Next {
+        for _ in 0..50 {
+            let next = self.life.step(id, progress).await.unwrap();
+            if next != Next::Again {
+                return next;
+            }
+        }
+        panic!("the worker does not come to rest");
+    }
+
+    /// Steps during a time, as the worker does: when a step asks for it.
+    async fn work(&self, id: SessionId, during: Duration) -> Session {
+        let end = self.now().plus(during);
+        let mut progress = Progress::default();
+        loop {
+            match self.drive_with(id, &mut progress).await {
+                Next::At(at) if at <= end => {
+                    let wait = at.since(self.now()).max(Duration::from_millis(1));
+                    self.clock.advance(wait);
+                }
+                _ => break,
+            }
+        }
+        self.clock.advance(end.since(self.now()));
+        self.drive_with(id, &mut progress).await;
+        self.session(id).await
+    }
+
+    async fn connect(&self, session: &Session) {
+        self.life
+            .connected(session.id, session.generation)
+            .await
+            .unwrap();
+    }
+
+    async fn say(&self, session: &Session, frame: AgentFrame) {
+        self.life
+            .reported(session.id, session.generation, frame)
+            .await
+            .unwrap();
+    }
+
+    /// The agent connects and the product is ready.
+    async fn ready(&self, id: SessionId) -> Session {
+        let session = self.session(id).await;
+        self.connect(&session).await;
+        let report = ReadyReport {
+            seq: 1,
+            since: self.now(),
+            detail: String::new(),
+        };
+        self.say(&session, AgentFrame::Ready(report)).await;
+        self.session(id).await
+    }
+
+    async fn events(&self, kind: AuditKind) -> Vec<AuditEvent> {
+        let filter = AuditFilter {
+            kinds: vec![kind],
+            ascending: true,
+            ..AuditFilter::default()
+        };
+        let page = Page {
+            after: None,
+            limit: 500,
+        };
+        self.store.audit_events(filter, page).await.unwrap()
+    }
+
+    async fn row(&self, session: &Session, generation: u32) -> SessionObject {
+        let row = self.store.object(session.id, generation).await.unwrap();
+        row.unwrap()
+    }
+
+    async fn sessions(&self) -> Vec<Session> {
+        self.life
+            .sessions_in(SessionState::ALL, None)
+            .await
+            .unwrap()
+    }
+
+    fn count(&self, operation: &str) -> usize {
+        let operations = self.host.operations();
+        operations.iter().filter(|o| **o == operation).count()
+    }
+
+    /// What the host has of this installation.
+    async fn objects(&self) -> Vec<ListedObject> {
+        let installation = self.store.installation_id().await.unwrap();
+        // Past the gate, so that no point of it is used up.
+        let host = FakeHost::launcher(&self.host, "local", installation);
+        Launcher::list(&host, ListScope::Studio)
+            .await
+            .unwrap()
+            .objects
+    }
+
+    /// Puts an object there that names a session of this installation.
+    async fn plant(&self, name: &ObjectName, session_id: SessionId) -> String {
+        let labels = Labels {
+            installation_id: self.store.installation_id().await.unwrap(),
+            session_id,
+            generation: name.generation(),
+        };
+        self.host.plant(name, labels, self.now())
+    }
+}
+
+async fn lifecycle(
+    config: &Arc<Config>,
+    clock: &Arc<FakeClock>,
+    host: &FakeHost,
+    script: &Arc<Script>,
+    accounts: &Arc<Mutex<HashMap<UserId, PosixIdentity>>>,
+    store: &Arc<SqliteStore>,
+) -> Arc<Lifecycle> {
+    let installation = store.installation_id().await.unwrap();
+    let mut backends = Backends::default();
+    for backend in &config.backends {
+        let gate = Gate {
+            inner: host.launcher(&backend.name, installation),
+            script: script.clone(),
+        };
+        backends.insert(&backend.name, Arc::new(gate));
+    }
+    let catalogue = Catalogue::new(config.clone());
+    catalogue.assume_installed();
+    let parts = Parts {
+        config: config.clone(),
+        store: store.clone(),
+        clock: clock.clone(),
+        accounts: Accounts::new(
+            config.clone(),
+            store.clone(),
+            clock.clone(),
+            Arc::new(Nobody),
+        ),
+        backends,
+        catalogue: Arc::new(catalogue),
+        agents: Arc::new(Agents::new(config.clone(), store.clone(), clock.clone())),
+    };
+    let people = Known {
+        store: store.clone(),
+        accounts: accounts.clone(),
+    };
+    Arc::new(Lifecycle::over(parts, Arc::new(people)))
+}
+
+fn account(name: &str, uid: u32) -> PosixIdentity {
+    PosixIdentity {
+        uid,
+        gid: uid,
+        groups: vec![uid],
+        name: name.to_owned(),
+        home: PathBuf::from(format!("/home/{name}")),
+        shell: PathBuf::from("/bin/bash"),
+    }
+}
+
+fn admitted(name: &str, administrator: bool) -> Admitted {
+    Admitted {
+        caller: Caller {
+            user: UserId::new(),
+            name: name.to_owned(),
+            groups: Vec::new(),
+            administrator,
+            credential: Credential::Browser {
+                auth_time: Timestamp::from_millis(0),
+            },
+        },
+        sign_in: None,
+        token: None,
+    }
+}
+
+fn origin() -> Origin {
+    Origin {
+        address: std::net::Ipv4Addr::LOCALHOST.into(),
+        request_id: RequestId::new(),
+    }
+}
+
+fn request() -> StartSession {
+    StartSession {
+        session_type: Some("terminal".to_owned()),
+        environment: Environment::Preset {
+            name: "team".to_owned(),
+        },
+        resource_profile: None,
+        backend: None,
+        home: None,
+    }
+}
+
+fn exit(code: i32) -> AgentFrame {
+    AgentFrame::Exit(ExitReport {
+        seq: 2,
+        code: Some(code),
+        signal: None,
+        reason: None,
+    })
+}
+
+fn agent_line(text: &str) -> AgentFrame {
+    AgentFrame::Log(LogReport {
+        seq: 3,
+        source: AgentLogSource::Agent,
+        stream: AgentLogStream::Log,
+        lines: vec![text.to_owned()],
+    })
+}

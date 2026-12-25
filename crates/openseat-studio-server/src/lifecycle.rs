@@ -22,6 +22,8 @@ mod reports;
 mod requests;
 mod run;
 mod startup_log;
+#[cfg(test)]
+mod tests;
 mod worker;
 
 pub use dry_run::{BackendRun, Counts, DryFinding, DryRun, dry_run};

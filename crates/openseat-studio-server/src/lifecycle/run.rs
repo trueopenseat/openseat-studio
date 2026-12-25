@@ -57,10 +57,11 @@ impl Lifecycle {
                 }
             };
             self.end_run();
+            // This touches the lease only while it is still this one.
+            if let Err(error) = self.release(lease).await {
+                tracing::warn!(%error, "the lease was not released and has to expire");
+            }
             if matches!(end, End::Asked) {
-                if let Err(error) = self.release(lease).await {
-                    tracing::warn!(%error, "the lease was not released and has to expire");
-                }
                 break;
             }
             tracing::error!(
@@ -123,7 +124,8 @@ impl Lifecycle {
         loop {
             tokio::select! {
                 () = tokio::time::sleep(ttl / 3) => {}
-                () = self.lost.notified() => return,
+                // The renewal says whether it is so. The word may be old.
+                () = self.lost.notified() => {}
             }
             let began = Instant::now();
             let renewal = self.parts.store.renew_lease(lease.clone(), ttl, self.now());
