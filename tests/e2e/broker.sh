@@ -71,7 +71,6 @@ gives "e2e-ada\\u0000x" right-ada auth.invalid_credentials
 judged e2e-ada ok
 judged e2e-old ok
 judged e2e-expired identity.account_expired
-judged e2e-nobody-has-this identity.no_account
 log=$(journalctl -u $service --since "$since" -o cat)
 for name in PAM_SUCCESS PAM_AUTH_ERR PAM_ACCT_EXPIRED PAM_NEW_AUTHTOK_REQD; do has "the log" $name "$log"; done
 if journalctl --since "$since" -o cat | grep -E 'right-(ada|old|expired|root)|wrong-(one|two|three|four|five)'; then
@@ -145,6 +144,10 @@ if [ -n "$sss" ]; then mv "$sss" "$sss.e2e"; fi
 passes e2e-ada
 gives e2e-ada wrong auth.invalid_credentials
 gives e2e-nobody-has-this wrong auth.invalid_credentials
+judged e2e-ada ok
+# Nobody but SSSD knows that there is no such account. Without it pam_deny is
+# what answers, and its result is that of a locked one.
+judged e2e-nobody-has-this identity.account_locked
 if [ -n "$sss" ]; then mv "$sss.e2e" "$sss"; fi
 # pam_debug stands for a pam_sss that finds no service behind it.
 cp "$work/stack" $stack
