@@ -856,7 +856,10 @@ mod tests {
             mode: "0400".into(),
             content: content.into(),
         };
-        assert_eq!(off.files, [file(r#"{"chat.disableAIFeatures": true}"#)]);
+        let content = off.files[0].content.as_str();
+        assert_eq!(off.files, [file(content)]);
+        let settings: serde_json::Value = serde_json::from_str(content).unwrap();
+        assert_eq!(settings["chat.disableAIFeatures"], true);
         assert_eq!(on.files, [file("{}")]);
         assert!(!off.command.iter().any(|a| a.contains("agent-host")));
         assert_eq!(

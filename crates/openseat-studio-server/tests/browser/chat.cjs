@@ -49,6 +49,7 @@ run([new URL(origin).hostname, `*.${content}`], async (browser, out, step) => {
   await step(chat ? 'the chat is there' : 'there is no chat', async () => {
     const view = page.locator('.interactive-session, .chat-widget, .chat-setup-view');
     assert.equal((await view.count()) > 0, chat, 'the panel');
+    assert.equal(await page.locator('.part.auxiliarybar').isVisible(), chat, 'the side bar');
     const names = await commands('chat');
     if (chat) {
       assert.ok(names.some((n) => n.startsWith('Chat: Open Chat')) || names.length > 5, names.join());

@@ -45,7 +45,8 @@ version = ["code-server", "--version"]
 settings_file = "{local_state}/code-server/Machine/settings.json"
 
 [ai_chat.off]
-settings = '{"chat.disableAIFeatures": true}'
+# The second setting closes the side bar, which only the chat fills.
+settings = '{"chat.disableAIFeatures": true, "workbench.secondarySideBar.defaultVisibility": "hidden"}'
 
 [ai_chat.on]
 settings = '{}'
