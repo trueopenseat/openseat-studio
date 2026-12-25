@@ -164,7 +164,9 @@ repository! {
     trait Sessions {
         /// Adds a session with its first object row and its first event
         /// (T1). The cap of the owner is counted in the same transaction and
-        /// is `session.limit_reached`.
+        /// is `session.limit_reached`. A kept answer that stands already for
+        /// its key is `request.idempotency_conflict`: another request with the
+        /// key came first.
         fn create_session(new: NewSession, events: Events, now: Timestamp) -> ();
         /// One session.
         fn session(id: SessionId) -> Option<Session>;
@@ -183,7 +185,8 @@ repository! {
         fn objects(session: SessionId) -> Vec<SessionObject>;
         /// Every object row of a backend that is not removed.
         fn live_objects(backend: String) -> Vec<(Session, SessionObject)>;
-        /// Changes the object row of an older generation.
+        /// Changes the object row of a generation and leaves the session row
+        /// as it is.
         fn change_object(session: SessionId, change: ObjectChange, now: Timestamp) -> ();
         /// Replaces the start-up tail of a generation.
         fn put_startup_log(log: StartupLog) -> ();
@@ -191,10 +194,9 @@ repository! {
         fn startup_log(session: SessionId, generation: u32) -> Option<StartupLog>;
         /// Every finding of the reconcile passes.
         fn findings() -> Vec<Finding>;
-        /// Adds or replaces findings.
-        fn put_findings(findings: Vec<Finding>) -> ();
-        /// Forgets findings, by key and class.
-        fn drop_findings(keys: Vec<(String, String)>) -> ();
+        /// Adds or replaces findings and forgets others, by key and class,
+        /// with the events of both.
+        fn change_findings(put: Vec<Finding>, drop: Vec<(String, String)>, events: Events, now: Timestamp) -> ();
     }
 
     /// The secrets of agents, by hash.
@@ -227,8 +229,9 @@ repository! {
     trait Idempotency {
         /// The answer of a key that has not expired.
         fn kept_answer(principal: UserId, operation: String, key: String, now: Timestamp) -> Option<KeptAnswer>;
-        /// Keeps an answer.
-        fn keep_answer(kept: KeptAnswer) -> ();
+        /// Keeps an answer. `false` where one stands already for the key: the
+        /// first answer stands.
+        fn keep_answer(kept: KeptAnswer, now: Timestamp) -> bool;
     }
 }
 

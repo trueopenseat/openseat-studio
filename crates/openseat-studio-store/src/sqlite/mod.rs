@@ -153,7 +153,6 @@ impl SqliteStore {
     /// [`Self::begin`] for a change of the lifecycle or of an agent: a store
     /// that lost its lease changes nothing and says `store.lease_held`
     /// (RECN-02 rule 6).
-    #[allow(dead_code)] // The queries of sessions and agents use it.
     pub(crate) async fn begin_under_lease(&self) -> Result<Transaction<'static, Sqlite>> {
         let mut tx = self.begin().await?;
         let held: Option<i64> = sqlx::query_scalar("SELECT epoch FROM leases WHERE epoch = ?")

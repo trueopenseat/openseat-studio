@@ -1,0 +1,583 @@
+use super::super::tests::{Dir, NOW, TTL};
+use super::*;
+use crate::model::{KeptAnswer, SessionChange};
+use crate::repo::{Idempotency, Installation};
+use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
+use openseat_studio_types::id::InstanceId;
+use openseat_studio_types::identity::IdentitySource;
+use openseat_studio_types::launcher::HomeSpec;
+use openseat_studio_types::session::{Environment, SessionSpec};
+use std::time::Duration;
+
+const SYSTEM: EventActor = EventActor {
+    kind: LifecycleActor::System,
+    id: None,
+};
+
+fn reason(code: Reason) -> StateReason {
+    StateReason {
+        code,
+        detail: code.sentence().to_owned(),
+    }
+}
+
+fn person(id: UserId) -> EventActor {
+    EventActor {
+        kind: LifecycleActor::User,
+        id: Some(id),
+    }
+}
+
+fn new_session(owner: UserId, cap: Option<u32>) -> NewSession {
+    let id = SessionId::new();
+    let handle = Handle::random().unwrap();
+    let session = Session {
+        id,
+        spec: SessionSpec {
+            owner,
+            session_type: "terminal".into(),
+            environment: Environment::Preset {
+                name: "plain".into(),
+            },
+            resource_profile: "small".into(),
+            backend: "local".into(),
+            identity_source: IdentitySource::Host,
+            home: HomeSpec::User,
+        },
+        state: SessionState::Pending,
+        reason: reason(Reason::Queued),
+        generation: 1,
+        intent: Intent::Start,
+        intent_at: Some(NOW),
+        intent_actor: Some(person(owner)),
+        intent_attempts: 0,
+        intent_last_error: None,
+        created_at: NOW,
+        state_changed_at: NOW,
+        row_version: 1,
+        handle: handle.clone(),
+    };
+    NewSession {
+        object: SessionObject {
+            session_id: id,
+            generation: 1,
+            backend: "local".into(),
+            object_name: handle.object_name(1),
+            nonce: None,
+            needs: Vec::new(),
+            status: ObjectRowStatus::Creating,
+            identity: None,
+            created_at: NOW,
+            removed_at: None,
+        },
+        event: SessionEvent {
+            id: SessionEventId::new(),
+            session_id: id,
+            at: NOW,
+            from_state: None,
+            to_state: SessionState::Pending,
+            reason: Reason::Queued,
+            actor: person(owner),
+            generation: 1,
+        },
+        session,
+        cap,
+        kept: None,
+    }
+}
+
+fn change(session: &Session, step: Step, actor: EventActor) -> SessionChange {
+    SessionChange {
+        id: session.id,
+        row_version: session.row_version,
+        step,
+        actor,
+        event_id: SessionEventId::new(),
+        intent: None,
+        object: None,
+        end_content_access: None,
+        revoke_agent: false,
+    }
+}
+
+fn event(kind: AuditKind) -> Events {
+    vec![NewAuditEvent::new(kind, Actor::SYSTEM, Outcome::Success)]
+}
+
+async fn count(store: &SqliteStore, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql)
+        .fetch_one(&store.readers)
+        .await
+        .unwrap()
+}
+
+async fn leased(dir: &Dir) -> SqliteStore {
+    let store = dir.open().await.unwrap();
+    store
+        .take_lease(InstanceId::new(), TTL, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+}
+
+/// Moves a session, and fails the test where the store does not.
+async fn go(
+    store: &SqliteStore,
+    session: &Session,
+    t: Transition,
+    why: Reason,
+    kind: LifecycleActor,
+) -> Session {
+    let actor = match kind {
+        LifecycleActor::User | LifecycleActor::Administrator => EventActor {
+            kind,
+            id: Some(session.spec.owner),
+        },
+        _ => EventActor { kind, id: None },
+    };
+    let step = Step::Transition(t, reason(why));
+    store
+        .change_session(change(session, step, actor), vec![], NOW)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn created(store: &SqliteStore, owner: UserId) -> Session {
+    let new = new_session(owner, None);
+    let session = new.session.clone();
+    store.create_session(new, vec![], NOW).await.unwrap();
+    session
+}
+
+/// AT-SESS-02-1: what was written comes back after a restart, with its
+/// object, its history and its event.
+#[tokio::test]
+async fn a_session_is_read_as_it_was_written() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let new = new_session(UserId::new(), None);
+    store
+        .create_session(new.clone(), event(AuditKind::SessionLaunched), NOW)
+        .await
+        .unwrap();
+    store.close().await;
+
+    let store = dir.open().await.unwrap();
+    let id = new.session.id;
+    assert_eq!(store.session(id).await.unwrap().unwrap(), new.session);
+    let by_handle = store.session_of_handle(new.session.handle.clone()).await;
+    assert_eq!(by_handle.unwrap().unwrap(), new.session);
+    assert_eq!(store.objects(id).await.unwrap(), [new.object.clone()]);
+    assert_eq!(store.session_events(id).await.unwrap(), [new.event]);
+    let live = store.live_objects("local".into()).await.unwrap();
+    assert_eq!(live, [(new.session, new.object)]);
+    assert!(store.live_objects("other".into()).await.unwrap().is_empty());
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM audit_events").await, 1);
+    assert!(store.session(SessionId::new()).await.unwrap().is_none());
+    store.close().await;
+}
+
+/// SOPS-01: two starts at once cannot both take the last place.
+#[tokio::test]
+async fn the_cap_holds_when_two_starts_race() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let owner = UserId::new();
+    let (a, b) = tokio::join!(
+        store.create_session(new_session(owner, Some(1)), vec![], NOW),
+        store.create_session(new_session(owner, Some(1)), vec![], NOW),
+    );
+    assert_eq!(u8::from(a.is_ok()) + u8::from(b.is_ok()), 1);
+    let error = a.err().or(b.err()).unwrap();
+    assert_eq!(error.code, ErrorCode::SessionLimitReached);
+    // The cap is one of a person, and a stopped session does not count.
+    store
+        .create_session(new_session(UserId::new(), Some(1)), vec![], NOW)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET state = 'stopped'")
+        .execute(&store.writer)
+        .await
+        .unwrap();
+    store
+        .create_session(new_session(owner, Some(1)), vec![], NOW)
+        .await
+        .unwrap();
+    store.close().await;
+}
+
+/// API-03: the kept answer and the session stand or fall together, and the
+/// first answer of a key stands until it expires.
+#[tokio::test]
+async fn a_key_starts_one_session() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let owner = UserId::new();
+    let keyed = |digest: &str| {
+        let mut new = new_session(owner, None);
+        new.kept = Some(KeptAnswer {
+            principal: owner,
+            operation: "session.start".into(),
+            key: "k".into(),
+            request_digest: digest.into(),
+            answer: serde_json::json!({"id": new.session.id}),
+            expires_at: NOW.plus(Duration::from_secs(60)),
+        });
+        new
+    };
+    let first = keyed("one");
+    store
+        .create_session(first.clone(), vec![], NOW)
+        .await
+        .unwrap();
+    let error = store
+        .create_session(keyed("two"), vec![], NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RequestIdempotencyConflict);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM sessions").await, 1);
+    let kept = |now| store.kept_answer(owner, "session.start".into(), "k".into(), now);
+    assert_eq!(kept(NOW).await.unwrap(), first.kept);
+    assert!(!store.keep_answer(first.kept.unwrap(), NOW).await.unwrap());
+
+    let later = NOW.plus(Duration::from_secs(60));
+    assert!(kept(later).await.unwrap().is_none());
+    store
+        .create_session(keyed("three"), vec![], later)
+        .await
+        .unwrap();
+    store.close().await;
+}
+
+/// LIFE-05: of two decisions on one version, one is written.
+#[tokio::test]
+async fn a_change_on_an_old_version_does_nothing() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let session = created(&store, UserId::new()).await;
+    let step = Step::Transition(Transition::T2, reason(Reason::CreatingSession));
+    let one = || {
+        store.change_session(
+            change(&session, step.clone(), SYSTEM),
+            event(AuditKind::SessionFailed),
+            NOW,
+        )
+    };
+    let (a, b) = tokio::join!(one(), one());
+    let answers = [a.unwrap(), b.unwrap()];
+    assert_eq!(answers.iter().flatten().count(), 1);
+    let now = store.session(session.id).await.unwrap().unwrap();
+    assert_eq!(now.state, SessionState::Starting);
+    assert_eq!(now.intent, Intent::Start);
+    assert_eq!(now.row_version, 2);
+    assert_eq!(store.session_events(session.id).await.unwrap().len(), 2);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM audit_events").await, 1);
+    store.close().await;
+}
+
+/// AT-SESS-05: the store asks the table itself, and a refusal writes nothing.
+#[tokio::test]
+async fn the_store_refuses_what_the_table_does_not_hold() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let session = created(&store, UserId::new()).await;
+    for step in [
+        Step::Transition(Transition::T4, reason(Reason::Ready)),
+        Step::Transition(Transition::T2, reason(Reason::Ready)),
+        Step::Reason(reason(Reason::PreparingHome)),
+    ] {
+        let refused = store
+            .change_session(change(&session, step, SYSTEM), vec![], NOW)
+            .await;
+        assert!(refused.is_err());
+    }
+    assert_eq!(store.session(session.id).await.unwrap().unwrap(), session);
+    assert_eq!(store.session_events(session.id).await.unwrap().len(), 1);
+    store.close().await;
+}
+
+/// RECN-02: an instance whose lease another one took writes nothing.
+#[tokio::test]
+async fn a_lost_lease_stops_every_write() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let session = created(&store, UserId::new()).await;
+    sqlx::query("UPDATE leases SET epoch = epoch + 1")
+        .execute(&store.writer)
+        .await
+        .unwrap();
+    let step = Step::Transition(Transition::T2, reason(Reason::CreatingSession));
+    let codes = [
+        store
+            .change_session(change(&session, step, SYSTEM), vec![], NOW)
+            .await
+            .unwrap_err()
+            .code,
+        store
+            .create_session(new_session(UserId::new(), None), vec![], NOW)
+            .await
+            .unwrap_err()
+            .code,
+        store
+            .change_object(session.id, ObjectChange::default(), NOW)
+            .await
+            .unwrap_err()
+            .code,
+        store
+            .change_findings(vec![], vec![], vec![], NOW)
+            .await
+            .unwrap_err()
+            .code,
+    ];
+    assert_eq!(codes, [ErrorCode::StoreLeaseHeld; 4]);
+    assert_eq!(store.session(session.id).await.unwrap().unwrap(), session);
+    store.close().await;
+}
+
+/// LIFE-05: the generation, the object rows, the secrets and the tails move
+/// with the transition that means them.
+#[tokio::test]
+async fn a_resume_starts_a_new_generation() {
+    use LifecycleActor as A;
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let mut session = created(&store, UserId::new()).await;
+    let id = session.id;
+    let tail = |generation| StartupLog {
+        session_id: id,
+        generation,
+        tail: serde_json::json!([{"text": "x"}]),
+        truncated: false,
+        updated_at: NOW,
+    };
+    store.put_startup_log(tail(1)).await.unwrap();
+    store
+        .seed(
+            "INSERT INTO agent_credentials (id, session_id, generation, kind, secret_hash, lookup, expires_at)
+             SELECT 'c', id, 1, 'launch', x'00', x'00', 9 FROM sessions",
+        )
+        .await
+        .unwrap();
+    session = go(
+        &store,
+        &session,
+        Transition::T2,
+        Reason::CreatingSession,
+        A::System,
+    )
+    .await;
+    let mut present = change(&session, Step::Same, SYSTEM);
+    present.object = Some(ObjectChange {
+        generation: 1,
+        nonce: Some("n1".into()),
+        status: Some(ObjectRowStatus::Present),
+        ..ObjectChange::default()
+    });
+    session = store
+        .change_session(present, vec![], NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    // A nonce that is recorded is never replaced.
+    let other = ObjectChange {
+        generation: 1,
+        nonce: Some("n2".into()),
+        ..ObjectChange::default()
+    };
+    store.change_object(session.id, other, NOW).await.unwrap();
+    session = go(
+        &store,
+        &session,
+        Transition::T5,
+        Reason::StartTimeout,
+        A::System,
+    )
+    .await;
+    assert_eq!((session.intent, session.intent_at), (Intent::None, None));
+
+    session = go(
+        &store,
+        &session,
+        Transition::T15,
+        Reason::CreatingSession,
+        A::User,
+    )
+    .await;
+    assert_eq!((session.generation, session.intent), (2, Intent::Start));
+    let rows = store.objects(session.id).await.unwrap();
+    assert_eq!(rows[0].nonce.as_deref(), Some("n1"));
+    assert_eq!(rows[0].status, ObjectRowStatus::Stale);
+    assert_eq!(rows[1].status, ObjectRowStatus::Creating);
+    assert_eq!(rows[1].object_name, session.handle.object_name(2));
+    let live = "SELECT COUNT(*) FROM agent_credentials WHERE revoked_at IS NULL";
+    assert_eq!(count(&store, live).await, 0);
+
+    for generation in 2..=6 {
+        store.put_startup_log(tail(generation)).await.unwrap();
+        session = go(
+            &store,
+            &session,
+            Transition::T5,
+            Reason::StartTimeout,
+            A::System,
+        )
+        .await;
+        session = go(
+            &store,
+            &session,
+            Transition::T15,
+            Reason::CreatingSession,
+            A::User,
+        )
+        .await;
+    }
+    // Generation 7 and the four before it.
+    store.put_startup_log(tail(2)).await.unwrap();
+    assert!(store.startup_log(session.id, 2).await.unwrap().is_none());
+    assert_eq!(
+        store.startup_log(session.id, 3).await.unwrap().unwrap(),
+        tail(3)
+    );
+    store.close().await;
+}
+
+/// LIFE-05: a stop and a delete mark the objects before the launcher is
+/// called, and only a delete by the Studio may say that they are gone.
+#[tokio::test]
+async fn a_forced_delete_leaves_the_object_rows() {
+    use LifecycleActor as A;
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    for (actor, left) in [
+        (A::System, ObjectRowStatus::Removed),
+        (A::Administrator, ObjectRowStatus::Removing),
+    ] {
+        let s = created(&store, UserId::new()).await;
+        let log = StartupLog {
+            session_id: s.id,
+            generation: 1,
+            tail: serde_json::json!([]),
+            truncated: false,
+            updated_at: NOW,
+        };
+        store.put_startup_log(log.clone()).await.unwrap();
+        let s = go(
+            &store,
+            &s,
+            Transition::T16,
+            Reason::DeleteRequested,
+            A::User,
+        )
+        .await;
+        assert_eq!(s.intent, Intent::Delete);
+        let row = store.object(s.id, 1).await.unwrap().unwrap();
+        assert_eq!(row.status, ObjectRowStatus::Removing);
+        let s = go(&store, &s, Transition::T17, Reason::Deleted, actor).await;
+        let row = store.object(s.id, 1).await.unwrap().unwrap();
+        assert_eq!(row.status, left);
+        assert_eq!(row.removed_at.is_some(), actor == A::System);
+        // The tail goes with the session, and a late copy does not return.
+        store.put_startup_log(log).await.unwrap();
+        assert!(store.startup_log(s.id, 1).await.unwrap().is_none());
+    }
+    store.close().await;
+}
+
+#[tokio::test]
+async fn attempts_are_counted_without_a_row_of_the_history() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let s = created(&store, UserId::new()).await;
+    let mut failed = change(&s, Step::Same, SYSTEM);
+    failed.intent = Some(IntentChange {
+        intent: Intent::Start,
+        at: None,
+        actor: None,
+        attempts: 1,
+        last_error: None,
+    });
+    let s = store
+        .change_session(failed.clone(), vec![], NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((s.intent_attempts, s.intent_at), (1, Some(NOW)));
+    assert_eq!(store.session_events(s.id).await.unwrap().len(), 1);
+    // The counters of another intent do not fit the session.
+    failed.row_version = s.row_version;
+    failed.intent.as_mut().unwrap().intent = Intent::Delete;
+    assert!(store.change_session(failed, vec![], NOW).await.is_err());
+    store.close().await;
+}
+
+#[tokio::test]
+async fn a_list_is_newest_first_and_filtered() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let owner = UserId::new();
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        ids.push(created(&store, owner).await.id);
+    }
+    created(&store, UserId::new()).await;
+    ids.sort_by_key(|id| std::cmp::Reverse(id.to_string()));
+    let list = |filter: SessionFilter, after, limit| {
+        let store = &store;
+        async move {
+            let page = Page { after, limit };
+            let found = store.sessions(filter, page).await.unwrap();
+            found.into_iter().map(|s| s.id).collect::<Vec<_>>()
+        }
+    };
+    let mine = SessionFilter {
+        owner: Some(owner),
+        ..SessionFilter::default()
+    };
+    assert_eq!(list(mine.clone(), None, 2).await, ids[..2]);
+    assert_eq!(list(mine.clone(), Some(ids[1]), 2).await, ids[2..]);
+    assert_eq!(list(SessionFilter::default(), None, 9).await.len(), 4);
+    let full = SessionFilter {
+        states: vec![SessionState::Pending, SessionState::Failed],
+        backend: Some("local".into()),
+        session_type: Some("terminal".into()),
+        ..mine.clone()
+    };
+    assert_eq!(list(full.clone(), None, 9).await, ids);
+    let none = SessionFilter {
+        session_type: Some("other".into()),
+        ..full
+    };
+    assert!(list(none, None, 9).await.is_empty());
+    store.close().await;
+}
+
+#[tokio::test]
+async fn findings_change_with_their_events() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let finding = |listings_seen| Finding {
+        key: "local/s-x-g1".into(),
+        class: "orphan".into(),
+        first_seen_at: NOW,
+        last_seen_at: NOW,
+        listings_seen,
+        removing_since: None,
+    };
+    for seen in 1..=2 {
+        store
+            .change_findings(vec![finding(seen)], vec![], vec![], NOW)
+            .await
+            .unwrap();
+        assert_eq!(store.findings().await.unwrap(), [finding(seen)]);
+    }
+    let gone = vec![("local/s-x-g1".into(), "orphan".into())];
+    store
+        .change_findings(vec![], gone, event(AuditKind::SessionOrphanRemoved), NOW)
+        .await
+        .unwrap();
+    assert!(store.findings().await.unwrap().is_empty());
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM audit_events").await, 1);
+    store.close().await;
+}

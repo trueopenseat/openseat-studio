@@ -273,8 +273,21 @@ pub struct ObjectChange {
 }
 
 /// A change of a session row. The store asks the table of transitions
-/// (LIFE-02) again inside the transaction, raises `row_version`, and writes
+/// (LIFE-03) again inside the transaction, raises `row_version`, and writes
 /// the row of the history.
+///
+/// What a transition means for the other rows is done here, so that no caller
+/// can forget it:
+///
+/// - the intent becomes the one of the new state, and `none` in a state in
+///   which nothing is in progress;
+/// - a stop or a delete marks every object row that is not removed
+///   `removing`, and its end (T8, and T17 by the Studio) marks them
+///   `removed`. A forced T17 leaves them as they are;
+/// - T15 marks the older object rows `stale`, adds the row of the new
+///   generation, revokes the secrets of the old one and deletes the start-up
+///   tails that are too old;
+/// - T17 deletes every start-up tail of the session.
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
 pub struct SessionChange {
@@ -284,11 +297,14 @@ pub struct SessionChange {
     pub step: Step,
     pub actor: EventActor,
     pub event_id: SessionEventId,
+    /// With a transition that begins an operation: its time and actor, where
+    /// they are not the ones of this change. Otherwise the new counters.
     pub intent: Option<IntentChange>,
+    /// With T15 the new row: `needs` and `identity` of the new generation.
     pub object: Option<ObjectChange>,
     /// Why the content cookies of the session end, where they do.
     pub end_content_access: Option<String>,
-    /// Whether the credentials of the current generation are revoked.
+    /// Whether every secret of an agent of the session is revoked.
     pub revoke_agent: bool,
 }
 
@@ -298,13 +314,14 @@ pub enum Step {
     /// A transition of the table. T15 raises the generation, adds its object
     /// row and deletes the start-up tails that are too old.
     Transition(Transition, StateReason),
-    /// Another reason in the same state: a step of a start.
+    /// Another reason in the same state: a step of a start, or another detail
+    /// of the same reason. Only the first adds a row to the history.
     Reason(StateReason),
     /// The state stays and only the intent or the object changes.
     Same,
 }
 
-/// Another intent of a session.
+/// Another intent of a session, or other counters of the same one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct IntentChange {

@@ -3,21 +3,22 @@ use crate::repo::{Audit, Installation, Users};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::id::InstanceId;
 
-const NOW: Timestamp = Timestamp::from_millis(1_000_000);
-const TTL: Duration = Duration::from_secs(30);
+pub(super) const NOW: Timestamp = Timestamp::from_millis(1_000_000);
+pub(super) const TTL: Duration = Duration::from_secs(30);
 
-struct Dir(PathBuf);
+/// A directory of its own, removed at the end.
+pub(super) struct Dir(PathBuf);
 
 impl Dir {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("studio-store-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir(&dir).unwrap();
         Self(dir)
     }
-    fn file(&self) -> PathBuf {
+    pub(super) fn file(&self) -> PathBuf {
         self.0.join("studio.db")
     }
-    async fn open(&self) -> Result<SqliteStore> {
+    pub(super) async fn open(&self) -> Result<SqliteStore> {
         SqliteStore::open(&self.file(), Duration::from_secs(5), NOW).await
     }
 }
