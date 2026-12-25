@@ -297,7 +297,7 @@ pub(crate) mod tests {
         assert_eq!(put(FileRule::Unmerge), None);
         assert_eq!(put(FileRule::Unmerge), None);
 
-        std::fs::write(&path, r#"{"theirs": [1], "chat": true}"#).unwrap();
+        edit(&path, r#"{"theirs": [1], "chat": true}"#);
         let (both, _) = put(FileRule::Merge).unwrap();
         let expected = json(r#"{"theirs": [1], "chat": false, "mark": "\u0000"}"#);
         assert_eq!(json(&both), expected);
@@ -306,14 +306,20 @@ pub(crate) mod tests {
 
         // What is not ours stays to the letter.
         for theirs in ["{\"chat\":false}", "// a word\n{}", ""] {
-            std::fs::write(&path, theirs).unwrap();
+            edit(&path, theirs);
             assert_eq!(put(FileRule::Unmerge).unwrap().0, theirs);
         }
         // With comments it cannot be merged, and is kept beside.
-        std::fs::write(&path, "// a word\n{}").unwrap();
+        edit(&path, "// a word\n{}");
         assert_eq!(json(&put(FileRule::Merge).unwrap().0), json(ours));
         let old = std::fs::read_to_string(path.with_file_name("settings.json.old"));
         assert_eq!(old.unwrap(), "// a word\n{}");
+    }
+
+    /// What an editor does with a read-only file when a person overwrites it.
+    fn edit(path: &Path, content: &str) {
+        let _ = std::fs::remove_file(path);
+        std::fs::write(path, content).unwrap();
     }
 
     /// A directory that goes with the test.
