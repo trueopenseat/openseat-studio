@@ -261,5 +261,11 @@ async fn a_backend_that_hangs_holds_up_no_other() {
     assert_eq!(failed.reason.code, Reason::AgentUnreachable);
     let running = world.session(hanging.id).await;
     assert_eq!(running.state, SessionState::Running);
+    // The check of the one asks nothing of the other.
+    let check = world.life.check_agents("other");
+    tokio::time::timeout(seconds(5), check)
+        .await
+        .unwrap()
+        .unwrap();
     program.abort();
 }
