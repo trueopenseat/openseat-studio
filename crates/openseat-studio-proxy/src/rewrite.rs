@@ -389,7 +389,7 @@ mod tests {
         ]);
         let mut left: Vec<&str> = map.keys().map(HeaderName::as_str).collect();
         left.sort_unstable();
-        assert_eq!(left, ["my_own_header", REQUEST_ID.as_str(), "x-openseat"]);
+        assert_eq!(left, ["my_own_header", "x-openseat", REQUEST_ID.as_str()]);
         assert_eq!(all(&map, "my_own_header"), ["kept"]);
         assert!(RequestId::parse(all(&map, REQUEST_ID.as_str())[0]).is_ok());
     }
@@ -412,7 +412,7 @@ mod tests {
         ]);
         let mut left: Vec<&str> = map.keys().map(HeaderName::as_str).collect();
         left.sort_unstable();
-        assert_eq!(left, [REQUEST_ID.as_str(), "x-kept"]);
+        assert_eq!(left, ["x-kept", REQUEST_ID.as_str()]);
     }
 
     /// AT-PRXY-03-4.

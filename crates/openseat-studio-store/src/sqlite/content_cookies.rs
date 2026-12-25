@@ -1,15 +1,15 @@
 //! Rights to session hosts.
 
+use super::sessions::session_of;
 use super::{SqliteStore, db, finish};
 use crate::model::{ContentAccess, ContentCookie, ContentQuery, SignInSession, User};
 use crate::repo::{ContentCookies, Events, unavailable};
+use openseat_studio_types::Timestamp;
 use openseat_studio_types::authz::Role;
 use openseat_studio_types::error::Result;
 use openseat_studio_types::id::{SessionId, SignInSessionId, UserId};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::SecretHash;
-use openseat_studio_types::session::{Intent, Session, SessionState};
-use openseat_studio_types::{Handle, Timestamp};
 use serde::de::DeserializeOwned;
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Row, Sqlite};
@@ -33,13 +33,6 @@ fn json<T: DeserializeOwned>(row: &SqliteRow, name: &str) -> Result<T> {
     serde_json::from_str(get(row, name)?).map_err(unavailable)
 }
 
-fn maybe_json<T: DeserializeOwned>(row: &SqliteRow, name: &str) -> Result<Option<T>> {
-    get::<Option<&str>>(row, name)?
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(unavailable)
-}
-
 /// A stored word of a closed set.
 fn known<T>(found: Option<T>) -> Result<T> {
     found.ok_or_else(|| unavailable("a stored word is not known"))
@@ -57,25 +50,6 @@ fn cookie_of(row: &SqliteRow) -> Result<ContentCookie> {
         expires_at: time(row, "expires_at")?,
         revoked_at: maybe_time(row, "revoked_at")?,
         revoked_cause: get(row, "revoked_cause")?,
-    })
-}
-
-fn session_of(row: &SqliteRow) -> Result<Session> {
-    Ok(Session {
-        id: SessionId::parse(get(row, "id")?).map_err(unavailable)?,
-        handle: Handle::parse(get(row, "handle")?).map_err(unavailable)?,
-        spec: json(row, "spec")?,
-        state: known(SessionState::from_word(get(row, "state")?))?,
-        reason: json(row, "state_reason")?,
-        generation: get(row, "generation")?,
-        intent: known(Intent::from_word(get(row, "intent")?))?,
-        intent_at: maybe_time(row, "intent_at")?,
-        intent_actor: maybe_json(row, "intent_actor")?,
-        intent_attempts: get(row, "intent_attempts")?,
-        intent_last_error: maybe_json(row, "intent_last_error")?,
-        created_at: time(row, "created_at")?,
-        state_changed_at: time(row, "state_changed_at")?,
-        row_version: get(row, "row_version")?,
     })
 }
 
