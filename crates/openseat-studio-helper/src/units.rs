@@ -6,7 +6,18 @@
 //! that failed. One stop can spend `TimeoutStopSec` more than once, so
 //! [`Units::stop`] answers in time that the unit still stops.
 
-use openseat_studio_types::error::{Error, Result};
+mod bus;
+mod canary;
+mod evidence;
+mod facts;
+mod host;
+mod journal;
+mod template;
+
+pub use canary::{QUERY, query};
+
+use host::Host;
+use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::helper::{Attempts, Ended, HostFacts, Lines, Probe, Resources};
 use openseat_studio_types::identity::PosixIdentity;
@@ -15,6 +26,7 @@ use openseat_studio_types::launcher::{
 };
 use openseat_studio_types::{Timestamp, id::InstallationId};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// What a session does not reach by default: link-local addresses and the
@@ -94,44 +106,73 @@ pub trait Units: Send + Sync {
 }
 
 /// The systemd that runs this host.
-pub struct Systemd;
-
-fn later<T>(what: &'static str) -> BoxFuture<'static, Result<T>> {
-    Box::pin(async move { Err(Error::unfinished(what)) })
-}
+///
+/// What changes a unit runs in a task of its own: a caller that goes away
+/// does not leave a start or a stop half done.
+#[derive(Clone, Default)]
+pub struct Systemd(Arc<Host>);
 
 impl Units for Systemd {
-    fn find<'a>(&'a self, _: &'a UnitSpec) -> BoxFuture<'a, Result<Option<ObjectRef>>> {
-        later("The search for a unit")
+    fn find<'a>(&'a self, spec: &'a UnitSpec) -> BoxFuture<'a, Result<Option<ObjectRef>>> {
+        Box::pin(self.0.find(spec))
     }
-    fn start(&self, _: UnitSpec, _: Instant) -> BoxFuture<'_, Result<ObjectRef>> {
-        later("The start of a unit")
+    fn start(&self, spec: UnitSpec, deadline: Instant) -> BoxFuture<'_, Result<ObjectRef>> {
+        let host = self.0.clone();
+        whole(async move { host.start(&spec, deadline).await })
     }
-    fn stop(&self, _: ObjectRef, _: Duration, _: Instant) -> BoxFuture<'_, Result<Ended>> {
-        later("The stop of a unit")
+    fn stop(
+        &self,
+        object: ObjectRef,
+        grace: Duration,
+        deadline: Instant,
+    ) -> BoxFuture<'_, Result<Ended>> {
+        let host = self.0.clone();
+        whole(async move { host.stop(&object, grace, deadline).await })
     }
-    fn delete(&self, _: ObjectRef, _: Instant) -> BoxFuture<'_, Result<Ended>> {
-        later("The removal of a unit")
+    fn delete(&self, object: ObjectRef, deadline: Instant) -> BoxFuture<'_, Result<Ended>> {
+        let host = self.0.clone();
+        whole(async move { host.delete(&object, deadline).await })
     }
-    fn list(&self, _: String, _: InstallationId) -> BoxFuture<'_, Result<Listing>> {
-        later("The list of units")
+    fn list(
+        &self,
+        backend: String,
+        installation: InstallationId,
+    ) -> BoxFuture<'_, Result<Listing>> {
+        Box::pin(async move { self.0.list(&backend, installation).await })
     }
-    fn status(&self, _: ObjectRef) -> BoxFuture<'_, Result<ObjectStatus>> {
-        later("The status of a unit")
+    fn status(&self, object: ObjectRef) -> BoxFuture<'_, Result<ObjectStatus>> {
+        Box::pin(async move { Ok(self.0.status(&object).await) })
     }
-    fn logs(&self, _: ObjectRef, _: LogQuery, _: Option<String>) -> BoxFuture<'_, Result<Lines>> {
-        later("The log of a unit")
+    fn logs(
+        &self,
+        object: ObjectRef,
+        query: LogQuery,
+        cursor: Option<String>,
+    ) -> BoxFuture<'_, Result<Lines>> {
+        Box::pin(async move { self.0.logs(&object, &query, cursor).await })
     }
     fn attempt(
         &self,
-        _: Probe,
-        _: PosixIdentity,
-        _: PosixIdentity,
-        _: Instant,
+        probe: Probe,
+        a: PosixIdentity,
+        b: PosixIdentity,
+        deadline: Instant,
     ) -> BoxFuture<'_, Result<Attempts>> {
-        later("The attempt of a canary")
+        let host = self.0.clone();
+        whole(async move { canary::attempt(&host, &probe, &a, &b, deadline).await })
     }
     fn facts(&self) -> BoxFuture<'_, Result<HostFacts>> {
-        later("The facts of the host")
+        Box::pin(self.0.facts())
     }
+}
+
+/// Runs to its end, whether or not anybody waits.
+fn whole<T: Send + 'static>(
+    act: impl Future<Output = Result<T>> + Send + 'static,
+) -> BoxFuture<'static, Result<T>> {
+    let task = tokio::spawn(act);
+    Box::pin(async move {
+        task.await
+            .unwrap_or_else(|_| Err(Error::of(ErrorCode::InternalUnexpected)))
+    })
 }

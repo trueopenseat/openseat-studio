@@ -1,6 +1,6 @@
 //! `openseat-studio-helper`, started by its socket.
 
-use openseat_studio_helper::{Helper, accounts::HostAccounts, server, units::Systemd};
+use openseat_studio_helper::{Helper, accounts::HostAccounts, server, units, units::Systemd};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::helper::Policy;
 use openseat_studio_types::names::HELPER_CONFIG_FILE;
@@ -17,7 +17,7 @@ async fn run() -> Result<()> {
     let helper = Helper::new(
         Policy::parse(&text)?,
         Arc::new(HostAccounts),
-        Arc::new(Systemd),
+        Arc::new(Systemd::default()),
     );
     let no_socket = |why: String| {
         Error::new(
@@ -39,6 +39,12 @@ async fn run() -> Result<()> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Not for people: an attempt of the canary runs this program again as
+    // one of its accounts.
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = units::query(&arguments) {
+        return code;
+    }
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
