@@ -103,7 +103,7 @@ specification, [spec-findings.md](spec-findings.md) says so.
 
 - **Requirements:** TYPE-01, TYPE-04, PRXY-04
 - **Sections:** AGNT-01, AGNT-02, AGNT-04 to AGNT-06 (the side of the agent), PROD-01, PROD-05, WSOK-04
-- **Cases:** AT-TYPE-01-1 to -3; AT-TYPE-04-1 to -4; AT-PRXY-04-1, -3, -4
+- **Cases:** AT-TYPE-01-1 to -4; AT-TYPE-04-1 to -4; AT-PRXY-04-1, -3, -4
 - **Owns:** `crates/openseat-studio-agent/`
 - **From the Hub:** `openseat-shim` as a dependency for `sweep`, `signals` and `outlog`; `openseat-exec/src/connect.rs`; the prototype of X-28
 - **Uses:** `agent` protocol, `Plan`, `BootstrapFile`, `channel`
