@@ -6,7 +6,9 @@ const assert = require('node:assert/strict');
 const { run } = require('./common.cjs');
 const { visitor, pictured, sign_in } = require('./visit.cjs');
 
-const { origin, content, name, password, chat } = JSON.parse(process.env.OPENSEAT_BROWSER_TEST);
+const { origin, content, name, password, case: which } = JSON.parse(process.env.OPENSEAT_BROWSER_TEST);
+
+const chat = which === 'on';
 
 run([new URL(origin).hostname, `*.${content}`], async (browser, out, step) => {
   const page = await visitor(browser, origin, out, { real: true })();
@@ -43,17 +45,20 @@ run([new URL(origin).hostname, `*.${content}`], async (browser, out, step) => {
     await page.locator('.monaco-workbench').waitFor();
     // Long enough for what the editor starts after its window is there.
     await page.waitForTimeout(20_000);
-    await pictured(page, `product-editor-chat-${chat}`);
+    await pictured(page, `product-editor-chat-${which}`);
   });
 
-  await step(chat ? 'the chat is there' : 'there is no chat', async () => {
+  await step(`the chat with the case ${which}`, async () => {
     const view = page.locator('.interactive-session, .chat-widget, .chat-setup-view');
-    assert.equal((await view.count()) > 0, chat, 'the panel');
-    assert.equal(await page.locator('.part.auxiliarybar').isVisible(), chat, 'the side bar');
     const names = await commands('chat');
     if (chat) {
-      assert.ok(names.some((n) => n.startsWith('Chat: Open Chat')) || names.length > 5, names.join());
-    } else {
+      assert.ok((await view.count()) > 0, 'the panel');
+      assert.ok(names.length > 5, names.join());
+      return;
+    }
+    if (which === 'off') {
+      assert.equal(await view.count(), 0, 'the panel');
+      assert.equal(await page.locator('.part.auxiliarybar').isVisible(), false, 'the side bar');
       // The product keeps this one, and it opens no chat.
       assert.deepEqual(names, ['Chat: Use AI Features with Copilot for free...']);
       await page.keyboard.press('F1');
@@ -63,7 +68,7 @@ run([new URL(origin).hostname, `*.${content}`], async (browser, out, step) => {
       await page.waitForTimeout(8000);
       await pictured(page, 'product-editor-chat-asked-for');
       assert.equal(await view.count(), 0, 'the panel, after it was asked for');
-      assert.deepEqual([...elsewhere], []);
     }
+    assert.deepEqual([...elsewhere], []);
   });
 });

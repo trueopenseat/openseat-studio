@@ -140,14 +140,13 @@ fn prepare(agent: &Agent, accepted: &Accepted) -> io::Result<()> {
     if signal_of(&plan.stop_signal).is_none() {
         return Err(io::Error::other("the plan names an unknown stop signal"));
     }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     for file in &plan.files {
         let mode = u32::from_str_radix(&file.mode, 8)
             .ok()
             .filter(|m| *m <= 0o777);
         let mode = mode.ok_or_else(|| io::Error::other("a file of the plan has no usable mode"))?;
-        // The first start of a product finds none of its directories.
-        let made = file.path.parent().map_or(Ok(()), files::make_dirs);
-        made.and_then(|()| files::write(&file.path, mode, file.content.as_bytes()))
+        files::put(file, mode, home.as_deref())
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", file.path.display())))?;
     }
     if let Some(bridge) = &plan.bridge {

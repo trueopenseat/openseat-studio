@@ -2,7 +2,7 @@
 
 use crate::error::{Error, ErrorCode, Result};
 use crate::launcher::{
-    Bridge, BusyProbe, Inject, Listen, Plan, PlanFile, Readiness, ReadinessKind,
+    Bridge, BusyProbe, FileRule, Inject, Listen, Plan, PlanFile, Readiness, ReadinessKind,
 };
 use crate::units::Duration;
 use serde::Deserialize;
@@ -109,6 +109,9 @@ pub struct Definition {
     /// Idle limits of the type. Nothing acts on them before stage 2.
     #[serde(default)]
     pub idle: Idle,
+    /// Files of the person that the product finds at its first start.
+    #[serde(default)]
+    pub first_files: Vec<FirstFile>,
     /// The AI chat of the product, where it brings one.
     #[serde(default)]
     pub ai_chat: Option<AiChat>,
@@ -465,13 +468,25 @@ impl Definition {
         Ok(())
     }
 
-    /// Every text of the definition that reaches the product.
+    /// Every variable that the definition can set.
+    fn variables(&self) -> impl Iterator<Item = (&String, &String)> {
+        let chat = self.ai_chat.iter();
+        self.env
+            .iter()
+            .chain(chat.flat_map(|chat| chat.off.env.iter().chain(&chat.on.env)))
+    }
+
+    /// Every text of the definition in which a placeholder is expanded.
     fn texts(&self) -> impl Iterator<Item = &String> {
         let chat = self.ai_chat.iter().flat_map(|chat| {
             let args = chat.off.args.iter().chain(&chat.on.args);
             args.chain([&chat.settings_file])
         });
-        self.command.iter().chain(self.env.values()).chain(chat)
+        self.command
+            .iter()
+            .chain(self.variables().map(|(_, value)| value))
+            .chain(self.first_files.iter().map(|f| &f.path))
+            .chain(chat)
     }
 
     fn check_environment(&self) -> Result<()> {
@@ -481,12 +496,18 @@ impl Definition {
                 "gallery_env belongs to a type that takes extensions",
             ));
         }
-        for key in self.env.keys() {
+        for (key, _) in self.variables() {
             if key.to_ascii_uppercase().contains("GALLERY") {
                 return Err(Error::of(ErrorCode::SessionTypeForbiddenGallery));
             }
             if key == LOCAL_STATE_ENV {
                 return Err(invalid(&self.name, "it sets a variable of the Studio"));
+            }
+        }
+        if let Some(chat) = &self.ai_chat {
+            let settings: Result<serde_json::Map<_, _>, _> = serde_json::from_str(&chat.settings);
+            if settings.is_err() {
+                return Err(invalid(&self.name, "ai_chat.settings is not a JSON object"));
             }
         }
         for text in self.texts() {
@@ -566,13 +587,30 @@ impl Definition {
         }
         let mut command = self.command.clone();
         let mut files = Vec::new();
+        for file in &self.first_files {
+            files.push(PlanFile {
+                path: expand(&file.path)?.into(),
+                mode: "0600".into(),
+                content: file.content.trim_start().to_owned(),
+                rule: FileRule::IfMissing,
+            });
+        }
         if let Some(chat) = &self.ai_chat {
-            let choice = if r.ai_chat { &chat.on } else { &chat.off };
+            // Read-only, so that the editor does not change it by a click.
+            let (choice, rule, mode) = if r.ai_chat {
+                (&chat.on, FileRule::Unmerge, "0600")
+            } else {
+                (&chat.off, FileRule::Merge, "0400")
+            };
             command.extend_from_slice(&choice.args);
+            for (key, value) in &choice.env {
+                env.insert(key.clone(), expand(value)?);
+            }
             files.push(PlanFile {
                 path: expand(&chat.settings_file)?.into(),
-                mode: "0400".into(),
-                content: choice.settings.clone(),
+                mode: mode.into(),
+                content: chat.settings.clone(),
+                rule,
             });
         }
         let plan = Plan {
@@ -607,29 +645,43 @@ impl Definition {
     }
 }
 
+/// A file that is written where there is none, and is the person's then.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirstFile {
+    /// Where.
+    pub path: String,
+    /// The content, without placeholders.
+    pub content: String,
+}
+
 /// How a product is told whether it has its AI chat (PROD-02).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiChat {
-    /// The file with the settings of the operator. It is written before each
-    /// start and is read-only, so that a person whose change would be lost at
-    /// the next start is told at once.
+    /// A file with settings in JSON, which the person may use too.
     pub settings_file: String,
+    /// The settings that switch the chat off. They are set before each start
+    /// without the chat, and taken away before one with it.
+    pub settings: String,
     /// Without the chat.
+    #[serde(default)]
     pub off: AiChatChoice,
     /// With the chat.
+    #[serde(default)]
     pub on: AiChatChoice,
 }
 
 /// One of the two choices of [`AiChat`].
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiChatChoice {
-    /// The content of the settings file, without placeholders.
-    pub settings: String,
     /// More arguments for the command.
     #[serde(default)]
     pub args: Vec<String>,
+    /// More variables of the environment.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 /// `{home}/.local/share`, the local state of a single-host backend.
@@ -851,21 +903,41 @@ mod tests {
             all[0].resolve(&r).unwrap()
         };
         let (off, on) = (plan(false), plan(true));
-        let file = |content: &str| PlanFile {
-            path: "/home/ada/.local/share/code-server/Machine/settings.json".into(),
-            mode: "0400".into(),
-            content: content.into(),
+        let of = |plan: &Plan| {
+            let file = plan.files.last().unwrap().clone();
+            assert_eq!(
+                file.path,
+                Path::new("/home/ada/.local/share/code-server/Machine/settings.json")
+            );
+            (file.rule, file.mode, file.content)
         };
-        let content = off.files[0].content.as_str();
-        assert_eq!(off.files, [file(content)]);
-        let settings: serde_json::Value = serde_json::from_str(content).unwrap();
-        assert_eq!(settings["chat.disableAIFeatures"], true);
-        assert_eq!(on.files, [file("{}")]);
-        assert!(!off.command.iter().any(|a| a.contains("agent-host")));
+        let (rule, mode, settings) = of(&off);
+        assert_eq!((rule, mode.as_str()), (FileRule::Merge, "0400"));
         assert_eq!(
-            on.command.last().unwrap(),
+            of(&on),
+            (FileRule::Unmerge, "0600".into(), settings.clone())
+        );
+        let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+        assert_eq!(settings["chat.disableAIFeatures"], true);
+        // In both cases a path, because without one the product opens a port.
+        let path = |plan: &Plan| plan.command.last().unwrap().clone();
+        assert_eq!(path(&off), "agent-host-path=/dev/null/off");
+        assert_eq!(
+            path(&on),
             "agent-host-path=/run/openseat-studio/s/abcdefghijklmnop-g1/agent-host.sock"
         );
+        let skipped = "VSCODE_SKIP_BUILTIN_EXTENSIONS";
+        assert_eq!(off.env[skipped], "GitHub.copilot-chat");
+        assert!(!on.env.contains_key(skipped));
+        // PROD-02, no call of its own: the person's settings, if none exist.
+        for plan in [&off, &on] {
+            assert_eq!(plan.files.len(), 2);
+            let first = &plan.files[0];
+            assert_eq!(first.rule, FileRule::IfMissing);
+            assert!(first.path.ends_with("code-server/User/settings.json"));
+            let settings: serde_json::Value = serde_json::from_str(&first.content).unwrap();
+            assert_eq!(settings["telemetry.telemetryLevel"], "off");
+        }
         // The type without a chat gets no file.
         let terminal = all[1].resolve(&resolution(&gallery)).unwrap();
         assert!(terminal.files.is_empty());

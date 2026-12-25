@@ -9,7 +9,9 @@ use openseat_studio_types::agent::{
 };
 use openseat_studio_types::api::LogLineView;
 use openseat_studio_types::id::RequestId;
-use openseat_studio_types::launcher::{Bridge, BusyProbe, BusyRule, Inject, Listen, PlanFile};
+use openseat_studio_types::launcher::{
+    Bridge, BusyProbe, BusyRule, FileRule, Inject, Listen, PlanFile,
+};
 use openseat_studio_types::names::PRODUCT_OOM_SCORE;
 use openseat_studio_types::secret::{AgentSecretKind, Secret};
 use openseat_studio_types::time::{Clock, SystemClock};
@@ -64,6 +66,7 @@ async fn a_session_from_its_start_to_its_stop() {
         path: host.dir.join("made/for/settings"),
         mode: "0640".into(),
         content: "a = 1\n".into(),
+        rule: FileRule::Replace,
     });
 
     let greeting = server.accept().await;
@@ -371,6 +374,7 @@ async fn a_product_that_cannot_be_started_is_reported() {
                 path: "/no/such/file".into(),
                 mode: "0600".into(),
                 content: String::new(),
+                rule: FileRule::Replace,
             }),
         }
         let mut channel = server.admit(plan).await;

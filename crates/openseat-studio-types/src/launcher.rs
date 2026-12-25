@@ -258,6 +258,26 @@ pub struct PlanFile {
     pub mode: String,
     /// The content.
     pub content: String,
+    /// What happens to a file that is there.
+    #[serde(default)]
+    pub rule: FileRule,
+}
+
+/// What the agent does where a file of the plan exists. The two last rules are
+/// for a file that holds one JSON object, which a person may change too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileRule {
+    /// It is replaced.
+    #[default]
+    Replace,
+    /// It stays, and nothing is written through a link in the home.
+    IfMissing,
+    /// The members of the content are set, and all others stay.
+    Merge,
+    /// The members of the content go if all are there as an earlier `Merge`
+    /// wrote them. Otherwise the file is not touched.
+    Unmerge,
 }
 
 /// How the agent presents the bridge secret to the product.

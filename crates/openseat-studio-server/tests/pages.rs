@@ -270,14 +270,15 @@ async fn at_sess_04_the_real_agent_with_real_products() {
 
 /// AT-TYPE-01-4 with the real code-server: no chat, no directory of it and no
 /// request to another host, unless the operator turned the chat on. Settings
-/// of the person change nothing of it. Those of a folder do, which the product
-/// cannot prevent, so that part of the case is not proved.
+/// of the person change nothing of it. Those of a folder, which can come with
+/// a repository, show the chat, but do not start the host of its agents.
 ///
 /// It needs what the test above needs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs root, the program of the agent and the products"]
 async fn at_type_01_4_the_operator_decides_on_the_ai_chat() {
-    for chat in [false, true] {
+    for case in ["off", "on", "folder"] {
+        let chat = case == "on";
         let types = vec!["code-server".to_owned()];
         let studio = studio(|config| {
             config.session_types = types.clone();
@@ -288,18 +289,35 @@ async fn at_type_01_4_the_operator_decides_on_the_ai_chat() {
         studio.person("ana", false).await;
         studio.account("ana", Some(uid()));
         let home = studio.dir.join("home");
-        let settings = home.join(".local/share/code-server/User/settings.json");
-        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        // The person asks for the chat in both cases.
-        let wish = json!({"chat.disableAIFeatures": false});
-        std::fs::write(&settings, wish.to_string()).unwrap();
-        for path in settings.ancestors().take_while(|p| *p != studio.dir) {
-            std::os::unix::fs::chown(path, Some(uid()), Some(uid())).unwrap();
+        let editor = home.join(".local/share/code-server");
+        let wish = r#"{"chat.disableAIFeatures": false, "editor.tabSize": 3}"#;
+        let mut settings = vec!["Machine/settings.json"];
+        settings.extend((case == "on").then_some("User/settings.json"));
+        let mut files: Vec<PathBuf> = settings.iter().map(|f| editor.join(f)).collect();
+        files.extend((case == "folder").then(|| home.join(".vscode/settings.json")));
+        for file in &files {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, wish).unwrap();
+            for path in file.ancestors().take_while(|p| *p != studio.dir) {
+                std::os::unix::fs::chown(path, Some(uid()), Some(uid())).unwrap();
+            }
         }
-        let input = json!({"name": "ana", "password": "a good password", "chat": chat});
+        let input = json!({"name": "ana", "password": "a good password", "case": case});
         let real = |told: &Told| real_agent(told, &home);
         browse(&studio, "chat.cjs", input, agents(&studio, real)).await;
-        assert_eq!(home.join(".copilot").exists(), chat);
+        assert_eq!(home.join(".copilot").exists(), chat, "{case}");
+        // The host writes its address there when it listens on a TCP port.
+        assert!(!home.join(".config/code-server/agent-host").exists());
+        let read = |file: &str| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(editor.join(file)).unwrap()).unwrap()
+        };
+        let machine = read("Machine/settings.json");
+        assert_eq!(machine["editor.tabSize"], 3, "{case}");
+        assert_eq!(machine["chat.disableAIFeatures"], !chat, "{case}");
+        // The first settings of the person are written only where none were.
+        let person = read("User/settings.json");
+        let expected = if chat { json!(null) } else { json!("off") };
+        assert_eq!(person["telemetry.telemetryLevel"], expected, "{case}");
         studio.stop().await;
     }
 }

@@ -4,7 +4,9 @@
 
 //! The files and sockets of the runtime directory.
 
+use openseat_studio_types::launcher::{FileRule, PlanFile};
 use rustix::fs::{FileType, Mode, OFlags};
+use serde_json::{Map, Value};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -38,10 +40,115 @@ pub fn write(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
     written
 }
 
-/// Makes the directories that are missing, for this account alone.
-pub fn make_dirs(path: &Path) -> io::Result<()> {
+/// The most of a settings file that is read.
+const MAX_SETTINGS: u64 = 4 * 1024 * 1024;
+
+/// Writes a file of the plan by its rule. A directory below the home that is
+/// a link was made by the person.
+pub fn put(file: &PlanFile, mode: u32, home: Option<&Path>) -> io::Result<()> {
+    let path = &file.path;
+    match file.rule {
+        FileRule::Replace => {
+            make_dirs(path)?;
+            write(path, mode, file.content.as_bytes())
+        }
+        FileRule::IfMissing => {
+            if linked(path, home) || path.symlink_metadata().is_ok() {
+                return Ok(());
+            }
+            make_dirs(path)?;
+            create(path, mode, file.content.as_bytes())
+        }
+        FileRule::Merge => {
+            let ours = members(file.content.as_bytes())?;
+            make_dirs(path)?;
+            let mut all = match read_settings(path) {
+                Ok(there) => there,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Map::new(),
+                // With comments, for example. The person finds it beside.
+                Err(why) => {
+                    let mut old = path.clone().into_os_string();
+                    old.push(".old");
+                    tracing::warn!(
+                        "{} cannot be read ({why}). It is now {}.",
+                        path.display(),
+                        old.display()
+                    );
+                    std::fs::rename(path, old)?;
+                    Map::new()
+                }
+            };
+            all.extend(ours);
+            write(path, mode, &pretty(&all)?)
+        }
+        FileRule::Unmerge => {
+            let ours = members(file.content.as_bytes())?;
+            // What cannot be read is not what `Merge` wrote.
+            let Ok(mut all) = read_settings(path) else {
+                return Ok(());
+            };
+            if !ours.iter().all(|(key, value)| all.get(key) == Some(value)) {
+                return Ok(());
+            }
+            all.retain(|key, _| !ours.contains_key(key));
+            if all.is_empty() {
+                std::fs::remove_file(path)
+            } else {
+                write(path, mode, &pretty(&all)?)
+            }
+        }
+    }
+}
+
+/// Makes the missing directories above a file, for this account alone.
+fn make_dirs(file: &Path) -> io::Result<()> {
+    let Some(directory) = file.parent() else {
+        return Ok(());
+    };
     let mut maker = std::fs::DirBuilder::new();
-    maker.recursive(true).mode(0o700).create(path)
+    maker.recursive(true).mode(0o700).create(directory)
+}
+
+/// Whether a directory between the home and the file is a link.
+fn linked(file: &Path, home: Option<&Path>) -> bool {
+    file.ancestors()
+        .skip(1)
+        .take_while(|p| Some(*p) != home)
+        .any(Path::is_symlink)
+}
+
+/// Writes a whole file where nothing is. What comes first stays.
+fn create(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
+    let mut whole = path.to_owned().into_os_string();
+    whole.push(".first");
+    let whole = PathBuf::from(whole);
+    write(&whole, mode, bytes)?;
+    let made = std::fs::hard_link(&whole, path);
+    std::fs::remove_file(&whole)?;
+    match made {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        made => made,
+    }
+}
+
+fn members(json: &[u8]) -> io::Result<Map<String, Value>> {
+    Ok(serde_json::from_slice(json)?)
+}
+
+fn pretty(all: &Map<String, Value>) -> io::Result<Vec<u8>> {
+    Ok(serde_json::to_vec_pretty(all)?)
+}
+
+/// Reads the settings, if they are a file of a sensible size.
+fn read_settings(path: &Path) -> io::Result<Map<String, Value>> {
+    let facts = std::fs::metadata(path)?;
+    if !facts.is_file() || facts.len() > MAX_SETTINGS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "it is not a file with settings",
+        ));
+    }
+    members(&std::fs::read(path)?)
 }
 
 /// A socket of this account, held by a descriptor: a file that takes its
@@ -126,6 +233,88 @@ pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, symlink};
     use std::os::unix::net::UnixListener;
+
+    /// Writes by a rule, and says what the file holds and its mode then.
+    fn put_at(path: &Path, rule: FileRule, content: &str, home: &Path) -> Option<(String, u32)> {
+        let file = PlanFile {
+            path: path.to_owned(),
+            mode: String::new(),
+            content: content.into(),
+            rule,
+        };
+        put(&file, 0o400, Some(home)).unwrap();
+        let mode = std::fs::metadata(path).ok()?.mode() & 0o777;
+        Some((std::fs::read_to_string(path).unwrap(), mode))
+    }
+
+    /// PROD-02: the settings of the person are theirs from the first start on.
+    #[test]
+    fn a_first_file_changes_nothing_that_is_there() {
+        let dir = TempDir::new();
+        let home = dir.path().join("home");
+        let path = home.join("a/User/settings.json");
+        let first = |path: &Path| put_at(path, FileRule::IfMissing, "first", &home);
+        assert_eq!(first(&path), Some(("first".into(), 0o400)));
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            1
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "mine").unwrap();
+        assert_eq!(first(&path).unwrap().0, "mine");
+
+        // A link of the person: to nowhere, and in the place of a directory.
+        std::fs::remove_file(&path).unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        symlink(&elsewhere, &path).unwrap();
+        assert_eq!(first(&path), None);
+        assert!(!elsewhere.exists());
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::remove_dir_all(home.join("a/User")).unwrap();
+        symlink(&elsewhere, home.join("a/User")).unwrap();
+        assert_eq!(first(&path), None);
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        // The home itself may be reached by a link.
+        let other = dir.path().join("other");
+        symlink(&elsewhere, &other).unwrap();
+        let path = other.join("b/settings.json");
+        let made = put_at(&path, FileRule::IfMissing, "first", &other);
+        assert_eq!(made.unwrap().0, "first");
+    }
+
+    /// PROD-02: the operator's settings come and go, and what the person set
+    /// in the same file stays.
+    #[test]
+    fn settings_are_merged_and_taken_away_again() {
+        let dir = TempDir::new();
+        let path = dir.path().join("Machine/settings.json");
+        let ours = r#"{"chat": false, "mark": "\u0000"}"#;
+        let put = |rule| put_at(&path, rule, ours, dir.path());
+        let json = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+
+        let (made, mode) = put(FileRule::Merge).unwrap();
+        assert_eq!((json(&made), mode), (json(ours), 0o400));
+        assert_eq!(put(FileRule::Unmerge), None);
+        assert_eq!(put(FileRule::Unmerge), None);
+
+        std::fs::write(&path, r#"{"theirs": [1], "chat": true}"#).unwrap();
+        let (both, _) = put(FileRule::Merge).unwrap();
+        let expected = json(r#"{"theirs": [1], "chat": false, "mark": "\u0000"}"#);
+        assert_eq!(json(&both), expected);
+        let (left, _) = put(FileRule::Unmerge).unwrap();
+        assert_eq!(json(&left), json(r#"{"theirs": [1]}"#));
+
+        // What is not ours stays to the letter.
+        for theirs in ["{\"chat\":false}", "// a word\n{}", ""] {
+            std::fs::write(&path, theirs).unwrap();
+            assert_eq!(put(FileRule::Unmerge).unwrap().0, theirs);
+        }
+        // With comments it cannot be merged, and is kept beside.
+        std::fs::write(&path, "// a word\n{}").unwrap();
+        assert_eq!(json(&put(FileRule::Merge).unwrap().0), json(ours));
+        let old = std::fs::read_to_string(path.with_file_name("settings.json.old"));
+        assert_eq!(old.unwrap(), "// a word\n{}");
+    }
 
     /// A directory that goes with the test.
     pub(crate) struct TempDir(PathBuf);
