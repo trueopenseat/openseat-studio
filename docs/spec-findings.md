@@ -74,3 +74,14 @@ takes. An entry goes when the specification says the same as the code.
 | 66 | SIGN-08 | It is not said what two sign-in cookies in one request mean. | `request.invalid`, and neither is believed. |
 | 67 | WEB-05 | `Strict-Transport-Security` is advised in steps, and no key says which step holds. | It is not sent. The operator sets it at the proxy in front. |
 | 68 | ADMN-03 | Health has a listener of its own that comes with stage 4, so a monitor has nothing to ask in stage 1. | `GET /api/v1/errors/{code}` is public and writes no event; a monitor can use it. It says that the server answers, not that it holds a healthy store. |
+| 69 | SIGN-02 step 3 | A step that is unknown writes no event by one reading and one by the other, and a stranger could fill the log with it. | An event only where the row of the step is known. |
+| 70 | SIGN-02, SIGN-08 | `password.change` asks for the current password, but no text says whether a wrong one counts. | It counts and waits like a sign-in with this name and address. An open browser is no place to guess. |
+| 71 | SIGN-11 | How a failure of the Studio, such as no hash slot, counts is not stated. | It is not counted. |
+| 72 | SIGN-11, CONV-05 | The cap on events of refusals names no number for a summary that nobody follows. | Ten events a minute for each address and kind; the rest is one event with `suppressed` when the minute is over, or when the server stops. |
+| 73 | SIGN-01, SIGN-16 | A name that breaks the user name rule is refused at a sign-in, but the subject of its counter is not given. | The SHA-256 of what was sent, so that no long or secret text is kept. |
+| 74 | API-03 | A repeat of a create has to say that it is one, but the member is not named. | `replayed` = true in the answer without the secret. |
+| 75 | API-03, `password.change` | The body of the 200 answer is not given. | The form of `me.get`. |
+| 76 | SIGN-16, `user.viewed` | Whether the refused list or read of a person without the role writes an event is not stated. | It writes none, as for sessions. |
+| 77 | SIGN-15, `role.assigned` | Which refused requesters get an event without a subject is open to two readings. | An administrator whose sign-in is too old or who sent a token is named with the subject; anybody else is not. |
+| 78 | SIGN-16, `user.link` | `local` can be linked, but the new identity has no password and no text says how it gets one. | The administrator resets the password. With two local identities the reset takes the older one. |
+| 79 | DATA-05 | The members of an entry of `home_cleanup` have no names. | `backend`, `state`, `deadline`, `volume` and `last_session` with `id` and `ended_at`. |
