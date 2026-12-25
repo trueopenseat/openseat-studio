@@ -5,7 +5,7 @@
 mod common;
 
 use common::{Person, Reply, Studio, browser, program};
-use openseat_studio_auth::Browser;
+use openseat_studio_auth::{Browser, SignIn};
 use openseat_studio_types::audit::{AuditEvent, Outcome};
 use openseat_studio_types::authz::Scope;
 use openseat_studio_types::error::ErrorCode;
@@ -718,4 +718,43 @@ async fn a_header_that_is_no_token_is_counted() {
     // A right token is never delayed.
     let reply = studio.ask(program(&token, "GET", "/api/v1/me")).await;
     assert_eq!(reply.status, 200);
+}
+
+/// AT-INTF-04-3: a refusal is kept like an answer, for 24 hours.
+#[tokio::test]
+async fn at_intf_04_3_a_refusal_is_replayed_for_a_day() {
+    let studio = Studio::prepare(|config| config.auth.max_tokens_per_user = 1).await;
+    let mut ana = studio.person("ana", false).await;
+    let ask = |who: &Person, key: &str| {
+        browser(who, "POST", "/api/v1/tokens")
+            .with(json!({ "label": "one more", "scopes": ["read"] }))
+            .header("idempotency-key", key)
+    };
+    let first = studio.ask(ask(&ana, "first")).await;
+    assert_eq!(first.status, 201, "{}", first.text);
+    let refused = studio.ask(ask(&ana, "second")).await;
+    assert_eq!(
+        (refused.status, refused.code()),
+        (400, "request.invalid".into())
+    );
+    let id = first.json()["id"].as_str().unwrap().to_owned();
+    let path = format!("/api/v1/tokens/{id}");
+    let gone = studio.ask(browser(&ana, "DELETE", &path)).await;
+    assert!(gone.status < 300, "{}", gone.text);
+
+    // There is room now, and the first answer stands all the same.
+    let again = studio.ask(ask(&ana, "second")).await;
+    assert_eq!(again.without_id(), refused.without_id());
+
+    studio.time.advance(Duration::from_secs(24 * 3600));
+    let password = Secret::new("a good password");
+    let auth = &studio.app.auth;
+    let signed_in = auth.sign_in_local("ana", password, Browser::default(), common::origin());
+    let SignIn::Done(signed_in) = signed_in.await.unwrap() else {
+        panic!("no sign-in")
+    };
+    let (name, _) = ana.cookie.split_once('=').unwrap();
+    ana.cookie = format!("{name}={}", signed_in.cookie.expose());
+    let later = studio.ask(ask(&ana, "second")).await;
+    assert_eq!(later.status, 201, "{}", later.text);
 }
