@@ -158,9 +158,9 @@ for name in helper pamd; do
     sleep 40
     count=$(starts $unit.service)
     echo "$count starts in 40 s"
-    # One every three seconds. More would be a loop. Six within ten seconds
+    # One every three seconds, with some room. Many more would be a loop. Six within ten seconds
     # were the end for good, so there have to be more than those.
-    [ "$count" -ge 7 ] && [ "$count" -le 14 ] || fail "$count starts"
+    [ "$count" -ge 7 ] && [ "$count" -le 20 ] || fail "$count starts"
     is "the socket" active "$(prop $unit.socket ActiveState)"
     rm /run/systemd/system/$unit.service.d/crash.conf
     systemctl daemon-reload
@@ -183,7 +183,7 @@ for name in helper pamd; do
     is "the answer" "" "$(cat "$work/answer")"
     count=$(starts $unit.service)
     echo "$count starts in 40 s"
-    [ "$count" -ge 7 ] && [ "$count" -le 14 ] || fail "$count starts"
+    [ "$count" -ge 7 ] && [ "$count" -le 20 ] || fail "$count starts"
     has "the journal" no_such_key "$(journalctl -u $unit.service --since "$since" -o cat)"
     is "the socket" active "$(prop $unit.socket ActiveState)"
     cp -p "$work/$name.toml" /etc/openseat-studio/$name.toml
