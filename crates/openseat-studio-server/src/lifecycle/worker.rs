@@ -785,7 +785,7 @@ impl Lifecycle {
         memory.tails.retain(|(session, _), _| *session != id);
         memory.connected.remove(&id);
         memory.away.remove(&id);
-        memory.activity.remove(&id);
+        memory.idle.remove(&id);
         memory.carried.remove(&id);
         memory.held.remove(&id);
     }

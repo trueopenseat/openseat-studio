@@ -125,9 +125,9 @@ pub struct Preset {
     pub default_session_type: Option<String>,
     /// The profile of a start that names none.
     pub default_resource_profile: Option<String>,
-    /// Its idle limit. Nothing acts on it before stage 2.
+    /// Its idle limit, over those of the type and of `[idle]`.
     pub idle_timeout: Option<Duration>,
-    /// Its limit of a lifetime. Nothing acts on it before stage 2.
+    /// Its limit of the lifetime, over those of the type and of `[idle]`.
     pub max_lifetime: Option<Duration>,
 }
 

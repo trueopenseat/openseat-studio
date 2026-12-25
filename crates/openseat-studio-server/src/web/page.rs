@@ -228,6 +228,7 @@ impl Form<'_> {
 pub enum Verb {
     Resume,
     Stop,
+    KeepAlive,
 }
 
 /// A button that does one thing to a session. `name` says to which one, for
@@ -236,6 +237,7 @@ pub fn act(csrf: &str, session: &SessionView, verb: Verb, name: &str, main: bool
     let (path, icon, word) = match verb {
         Verb::Resume => ("resume", Icon::Play, "Resume"),
         Verb::Stop => ("stop", Icon::Stop, "Stop"),
+        Verb::KeepAlive => ("keep-alive", Icon::Clock, "Keep running"),
     };
     let form = Form {
         action: format!("/api/v1/sessions/{}/{path}", session.id),

@@ -245,7 +245,9 @@ pub(crate) struct Timing {
     pub ping: Duration,
 }
 
-struct Relay<B, P> {
+struct Relay<B, P, F> {
+    /// Told of every message of the browser.
+    heard: F,
     browser: Hop<B>,
     product: Hop<P>,
     /// When a peer last sent something of its own.
@@ -264,6 +266,7 @@ fn pump<A, B>(
     from: &mut Hop<A>,
     to: &mut Hop<B>,
     active_at: &mut Instant,
+    heard: &mut impl FnMut(&Message),
     cx: &mut Context<'_>,
 ) -> Poll<Result<bool, Ended>>
 where
@@ -288,6 +291,7 @@ where
     match message {
         Message::Text(_) | Message::Binary(_) => {
             *active_at = Instant::now();
+            heard(&message);
             to.take(message);
         }
         Message::Ping(_) => *active_at = Instant::now(),
@@ -317,10 +321,11 @@ fn fault(error: &WsError) -> Ended {
     }
 }
 
-impl<B, P> Relay<B, P>
+impl<B, P, F> Relay<B, P, F>
 where
     B: AsyncRead + AsyncWrite + Unpin,
     P: AsyncRead + AsyncWrite + Unpin,
+    F: FnMut(&Message),
 {
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Step> {
         // A turn is bounded, so that a flood on one socket leaves room for
@@ -336,12 +341,14 @@ where
                 &mut self.browser,
                 &mut self.product,
                 &mut self.active_at,
+                &mut self.heard,
                 cx,
             );
             let down = pump(
                 &mut self.product,
                 &mut self.browser,
                 &mut self.active_at,
+                &mut |_: &Message| (),
                 cx,
             );
             let mut held = false;
@@ -446,18 +453,21 @@ fn clean_reason(reason: &str) -> String {
 }
 
 /// Relays between a browser and a product until one of them, a clock or
-/// `guard` ends the socket. Both handshakes are over.
+/// `guard` ends the socket. Both handshakes are over. `heard` sees each
+/// message of the browser once.
 pub(crate) async fn run<B, P>(
     browser: B,
     product: P,
     timing: Timing,
     guard: impl Future<Output = End>,
+    heard: impl FnMut(&Message),
 ) where
     B: AsyncRead + AsyncWrite + Unpin,
     P: AsyncRead + AsyncWrite + Unpin,
 {
     let began = Instant::now();
     let mut relay = Relay {
+        heard,
         browser: Hop::new(browser, Role::Server).await,
         product: Hop::new(product, Role::Client).await,
         active_at: began,
@@ -559,7 +569,7 @@ mod tests {
                 Err(_) => std::future::pending().await,
             }
         };
-        let relay = tokio::spawn(run(near, far, Timing { ping: PING }, guard));
+        let relay = tokio::spawn(run(near, far, Timing { ping: PING }, guard, |_| ()));
         let config = WebSocketConfig::default()
             .max_message_size(None)
             .max_frame_size(None);

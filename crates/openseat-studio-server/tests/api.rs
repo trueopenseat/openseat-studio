@@ -830,3 +830,53 @@ async fn at_intf_04_3_if_match_means_what_http_says() {
     answers.dedup();
     assert_eq!(answers.len(), 1, "{answers:?}");
 }
+
+/// AT-SESS-10-2 and AT-SESS-10-3 over the API: only the owner keeps a session,
+/// and the refusal of everybody else tells nothing.
+#[tokio::test]
+async fn at_sess_10_2_only_the_owner_keeps_a_session() {
+    let studio = Studio::prepare(|config| {
+        config.idle.idle_timeout = Some(openseat_studio_types::units::Duration::hours(1));
+    })
+    .await;
+    let (ana, bea, dora) = (
+        studio.person("ana", false).await,
+        studio.person("bea", true).await,
+        studio.person("dora", false).await,
+    );
+    let session = studio.running(&ana).await;
+    let keep = |id: SessionId| format!("{SESSIONS}/{id}/keep-alive");
+    let refused = ("session.keep_alive_refused".to_owned(), 409);
+    studio.app.lifecycle.judge_now().await;
+    let early = studio.ask(browser(&ana, "POST", &keep(session))).await;
+    assert_eq!((early.code(), early.status), refused);
+
+    studio.time.advance(Duration::from_secs(56 * 60));
+    studio.app.lifecycle.judge_now().await;
+    let shown = studio.ask(browser(&ana, "GET", &at(session))).await.json();
+    let warnings = &shown["warnings"];
+    assert_eq!(warnings.as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(warnings[0]["policy_cause"], "idle");
+    // No agent said anything yet.
+    assert_eq!(warnings[0]["warn_only"], true);
+    assert_eq!(warnings[0]["keep_alives_left"], 3);
+    for other in [&bea, &dora] {
+        let known = studio.ask(browser(other, "POST", &keep(session))).await;
+        assert_eq!((known.code(), known.status), refused);
+        let nothing = keep(SessionId::new());
+        let nothing = studio.ask(browser(other, "POST", &nothing)).await;
+        assert_eq!(known.without_id(), nothing.without_id());
+    }
+    let token = studio.token(&ana, &[Scope::Read]).await;
+    let narrow = studio.ask(program(&token, "POST", &keep(session))).await;
+    assert_eq!(narrow.code(), "auth.insufficient_scope");
+    let still = studio.ask(browser(&ana, "GET", &at(session))).await.json();
+    assert_eq!(still["warnings"], *warnings);
+
+    let kept = studio.ask(browser(&ana, "POST", &keep(session))).await;
+    assert_eq!(kept.status, 200, "{}", kept.text);
+    assert!(kept.json().get("warnings").is_none());
+    let events = studio.events(&["session.keep_alive_granted"]).await;
+    let granted = events.iter().filter(|e| e.outcome == Outcome::Success);
+    assert_eq!((events.len(), granted.count()), (7, 1));
+}

@@ -351,3 +351,30 @@ async fn a_draining_proxy_closes_its_sockets_and_opens_none() {
         .await;
     assert_eq!(reply.status, 200);
 }
+
+/// AT-SESS-09-3: input is told of as the type of the session has it, for the
+/// generation that got it, and nothing else is.
+#[tokio::test]
+async fn input_is_told_and_nothing_else() {
+    let (studio, _, session, cookie) = opened().await;
+    let set_type = async |name: &str| {
+        let sql = "UPDATE sessions SET generation = 1, spec = json_set(spec, '$.session_type', '";
+        studio.seed(format!("{sql}{name}')")).await;
+    };
+    // An editor: its binary messages, and no request of its page.
+    let mut socket = connect(&studio, upgrade(&session, "/ws", &cookie)).await;
+    assert!(studio.inputs.take().is_empty());
+    echo(&mut socket, Message::text("text")).await;
+    socket.send(Message::Ping(vec![1].into())).await.unwrap();
+    assert!(matches!(next(&mut socket).await, Message::Pong(_)));
+    assert!(studio.inputs.take().is_empty());
+    echo(&mut socket, Message::binary(vec![5; 3])).await;
+    assert_eq!(studio.inputs.take(), [(session.id, 1)]);
+
+    set_type("terminal").await;
+    let mut socket = connect(&studio, upgrade(&session, "/ws", &cookie)).await;
+    echo(&mut socket, Message::binary(b"1{}".to_vec())).await;
+    assert!(studio.inputs.take().is_empty());
+    echo(&mut socket, Message::binary(b"0ls".to_vec())).await;
+    assert_eq!(studio.inputs.take(), [(session.id, 1)]);
+}

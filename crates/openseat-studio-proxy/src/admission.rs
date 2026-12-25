@@ -41,6 +41,7 @@ pub(crate) struct Core {
 pub(crate) struct Grant {
     pub handle: Handle,
     pub generation: u32,
+    pub session_type: String,
     pub parties: Parties,
     cookie: SecretHash,
     expires_at: Timestamp,
@@ -122,6 +123,7 @@ fn judge(access: ContentAccess, now: Timestamp) -> Verdict {
     Verdict::Admitted(Grant {
         handle: session.handle,
         generation: session.generation,
+        session_type: session.spec.session_type,
         parties: Parties {
             session: session.id,
             user: user.id,
@@ -140,6 +142,12 @@ fn part_of(span: Duration) -> Duration {
 }
 
 impl Core {
+    /// Tells of input of the owner, which is the only one that a grant names.
+    pub(crate) fn user_input(&self, grant: &Grant) {
+        let activity = &self.parts.activity;
+        activity.user_input(grant.parties.session, grant.generation);
+    }
+
     pub(crate) fn new(parts: Parts) -> Self {
         Self {
             parts,

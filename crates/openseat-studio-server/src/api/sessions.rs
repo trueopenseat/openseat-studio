@@ -43,6 +43,7 @@ pub async fn answer(app: &App, call: Call) -> Result<Answer> {
         "session.resume" | "session.stop" | "session.delete" | "session.force_delete" => {
             control(app, &call).await
         }
+        "session.keep_alive" => keep_alive(app, &call).await,
         id => Err(Error::unfinished(&format!("The operation {id}"))),
     }
 }
@@ -66,6 +67,9 @@ async fn view(app: &App, session: &Session) -> Result<SessionView> {
     let mut view = SessionView::from(session);
     let object = app.store.object(session.id, session.generation).await?;
     view.identity_name = object.and_then(|o| o.identity).map(|i| i.name);
+    let signals = app.lifecycle.signals(session);
+    view.last_activity_at = signals.last_activity_at;
+    view.warnings = signals.warnings;
     Ok(view)
 }
 
@@ -221,6 +225,30 @@ async fn control(app: &App, call: &Call) -> Result<Answer> {
         }
         _ => return json(&sessions.force_delete(who, session, from).await?),
     };
+    json(&view(app, &session).await?)
+}
+
+/// Whoever is not the owner gets one answer, also for a session that nobody
+/// has, so that it tells nothing of other people's sessions.
+async fn keep_alive(app: &App, call: &Call) -> Result<Answer> {
+    let (id, session, target) = target(app, call).await?;
+    let checked = async {
+        if let Err(error) = call.authorize(app, target) {
+            return Err(match error.code {
+                ErrorCode::AccessDenied => Error::of(ErrorCode::SessionKeepAliveRefused),
+                _ => error,
+            });
+        }
+        call.query(&[], &[])?;
+        call.no_body().await?;
+        known(session)
+    };
+    let session = match checked.await {
+        Ok(session) => session,
+        Err(e) => return Err(denied(app, call, Some(id), e).await),
+    };
+    let (who, from) = (call.who()?, call.origin()?);
+    let session = app.lifecycle.keep_alive(who, session, from).await?;
     json(&view(app, &session).await?)
 }
 

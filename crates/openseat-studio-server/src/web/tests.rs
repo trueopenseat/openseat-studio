@@ -601,6 +601,104 @@ async fn at_intf_01_3_detail() {
     assert_eq!(runtime.status, 403);
 }
 
+/// AT-SESS-10-1 and AT-SESS-10-2 on the page: which limit, when, and whether
+/// the owner can put it off.
+#[tokio::test]
+async fn at_sess_10_1_the_page_warns() {
+    let (world, sessions) = many().await;
+    let mut session = sessions[0].clone();
+    let id = session["id"].as_str().unwrap().to_owned();
+    let path = format!("/sessions/{id}");
+    let button = format!(r#"action="/api/v1/sessions/{id}/keep-alive""#);
+    let api = format!("GET /api/v1/sessions/{id}");
+    let idle = |more: Value| {
+        let mut warning =
+            json!({"policy_cause": "idle", "deadline": ago(-290), "keep_alives_left": 2});
+        let more = more.as_object().unwrap().clone();
+        warning.as_object_mut().unwrap().extend(more);
+        warning
+    };
+    let exact = ago(-290).to_string();
+    let cases = [
+        (idle(json!({})), "It stops", "2 more times", true),
+        (
+            idle(json!({"keep_alives_left": 1})),
+            "It stops",
+            "once more",
+            true,
+        ),
+        (
+            idle(json!({"keep_alives_left": 0})),
+            "It stops",
+            "as often as is allowed",
+            false,
+        ),
+        (
+            idle(json!({"held_by": "cgroup_cpu"})),
+            "using the processor",
+            "2 more times",
+            true,
+        ),
+        (
+            idle(json!({"held_by": "kernel_busy"})),
+            "is computing",
+            "2 more times",
+            true,
+        ),
+        (
+            idle(json!({"warn_only": true})),
+            "It is not stopped for that",
+            "2 more times",
+            true,
+        ),
+        (
+            json!({"policy_cause": "lifetime", "deadline": ago(-290)}),
+            "longest run time",
+            "cannot be kept running",
+            false,
+        ),
+    ];
+    for (warning, what, then, offered) in cases {
+        session["warnings"] = json!([warning]);
+        world.api.put(&api, 200, session.clone());
+        let page = world.page(&path).await;
+        page.has(&["data-policy=", "in 4 minutes", &exact, what, then]);
+        assert_eq!(page.text.contains(&button), offered, "{warning}");
+        // It is read again while a stop is near.
+        let near = warning.get("warn_only").is_none();
+        assert_eq!(page.text.contains(r#"data-live="30""#), near, "{warning}");
+    }
+    // Both limits stand beside each other.
+    let lifetime = json!({"policy_cause": "lifetime", "deadline": ago(-1000)});
+    session["warnings"] = json!([idle(json!({})), lifetime]);
+    world.api.put(&api, 200, session.clone());
+    world.page(&path).await.has(&[
+        r#"data-policy="idle""#,
+        r#"data-policy="lifetime""#,
+        &button,
+    ]);
+    // The button leads back to the page.
+    world.api.put(
+        &format!("POST /api/v1/sessions/{id}/keep-alive"),
+        200,
+        session,
+    );
+    let got = world
+        .form(&path, &format!("/api/v1/sessions/{id}/keep-alive"), &[])
+        .await;
+    assert_eq!(got.location(), path);
+
+    // An administrator sees the warning and no button.
+    world.api.put(
+        "GET /api/v1/me",
+        200,
+        json!({"id": UserId::new(), "name": "adm", "display_name": null, "roles": ["administrator", "user"]}),
+    );
+    let other = world.page(&path).await;
+    other.has(&[r#"data-policy="idle""#]);
+    other.lacks(&["/keep-alive", "data-live", "more times"]);
+}
+
 /// AT-INTF-01-4: the forms, and the secret that is shown once.
 #[tokio::test]
 async fn at_intf_01_4_forms() {

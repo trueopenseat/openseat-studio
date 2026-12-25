@@ -214,15 +214,16 @@ async fn idleness_changes_no_state() {
     let quiet = |at| {
         AgentFrame::Activity(ActivityReport {
             seq: 5,
-            last_stream_activity_at: at,
+            last_stream_activity_at: Some(world.now()),
             open_streams: 0,
-            terminal_input_at: None,
+            terminal_input_at: at,
             child_cpu_ms_delta: 0,
             established_connections: 0,
             cgroup_cpu_ms_delta: None,
             product_busy: None,
         })
     };
+    world.life.judge_idleness().await.unwrap();
     let used = world.now();
     world.say(&session, quiet(Some(used))).await;
     for _ in 0..24 {

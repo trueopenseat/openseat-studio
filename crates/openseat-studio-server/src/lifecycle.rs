@@ -10,11 +10,13 @@
 //! - `requests` decides what people ask for,
 //! - `worker` carries out the intent of one session, step by step,
 //! - `reports` takes what agents say,
+//! - `idle` warns and stops what a policy has to end,
 //! - `reconcile` compares a backend with the store, and `dry_run` tells what
 //!   that would do,
 //! - `run` holds the lease and keeps all of this going.
 
 mod dry_run;
+mod idle;
 mod logs;
 mod people;
 mod reconcile;
@@ -27,6 +29,7 @@ mod tests;
 mod worker;
 
 pub use dry_run::{BackendRun, Counts, DryFinding, DryRun, dry_run};
+pub use idle::{Limits, lead_of};
 pub use logs::LogQuery;
 pub use reconcile::Class;
 
@@ -36,6 +39,7 @@ use openseat_studio_auth::identity::Accounts;
 use openseat_studio_launch::{Backends, Capabilities};
 use openseat_studio_store::Store;
 use openseat_studio_store::model::{Finding, Page, SessionChange, SessionFilter, Step};
+use openseat_studio_types::api::PolicyWarning;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::config::Config;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
@@ -85,16 +89,18 @@ pub struct Repeatable {
 
 /// What is known about a session and never stored (LIFE-02). No state
 /// depends on it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Signals {
     /// The agent of the generation is connected.
     pub agent_connected: bool,
     /// The last listing or call of the backend failed.
     pub backend_unreachable: bool,
-    /// The latest activity that the agent reported.
+    /// The latest input of the owner, through the proxy or in a terminal.
     pub last_activity_at: Option<Timestamp>,
     /// Since when a running session has had no activity.
     pub idle_since: Option<Timestamp>,
+    /// What a policy will do.
+    pub warnings: Vec<PolicyWarning>,
 }
 
 /// The sessions of this installation. The callers have authorised the
@@ -118,6 +124,9 @@ pub struct Lifecycle {
     /// One start or resume counts the sessions of its owner at a time, so
     /// that two of them cannot take one place.
     counting: tokio::sync::Mutex<()>,
+    /// The idle policy and an owner who keeps a session act one after the
+    /// other.
+    ladder: tokio::sync::Mutex<()>,
     capabilities: Mutex<HashMap<String, (Timestamp, Capabilities)>>,
     /// The sessions that have a task now, and how to wake it.
     working: Mutex<HashMap<SessionId, Arc<Notify>>>,
@@ -134,7 +143,9 @@ struct Memory {
     connected: HashMap<SessionId, u32>,
     /// When the connection of an agent ended.
     away: HashMap<SessionId, Timestamp>,
-    activity: HashMap<SessionId, Timestamp>,
+    /// When the run began, by the clock that never jumps.
+    began: i64,
+    idle: HashMap<SessionId, idle::Watched>,
     unreachable: BTreeSet<String>,
     /// The backends that have had a complete pass.
     listed: BTreeSet<String>,
@@ -229,6 +240,7 @@ impl Lifecycle {
             left_running: OnceLock::new(),
             memory: Mutex::default(),
             counting: tokio::sync::Mutex::default(),
+            ladder: tokio::sync::Mutex::default(),
             capabilities: Mutex::default(),
             working: Mutex::default(),
             queue,
@@ -254,8 +266,9 @@ impl Lifecycle {
     /// What is known about a session beside its record.
     #[must_use]
     pub fn signals(&self, session: &Session) -> Signals {
+        let last_activity_at = self.last_activity(session);
+        let warnings = self.warnings(session);
         let memory = lock(&self.memory);
-        let last_activity_at = memory.activity.get(&session.id).copied();
         Signals {
             agent_connected: memory.connected.get(&session.id) == Some(&session.generation),
             backend_unreachable: memory.unreachable.contains(&session.spec.backend),
@@ -265,6 +278,7 @@ impl Lifecycle {
                     at.max(session.state_changed_at)
                 })
             }),
+            warnings,
         }
     }
 

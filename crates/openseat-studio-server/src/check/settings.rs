@@ -5,6 +5,7 @@
 use super::Surroundings;
 use super::report::{Area, Probe, with_code};
 use crate::api::description;
+use crate::catalogue::Catalogue;
 use crate::catalogue::products::Installed;
 use crate::keys;
 use openseat_studio_proxy::ladder::Certificate;
@@ -12,7 +13,9 @@ use openseat_studio_types::config::{Config, Tls, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::identity::LookupAnswer;
 use openseat_studio_types::ops;
+use openseat_studio_types::session_type::Signal;
 use openseat_studio_types::time::Timestamp;
+use openseat_studio_types::units::Duration as Span;
 use rustix::fs::Access;
 use rustls::pki_types::PrivateKeyDer;
 use rustls::pki_types::pem::PemObject;
@@ -53,11 +56,9 @@ pub(super) async fn probes(config: &Config, around: &Surroundings, out: &mut Vec
             config.profiles.len()
         ),
     ));
-    out.push(Probe::ok(
-        "CHK-STYP-05",
-        Area::SessionTypes,
-        "idle policy: off",
-    ));
+    // What the agent reads of its session stands in the one hierarchy.
+    let tells = Path::new("/sys/fs/cgroup/cgroup.controllers").exists();
+    out.push(idle_policy(config, &around.catalogue, tells));
     out.push(schema(around).await);
     out.push(retention(config));
     out.push(surfaces(&description::document()));
@@ -624,6 +625,79 @@ fn definitions(around: &Surroundings) -> Probe {
         "install the package again, which puts its definition files back",
     );
     probe.lines = wrong;
+    probe
+}
+
+/// The idle policy. `tells` says whether sessions of this host can tell their
+/// processor time.
+pub(super) fn idle_policy(config: &Config, catalogue: &Catalogue, tells: bool) -> Probe {
+    const ID: &str = "CHK-STYP-05";
+    let (all, lead) = (&config.idle, config.idle.warning_lead);
+    let mut notes = Vec::new();
+    // Each limit where it stands, and the types that an idle one is for.
+    let mut limits = vec![
+        ("idle.idle_timeout".to_owned(), all.idle_timeout),
+        ("idle.max_lifetime".to_owned(), all.max_lifetime),
+    ];
+    let mut idle: BTreeSet<&str> = BTreeSet::new();
+    if all.idle_timeout.is_some() {
+        idle.extend(config.session_types.iter().map(String::as_str));
+    }
+    for preset in &config.presets {
+        let at = |key| format!("the {key} of the preset {}", preset.name);
+        limits.push((at("idle_timeout"), preset.idle_timeout));
+        limits.push((at("max_lifetime"), preset.max_lifetime));
+        if preset.idle_timeout.is_some() {
+            idle.extend(preset.session_types.iter().map(String::as_str));
+        }
+    }
+    for name in &config.session_types {
+        let Some(own) = catalogue.idle(name) else {
+            continue;
+        };
+        let at = |key| format!("the {key} of the session type {name}");
+        limits.push((at("idle_timeout"), own.idle_timeout));
+        limits.push((at("max_lifetime"), own.max_lifetime));
+        if own.idle_timeout.is_some() {
+            idle.insert(name);
+        }
+    }
+    limits.retain(|(_, limit)| limit.is_some());
+    if limits.is_empty() {
+        return Probe::ok(ID, Area::SessionTypes, "idle policy: off");
+    }
+    for (name, limit) in &limits {
+        if let Some(limit) = limit
+            && lead >= *limit
+        {
+            notes.push(format!(
+                "idle.warning_lead {lead} is not below {name}, {limit}: the warning comes at its half"
+            ));
+        }
+    }
+    for name in idle.into_iter().filter(|t| catalogue.is_enabled(t)) {
+        let signals = catalogue.signals(name);
+        let busy = signals.contains(&Signal::KernelBusy) || signals.contains(&Signal::ProductBusy);
+        if !busy && !(tells && signals.contains(&Signal::CgroupCpu)) {
+            notes.push(format!(
+                "session type {name}: warned only and never stopped for idleness, because nothing tells whether it works"
+            ));
+        }
+        if name == "code-server" {
+            notes.push("session type code-server: an open editor counts as activity".to_owned());
+        }
+    }
+    let of = |limit: Option<_>| limit.map_or_else(|| "off".to_owned(), |l: Span| l.to_string());
+    let policy = format!(
+        "idle policy: idle {}, lifetime {}, warning {lead} before",
+        of(all.idle_timeout),
+        of(all.max_lifetime)
+    );
+    if notes.is_empty() {
+        return Probe::ok(ID, Area::SessionTypes, policy);
+    }
+    let mut probe = Probe::warning(ID, Area::SessionTypes, policy);
+    probe.lines.extend(notes);
     probe
 }
 

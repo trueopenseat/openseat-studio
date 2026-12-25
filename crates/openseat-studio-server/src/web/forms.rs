@@ -215,7 +215,7 @@ async fn answered(visit: &Visit, asked: &Asked, answer: Response) -> Page {
             let session: SessionView = read(answer).await?;
             see_other(&format!("/sessions/{}", session.id))
         }
-        "session.resume" | "session.stop" => {
+        "session.resume" | "session.stop" | "session.keep_alive" => {
             let session: SessionView = read(answer).await?;
             match open::target_of(&from) {
                 Some(target) if asked.operation.id == "session.resume" => {

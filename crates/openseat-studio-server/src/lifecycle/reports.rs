@@ -11,7 +11,6 @@ use openseat_studio_types::launcher::{BoxFuture, ObjectStatus, Plan};
 use openseat_studio_types::session::{
     LifecycleActor, Reason, Session, SessionState, Transition, is_starting_step,
 };
-use openseat_studio_types::time::Timestamp;
 
 /// How many objects of a backend are asked for at one time.
 const TOGETHER: usize = 8;
@@ -133,27 +132,12 @@ impl Lifecycle {
                     .await
             }
             AgentFrame::Activity(report) => {
-                let told = report
-                    .last_stream_activity_at
-                    .into_iter()
-                    .chain(report.terminal_input_at)
-                    .max();
-                if let Some(at) = told {
-                    self.note_activity(id, generation, at.min(now));
-                }
+                self.note_report(id, generation, &report);
                 Ok(())
             }
             // A product that is slow for a while changes no state, and the
             // ports are read when the stage that shares them needs them.
             _ => Ok(()),
-        }
-    }
-
-    fn note_activity(&self, id: SessionId, generation: u32, at: Timestamp) {
-        let mut memory = self.memory();
-        if memory.connected.get(&id) == Some(&generation) {
-            let last = memory.activity.entry(id).or_insert(at);
-            *last = at.max(*last);
         }
     }
 

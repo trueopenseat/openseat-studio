@@ -944,3 +944,53 @@ async fn the_dns_of_sessions_is_asked() {
         assert!(report.message("CHK-ORIG-01").contains("level: full"));
     }
 }
+
+/// CHK-STYP-05: AT-SESS-10-5, AT-SESS-10-6 and AT-SESS-09-5.
+#[test]
+fn the_idle_policy_is_told_as_it_stands() {
+    use openseat_studio_types::units::Duration as Span;
+    let told = |tells: bool, change: &dyn Fn(&mut Config)| {
+        let text = "[server]\nhost = \"studio.example.org\"\n[content]\ndomain = \"content.example.org\"\n\
+                    [session_types]\nenabled = [\"terminal\", \"code-server\"]\n";
+        let mut config = Config::parse(text).unwrap();
+        change(&mut config);
+        let catalogue = Catalogue::new(Arc::new(config.clone()));
+        let probe = super::settings::idle_policy(&config, &catalogue, tells);
+        (probe.outcome == ProbeOutcome::Ok, probe.lines)
+    };
+    let (ok, lines) = told(true, &|_| {});
+    assert_eq!((ok, &*lines), (true, &["idle policy: off".to_owned()][..]));
+    let (ok, lines) = told(true, &|c| c.idle.max_lifetime = Some(Span::hours(12)));
+    assert!(ok);
+    assert_eq!(
+        lines,
+        ["idle policy: idle off, lifetime 12h, warning 5m before"]
+    );
+
+    let two_hours = |c: &mut Config| c.idle.idle_timeout = Some(Span::hours(2));
+    let (ok, lines) = told(true, &two_hours);
+    assert!(!ok);
+    assert_eq!(
+        lines,
+        [
+            "idle policy: idle 2h, lifetime off, warning 5m before",
+            "session type code-server: an open editor counts as activity",
+        ]
+    );
+    let (_, lines) = told(false, &two_hours);
+    for name in ["terminal", "code-server"] {
+        let line = format!("session type {name}: warned only");
+        assert!(lines.iter().any(|l| l.starts_with(&line)), "{lines:?}");
+    }
+
+    let (ok, lines) = told(true, &|c| {
+        c.idle.max_lifetime = Some(Span::mins(5));
+        c.session_types.retain(|t| t == "terminal");
+        c.presets[0].session_types = vec!["terminal".to_owned()];
+        c.presets[0].idle_timeout = Some(Span::mins(4));
+    });
+    assert!(!ok);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[1].contains("not below idle.max_lifetime, 5m"));
+    assert!(lines[2].contains("the idle_timeout of the preset"));
+}

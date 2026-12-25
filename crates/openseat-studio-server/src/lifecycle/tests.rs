@@ -4,6 +4,7 @@
 
 mod agent;
 mod crash;
+mod idle;
 mod reconcile;
 mod requests;
 mod review;
@@ -599,7 +600,10 @@ async fn lifecycle(
         };
         backends.insert(&backend.name, Arc::new(gate));
     }
-    let catalogue = Catalogue::new(config.clone());
+    // A test may put a definition of its own here.
+    let types = config.agent.unix_socket.with_file_name("types");
+    let products = crate::catalogue::products::Products::of_this_host();
+    let catalogue = Catalogue::over(config.clone(), types, products);
     catalogue.assume_installed();
     let parts = Parts {
         config: config.clone(),

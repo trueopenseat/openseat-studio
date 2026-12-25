@@ -64,6 +64,11 @@ fn codes(operation: &str) -> &'static [ErrorCode] {
             C::LauncherStopFailed,
             C::LauncherUnavailable,
         ],
+        "session.keep_alive" => &[
+            C::SessionKeepAliveRefused,
+            C::SessionInvalidTransition,
+            C::SessionOperationInProgress,
+        ],
         "session.open" => &[
             C::ProxySessionNotRunning,
             C::ProxyLadderRefused,

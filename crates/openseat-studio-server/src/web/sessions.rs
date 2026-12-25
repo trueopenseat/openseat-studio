@@ -11,7 +11,8 @@ use axum::extract::{Path, State};
 use axum::response::Response;
 use http::StatusCode;
 use openseat_studio_types::api::{
-    List, LogSource, LogView, Me, PresetView, ProfileView, SessionTypeView, SessionView,
+    List, LogSource, LogView, Me, PolicyCause, PolicyWarning, PresetView, ProfileView,
+    SessionTypeView, SessionView,
 };
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::id::SessionId;
@@ -57,6 +58,65 @@ impl Titles {
 /// The mark of a part that the script reads again while something moves.
 fn live(moving: bool) -> Option<Html> {
     moving.then(|| Html::fixed(r#" data-live="3""#))
+}
+
+/// One warning of a policy, with what its reader can do about it.
+fn warning(w: &PolicyWarning, session: &SessionView, own: bool, d: &Detail<'_>) -> Html {
+    let at = moment(w.deadline, d.now);
+    let over = w.deadline <= d.now;
+    let left = w.keep_alives_left.unwrap_or_default();
+    let what = match (w.policy_cause, w.warn_only, w.held_by.is_some()) {
+        (PolicyCause::Lifetime, ..) => html!(
+            "This session reaches its longest run time and stops {at}. Work in it does not change that, and it cannot be kept running.",
+            at = at,
+        ),
+        (PolicyCause::Idle, true, _) => html!(
+            "Nobody has worked in this session for as long as its idle limit allows ({at}). It is not stopped for that, because nothing tells whether it is busy.",
+            at = at,
+        ),
+        (PolicyCause::Idle, false, true) if over => html!(
+            "This session reached its idle limit {at}, but {what}. It goes on until that ends, and stops some minutes later.",
+            at = at,
+            what = busy(w),
+        ),
+        (PolicyCause::Idle, false, true) => html!(
+            "Nobody works in this session, and its idle limit is reached {at}. Now {what}: while that lasts it is not stopped.",
+            at = at,
+            what = busy(w),
+        ),
+        (PolicyCause::Idle, false, false) => html!(
+            "Nobody works in this session. It stops {at}, unless somebody goes on in it.",
+            at = at,
+        ),
+    };
+    let idle = w.policy_cause == PolicyCause::Idle;
+    let may = (idle && own).then(|| match left {
+        0 => html!(" It has been kept running as often as is allowed."),
+        1 => html!(" You can keep it running once more."),
+        n => html!(" You can keep it running {n} more times.", n = n),
+    });
+    let button = (idle && own && left > 0).then(|| {
+        let name = name_of(session, &d.titles.of(session));
+        html!(
+            r#"<div class="actions">{a}</div>"#,
+            a = act(d.csrf, session, Verb::KeepAlive, &name, true)
+        )
+    });
+    html!(
+        r#"<div class="note" data-policy="{cause}"><p>{what}{may}</p>{button}</div>"#,
+        cause = w.policy_cause.as_str(),
+        what = what,
+        may = may,
+        button = button,
+    )
+}
+
+fn busy(w: &PolicyWarning) -> &'static str {
+    match w.held_by.as_deref() {
+        Some("kernel_busy") => "a notebook is computing",
+        Some("cgroup_cpu") => "its programs are using the processor",
+        _ => "it is busy",
+    }
 }
 
 /// The things that the owner can do now, the likeliest first.
@@ -333,6 +393,11 @@ fn detail_body(d: &Detail<'_>) -> Html {
             a = actions(s, &name, d.csrf)
         )
     });
+    let warnings: Html = s.warnings.iter().map(|w| warning(w, s, own, d)).collect();
+    // A stop is near, or was just put off. The page of a session that only
+    // runs is not read again, because that would keep a sign-in alive.
+    let near = own && s.warnings.iter().any(|w| !w.warn_only);
+    let live = live(s.state.in_progress()).or(near.then(|| Html::fixed(r#" data-live="30""#)));
     let note = (!own).then(|| {
         html!(r#"<p class="note">This session belongs to someone else. You see its data and its start-up and agent logs, and your visit is recorded. Only its owner can open it.</p>"#)
     });
@@ -341,14 +406,15 @@ fn detail_body(d: &Detail<'_>) -> Html {
 <section id="session" aria-label="The session"{live}>
 <div class="top"><div class="head">{tile}<div><h1>{title}</h1><p class="sub"><code>{handle}</code></p></div>{chip}</div>{actions}</div>
 <p class="lead">{why}</p>
-{note}
+{warnings}{note}
 <div class="g">
 <div class="card"><header><h2>Logs</h2>{tabs}</header>{log}</div>
 <div class="card"><header><h2>Details</h2></header><dl>{facts}</dl></div>
 </div>
 </section>"#,
         back = Icon::Back,
-        live = live(s.state.in_progress()),
+        live = live,
+        warnings = warnings,
         tile = tile(&title),
         title = title,
         handle = s.handle.as_str(),

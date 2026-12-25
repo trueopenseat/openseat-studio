@@ -16,7 +16,7 @@ use openseat_studio_agent::channel::{
 use openseat_studio_auth::{By, NewUser};
 use openseat_studio_store::model::Page;
 use openseat_studio_types::agent::{
-    AgentFrame, Hello, ReadyReport, Seq, ServerFrame, StreamOpen, StreamResult,
+    ActivityReport, AgentFrame, Hello, ReadyReport, Seq, ServerFrame, StreamOpen, StreamResult,
 };
 use openseat_studio_types::audit::AuditEvent;
 use openseat_studio_types::config::Config;
@@ -83,6 +83,60 @@ async fn walk(auto: bool) {
     // Only what a person asked for on the page is an opening by a resume.
     let pressed = if auto { 0 } else { 2 };
     assert_eq!(by_resume.count(), pressed, "{events:#?}");
+    studio.stop().await;
+}
+
+/// AT-SESS-10-1 and AT-SESS-10-2 in a browser: the warning, the button of the
+/// owner, the last warning and the stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn at_sess_10_an_idle_session_warns_is_kept_and_stops() {
+    if skipped() {
+        return;
+    }
+    use openseat_studio_types::units::Duration as Span;
+    let studio = studio(|config| {
+        config.idle.idle_timeout = Some(Span::mins(10));
+        config.idle.keep_alive_max_steps = 1;
+    })
+    .await;
+    let made = studio
+        .app
+        .auth
+        .create_user(NewUser::local("ana"), By::command());
+    let once = made.await.unwrap().one_time.unwrap().0;
+    studio.account("ana", Some(uid()));
+    let input = json!({"name": "ana", "once": once.expose()});
+    let there = async |kind: &str| {
+        while studio.events(&[kind]).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    // Lets time pass, with a report of the agent after it.
+    let pass = async |minutes: u64| {
+        studio.time.advance(Duration::from_secs(minutes * 60));
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        studio.app.lifecycle.judge_now().await;
+    };
+    let time = async {
+        there("session.opened").await;
+        pass(6).await;
+        there("session.keep_alive_granted").await;
+        pass(60).await;
+        // Long enough that the browser reads the last warning.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        pass(6).await;
+        std::future::pending::<()>().await;
+    };
+    let beside = async {
+        tokio::select! {
+            never = agents(&studio, stand_in) => never,
+            () = time => unreachable!("the time goes on"),
+        }
+    };
+    browse(&studio, "idle.cjs", input, beside).await;
+    let stopped = studio.events(&["session.stopped"]).await;
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0].detail["policy_cause"], "idle");
     studio.stop().await;
 }
 
@@ -494,6 +548,21 @@ async fn an_agent() {
         if seq > 0 {
             seq += 1;
             tokio::time::sleep(Duration::from_secs(1)).await;
+            // It rests.
+            seq += 1;
+            let rests = AgentFrame::Activity(ActivityReport {
+                seq,
+                last_stream_activity_at: None,
+                open_streams: 0,
+                terminal_input_at: None,
+                child_cpu_ms_delta: 0,
+                established_connections: 0,
+                cgroup_cpu_ms_delta: Some(0),
+                product_busy: None,
+            });
+            if write_control(&mut control, &rests).await.is_err() {
+                return;
+            }
             // The session may have ended in this second.
             if write_control(&mut control, &beat).await.is_err() {
                 return;

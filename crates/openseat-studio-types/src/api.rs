@@ -124,6 +124,48 @@ pub struct SessionView {
     pub identity_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at: Option<Timestamp>,
+    /// What a policy will do to the running session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<PolicyWarning>,
+}
+
+/// The clock that a policy stops a session by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum PolicyCause {
+    Idle,
+    Lifetime,
+}
+
+impl PolicyCause {
+    /// The word of the audit log.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Lifetime => "lifetime",
+        }
+    }
+}
+
+/// A warning before a stop by a policy (part 53).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyWarning {
+    /// Which limit acts.
+    pub policy_cause: PolicyCause,
+    /// When it is reached.
+    pub deadline: Timestamp,
+    /// No stop follows, because nothing says whether the session works.
+    #[serde(default)]
+    pub warn_only: bool,
+    /// The signal that holds the stop off now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
+    /// How often the owner may still keep the session alive. Absent where
+    /// that moves nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_alives_left: Option<u32>,
 }
 
 /// The reason of a state with its sentence.
@@ -158,6 +200,7 @@ impl From<&Session> for SessionView {
             state_changed_at: s.state_changed_at,
             identity_name: None,
             last_activity_at: None,
+            warnings: Vec::new(),
         }
     }
 }

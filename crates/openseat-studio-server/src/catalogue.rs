@@ -8,6 +8,7 @@
 pub mod mirror;
 pub mod products;
 
+use crate::lifecycle::Limits;
 use openseat_studio_types::api::{
     BackendView, PresetView, ProfileView, SessionTypeView, StartSession,
 };
@@ -21,7 +22,7 @@ use openseat_studio_types::launcher::{BackendKind, HomeSpec, Plan};
 use openseat_studio_types::names;
 use openseat_studio_types::session::{Environment, SessionSpec};
 use openseat_studio_types::session_type::{
-    BUILT_IN, CONTRACT_ONLY, DEFINITIONS_DIR, Definition, Resolution, gallery_value,
+    BUILT_IN, CONTRACT_ONLY, DEFINITIONS_DIR, Definition, Idle, Resolution, Signal, gallery_value,
     host_local_state, is_defined,
 };
 use products::{Installed, Products};
@@ -528,6 +529,41 @@ impl Catalogue {
             profiles,
             backends,
         }
+    }
+
+    /// The limits of a session: of its preset, else of its type, else of
+    /// `[idle]`, each by itself.
+    #[must_use]
+    pub fn limits(&self, spec: &SessionSpec) -> Limits {
+        let Environment::Preset { name } = &spec.environment;
+        let preset = self.preset(name);
+        let own = self.idle(&spec.session_type);
+        let all = &self.config.idle;
+        let idle = preset
+            .and_then(|p| p.idle_timeout)
+            .or_else(|| own?.idle_timeout)
+            .or(all.idle_timeout);
+        let lifetime = preset
+            .and_then(|p| p.max_lifetime)
+            .or_else(|| own?.max_lifetime)
+            .or(all.max_lifetime);
+        Limits {
+            idle: idle.map(|d| d.std()),
+            lifetime: lifetime.map(|d| d.std()),
+        }
+    }
+
+    /// The limits that the definition of a type states.
+    #[must_use]
+    pub fn idle(&self, session_type: &str) -> Option<&Idle> {
+        self.definition(session_type).ok().map(|d| &d.idle)
+    }
+
+    /// The signals that the definition of a type names.
+    #[must_use]
+    pub fn signals(&self, session_type: &str) -> &[Signal] {
+        self.definition(session_type)
+            .map_or(&[], |d| &d.activity.signals)
     }
 
     /// Whether the operator enabled the type.

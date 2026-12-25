@@ -126,6 +126,7 @@ impl App {
             store: store.clone(),
             clock: clock.clone(),
             channels: agents.clone(),
+            activity: lifecycle.clone(),
             ladder,
         }));
         // The proxy holds the lifecycle, so this way back must not hold it.

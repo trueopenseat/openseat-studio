@@ -249,6 +249,13 @@ pub enum Session {
         #[arg(value_parser = SessionId::parse)]
         id: SessionId,
     },
+    /// Keep a session running that is about to be stopped for idleness.
+    /// [session.keep_alive]
+    KeepAlive {
+        /// The id of the session.
+        #[arg(value_parser = SessionId::parse)]
+        id: SessionId,
+    },
     /// Delete a session. The home stays. [session.delete]
     Delete {
         /// The id of the session.
@@ -655,6 +662,7 @@ async fn session(command: Session, options: &Options) -> Result<()> {
         }
         Session::Resume { id } => change(options, "session.resume", id).await,
         Session::Stop { id } => change(options, "session.stop", id).await,
+        Session::KeepAlive { id } => change(options, "session.keep_alive", id).await,
         Session::Delete { id, yes } => {
             name_session(options, "Delete the session", id, yes).await?;
             let done = "The session is being deleted. The home stays";

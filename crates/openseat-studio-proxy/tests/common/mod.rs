@@ -11,7 +11,7 @@ use openseat_studio_proxy::framing::Guarded;
 use openseat_studio_proxy::host::Label;
 use openseat_studio_proxy::ladder::{Ladder, SuffixList};
 use openseat_studio_proxy::{
-    Body, ByteStream, Channels, Opening, Parts, Peer, Proxy, Ticket, seal_refusal,
+    Activity, Body, ByteStream, Channels, Opening, Parts, Peer, Proxy, Ticket, seal_refusal,
 };
 use openseat_studio_store::model::AuditFilter;
 use openseat_studio_store::{SqliteStore, Store};
@@ -104,6 +104,23 @@ impl Product {
 }
 
 pub struct Agents(pub Arc<Product>);
+
+/// The input of people that the proxy told of.
+#[derive(Default)]
+pub struct Inputs(Mutex<Vec<(SessionId, u32)>>);
+
+impl Inputs {
+    /// What came since the last look.
+    pub fn take(&self) -> Vec<(SessionId, u32)> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+impl Activity for Inputs {
+    fn user_input(&self, session: SessionId, generation: u32) {
+        self.0.lock().unwrap().push((session, generation));
+    }
+}
 
 impl Channels for Agents {
     fn open(
@@ -302,6 +319,7 @@ pub struct Studio {
     pub store: SqliteStore,
     pub clock: Arc<FakeClock>,
     pub product: Arc<Product>,
+    pub inputs: Arc<Inputs>,
     pub addr: SocketAddr,
     /// The connections of clients that are open now.
     pub connections: Arc<AtomicUsize>,
@@ -359,11 +377,13 @@ pub async fn studio_at(port: u16, content: &str) -> Studio {
         .unwrap();
     let clock = Arc::new(FakeClock::at(NOW));
     let product = Arc::new(Product::default());
+    let inputs = Arc::new(Inputs::default());
     let proxy = Arc::new(Proxy::new(Parts {
         config: Arc::new(config),
         store: Arc::new(store.clone()),
         clock: Arc::clone(&clock) as Arc<dyn Clock>,
         channels: Arc::new(Agents(Arc::clone(&product))),
+        activity: Arc::clone(&inputs) as Arc<dyn Activity>,
         ladder,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -376,6 +396,7 @@ pub async fn studio_at(port: u16, content: &str) -> Studio {
         store,
         clock,
         product,
+        inputs,
         addr,
         connections,
         dir,

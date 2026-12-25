@@ -154,7 +154,10 @@ impl Lifecycle {
     /// sessions it takes over.
     pub(super) async fn begin_run(&self) -> Result<()> {
         let since = self.now();
-        let mut memory = Memory::default();
+        let mut memory = Memory {
+            began: self.steady(),
+            ..Memory::default()
+        };
         for session in self
             .sessions_in(&[SessionState::Running, SessionState::Lost], None)
             .await?
@@ -228,6 +231,8 @@ impl Lifecycle {
         }));
         let life = self.clone();
         around.spawn(keep("the clean-up", move || life.clone().clean_ups()));
+        let life = self.clone();
+        around.spawn(keep("the idle policy", move || life.clone().ladder()));
         let mut tasks = JoinSet::new();
         loop {
             tokio::select! {
@@ -382,6 +387,16 @@ impl Lifecycle {
             ticks.tick().await;
             if let Err(error) = self.check_agents(&backend).await {
                 tracing::warn!(%error, backend, "the check of the agents failed");
+            }
+        }
+    }
+
+    async fn ladder(self: Arc<Self>) {
+        let mut ticks = every(super::idle::LADDER);
+        loop {
+            ticks.tick().await;
+            if let Err(error) = self.judge_idleness().await {
+                tracing::warn!(%error, "the idle policy could not read the sessions");
             }
         }
     }

@@ -136,6 +136,7 @@ pub enum Icon {
     Back,
     Open,
     Screen,
+    Clock,
 }
 
 impl Show for Icon {
@@ -150,6 +151,7 @@ impl Show for Icon {
                 r#"<path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4M14 8l4 4-4 4M18 12H9"/>"#
             }
             Self::Play => r#"<path d="M7 4v16l13-8z"/>"#,
+            Self::Clock => r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#,
             Self::Stop => r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#,
             Self::Trash => r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>"#,
             Self::Back => r#"<path d="m15 5-7 7 7 7"/>"#,

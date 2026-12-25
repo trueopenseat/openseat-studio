@@ -7,7 +7,7 @@ use crate::authz::Access;
 
 /// The stage of this build. An operation of a later stage has no route, no
 /// page and no command.
-pub const STAGE: u8 = 1;
+pub const STAGE: u8 = 2;
 
 /// An HTTP method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

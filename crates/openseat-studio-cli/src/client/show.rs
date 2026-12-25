@@ -112,7 +112,7 @@ pub fn session(s: &SessionView) -> String {
     } else {
         format!("{} {}", s.reason.text, s.reason.reason.detail)
     };
-    facts(&[
+    let mut text = facts(&[
         ("id", s.id.to_string()),
         ("handle", s.handle.to_string()),
         ("state", s.state.to_string()),
@@ -126,7 +126,23 @@ pub fn session(s: &SessionView) -> String {
         ("created", s.created_at.to_string()),
         ("state changed", s.state_changed_at.to_string()),
         ("last activity", opt(s.last_activity_at)),
-    ])
+    ]);
+    for w in &s.warnings {
+        let what = match w.policy_cause {
+            PolicyCause::Idle => "idle limit",
+            PolicyCause::Lifetime => "longest run time",
+        };
+        let then = match (w.warn_only, &w.held_by) {
+            (true, _) => "it is not stopped, because nothing tells whether it is busy".to_owned(),
+            (false, Some(by)) => format!("it is not stopped while it is busy ({})", clean(by)),
+            (false, None) => "it is stopped then".to_owned(),
+        };
+        text.push_str(&format!("\nwarning: {what} at {}: {then}", w.deadline));
+        if let Some(left) = w.keep_alives_left {
+            text.push_str(&format!("; it can be kept {left} more times"));
+        }
+    }
+    text
 }
 
 pub fn force_deleted(answer: &ForceDeleted) -> String {

@@ -43,7 +43,24 @@ pub struct Config {
     pub presets: Vec<Preset>,
     pub profiles: Vec<ResourceProfile>,
     pub limits: Limits,
+    pub idle: Idle,
     pub retention: Retention,
+}
+
+/// `[idle]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct Idle {
+    /// Without it nothing is stopped for idleness, but where a type or a
+    /// preset says so.
+    pub idle_timeout: Option<Duration>,
+    /// Without it a generation runs for as long as it wants.
+    pub max_lifetime: Option<Duration>,
+    pub warning_lead: Duration,
+    pub keep_alive_step: Duration,
+    pub keep_alive_max_steps: u32,
+    /// Of one processor.
+    pub cpu_busy_percent: u32,
 }
 
 /// `[server]`.
@@ -329,6 +346,14 @@ impl Config {
             profiles: profiles(&mut d),
             presets: presets(&mut d),
             limits: limits(&d),
+            idle: Idle {
+                idle_timeout: d.opt_span("idle.idle_timeout"),
+                max_lifetime: d.opt_span("idle.max_lifetime"),
+                warning_lead: d.span("idle.warning_lead"),
+                keep_alive_step: d.span("idle.keep_alive_step"),
+                keep_alive_max_steps: d.number("idle.keep_alive_max_steps"),
+                cpu_busy_percent: d.number("idle.cpu_busy_percent"),
+            },
             retention: Retention {
                 audit: d.span("retention.audit"),
                 audit_hold: d.flag("retention.audit_hold"),
@@ -994,8 +1019,8 @@ fn presets(d: &mut Document<'_>) -> Vec<Preset> {
             principals,
             default_session_type,
             default_resource_profile,
-            idle_timeout: None,
-            max_lifetime: None,
+            idle_timeout: d.opt_span(&at("idle_timeout")),
+            max_lifetime: d.opt_span(&at("max_lifetime")),
         });
     }
     out

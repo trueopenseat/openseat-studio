@@ -71,6 +71,14 @@ fn a_small_file_gives_every_default() {
     );
     assert_eq!(c.lifecycle.max_active_per_user, Some(3));
     assert_eq!(c.auth.session_idle, Duration::hours(12));
+    // DL-152: without a word of the operator nothing is stopped.
+    assert_eq!((c.idle.idle_timeout, c.idle.max_lifetime), (None, None));
+    assert_eq!(c.idle.warning_lead, Duration::mins(5));
+    assert_eq!(c.idle.keep_alive_step, Duration::hours(1));
+    assert_eq!(
+        (c.idle.keep_alive_max_steps, c.idle.cpu_busy_percent),
+        (3, 5)
+    );
     assert_eq!(c.agent.max_message, Size::mib(4));
     assert!(c.auth.device_flow && c.presets.is_empty() && c.warnings().is_empty());
 }
@@ -177,7 +185,6 @@ fn a_part_of_a_later_stage_is_refused_by_name() {
         ("[auth.oidc]\nissuer = \"https://id.example.com\"", 2),
         ("[[auth.pam.group_map]]\ngroup = \"x\"", 2),
         ("[telemetry]\notlp_endpoint = \"http://localhost:4317\"", 6),
-        ("[idle]\nidle_timeout = \"1h\"", 2),
         ("[sharing]\ndefault_ceiling = \"public\"", 3),
         ("[ssh]\nagent_forwarding = true", 3),
         ("[repositories]\nenabled = true", 5),
@@ -238,6 +245,12 @@ fn values_and_pairs_are_checked() {
         ("[agent]\nmax_message = \"4MB\"", ConfigBadValue),
         ("[agent]\nunix_socket = \"agent.sock\"", ConfigBadValue),
         ("[auth]\nsession_idle = \"8d\"", ConfigBadValue),
+        ("[idle]\nidle_timeout = \"0s\"", ConfigBadValue),
+        ("[idle]\nmax_lifetime = \"0h\"", ConfigBadValue),
+        ("[idle]\nwarning_lead = \"0m\"", ConfigBadValue),
+        ("[idle]\nkeep_alive_step = \"0s\"", ConfigBadValue),
+        ("[idle]\nkeep_alive_max_steps = 0", ConfigBadValue),
+        ("[idle]\ncpu_busy_percent = 0", ConfigBadValue),
         ("[identity]\nallocated_uid_min = 1000000", ConfigBadValue),
         (
             "[identity]\nallocated_uid_min = 99999\nallocated_uid_max = 65536",

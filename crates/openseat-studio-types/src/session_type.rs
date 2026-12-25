@@ -407,6 +407,10 @@ impl Definition {
                 return bad("a product has no row of the licence ledger that allows hosting it");
             }
         }
+        let limits = [self.idle.idle_timeout, self.idle.max_lifetime];
+        if limits.into_iter().flatten().any(|l| l.millis() == 0) {
+            return bad("an idle limit or a longest lifetime is not above zero");
+        }
         if !is_date(&self.version.checked_date) {
             return bad("its checked_date is no date");
         }

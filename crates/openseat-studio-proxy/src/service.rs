@@ -1,5 +1,6 @@
 //! The path of one request on a session host, step by step (REQP-01).
 
+use crate::activity::Kind;
 use crate::admission::{Core, Grant, Verdict, within};
 use crate::host::{ContentHost, Label, content_host};
 use crate::open::{self, HANDOFF_LIFE};
@@ -29,6 +30,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::{Instant, timeout, timeout_at};
+use tokio_tungstenite::tungstenite::Message;
 
 /// How long an agent may take to open a stream, and an upgrade altogether.
 const OPEN: Duration = Duration::from_secs(10);
@@ -159,6 +161,10 @@ pub(crate) async fn handle(
     request_headers(&mut parts.headers, request_id);
     parts.uri = target_of(&parts.uri).parse().map_err(|_| not_here())?;
     parts.version = Version::HTTP_11;
+    let kind = Kind::of(&grant.session_type);
+    if offer.is_none() && kind.is_input(&parts.method, parts.uri.path()) {
+        core.user_input(&grant);
+    }
     let request = Request::from_parts(parts, body);
     match offer {
         None => {
@@ -266,6 +272,7 @@ async fn socket(
     if core.live.is_draining() {
         return Err(no_agent());
     }
+    let socket = Kind::of(&grant.session_type).socket(request.uri().path());
     let stream = timeout_at(deadline, open_stream(core, &grant, peer.request_id))
         .await
         .map_err(|_| no_agent())??;
@@ -296,8 +303,15 @@ async fn socket(
         let (product, _connection) = *product;
         // It fails where the browser has gone, and then nothing is left open.
         if let Ok(browser) = browser.await {
+            let of = grant.clone();
+            let typed = |message: &Message| {
+                if socket.is_input(message) {
+                    core.user_input(&of);
+                }
+            };
             let guard = core.watch(grant, &place, core.first_recheck());
-            relay::run(TokioIo::new(browser), TokioIo::new(product), timing, guard).await;
+            let (browser, product) = (TokioIo::new(browser), TokioIo::new(product));
+            relay::run(browser, product, timing, guard, typed).await;
         }
     });
     Ok(upgrade::switching(headers))

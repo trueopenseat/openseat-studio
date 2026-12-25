@@ -161,8 +161,12 @@ impl<'de> Deserialize<'de> for Timestamp {
 /// Where the parts of the Studio read the time. Every part takes one, so
 /// that a test moves the time instead of waiting for it.
 pub trait Clock: Send + Sync + 'static {
-    /// The time now.
+    /// The time now. It can jump, because the host can be set to another time.
     fn now(&self) -> Timestamp;
+
+    /// The time since some moment before, which never jumps. What ends a
+    /// person's work counts with it.
+    fn elapsed(&self) -> std::time::Duration;
 }
 
 /// The clock of the host.
@@ -176,29 +180,44 @@ impl Clock for SystemClock {
             .unwrap_or_default();
         Timestamp::from_millis(Millis::try_from(since.as_millis()).unwrap_or(Millis::MAX))
     }
+
+    fn elapsed(&self) -> std::time::Duration {
+        static BEGAN: std::sync::LazyLock<std::time::Instant> =
+            std::sync::LazyLock::new(std::time::Instant::now);
+        BEGAN.elapsed()
+    }
 }
 
 /// A clock that a test sets and moves by hand.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
-pub struct FakeClock(std::sync::atomic::AtomicI64);
+pub struct FakeClock {
+    now: std::sync::atomic::AtomicI64,
+    elapsed: std::sync::atomic::AtomicU64,
+}
 
 #[cfg(any(test, feature = "test-support"))]
 impl FakeClock {
     /// A clock that stands at this time.
     #[must_use]
     pub const fn at(now: Timestamp) -> Self {
-        Self(std::sync::atomic::AtomicI64::new(now.millis()))
+        Self {
+            now: std::sync::atomic::AtomicI64::new(now.millis()),
+            elapsed: std::sync::atomic::AtomicU64::new(0),
+        }
     }
 
-    /// Moves the clock forward.
+    /// Lets time pass.
     pub fn advance(&self, span: std::time::Duration) {
         self.set(self.now().plus(span));
+        let ms = u64::try_from(span.as_millis()).unwrap_or(u64::MAX);
+        self.elapsed
+            .fetch_add(ms, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Sets the clock, also back, as a host does.
+    /// Sets the clock, also back, as a host does. No time passes with it.
     pub fn set(&self, now: Timestamp) {
-        self.0
+        self.now
             .store(now.millis(), std::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -206,13 +225,22 @@ impl FakeClock {
 #[cfg(any(test, feature = "test-support"))]
 impl Clock for FakeClock {
     fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0.load(std::sync::atomic::Ordering::SeqCst))
+        Timestamp::from_millis(self.now.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    fn elapsed(&self) -> std::time::Duration {
+        let ms = self.elapsed.load(std::sync::atomic::Ordering::SeqCst);
+        std::time::Duration::from_millis(ms)
     }
 }
 
 impl<C: Clock + ?Sized> Clock for Arc<C> {
     fn now(&self) -> Timestamp {
         (**self).now()
+    }
+
+    fn elapsed(&self) -> std::time::Duration {
+        (**self).elapsed()
     }
 }
 

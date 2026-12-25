@@ -7,6 +7,7 @@
 
 #![warn(missing_docs)]
 
+mod activity;
 mod admission;
 mod forward;
 pub mod framing;
@@ -71,6 +72,13 @@ pub trait Resume: Send + Sync {
     fn resume_for_open(&self, session: SessionId, request: RequestId) -> BoxFuture<'_, Result<()>>;
 }
 
+/// Who is told of the work of a person. The proxy decides which traffic is
+/// the input of a person, and keeps nothing of it.
+pub trait Activity: Send + Sync {
+    /// The owner typed, ran, saved or went somewhere in this generation.
+    fn user_input(&self, session: SessionId, generation: u32);
+}
+
 /// The facts of a connection.
 #[derive(Clone, Debug)]
 pub struct Peer {
@@ -101,6 +109,8 @@ pub struct Parts {
     pub clock: Arc<dyn Clock>,
     /// The agents.
     pub channels: Arc<dyn Channels>,
+    /// Who judges whether a session is idle.
+    pub activity: Arc<dyn Activity>,
     /// What this installation can serve.
     pub ladder: ladder::Ladder,
 }
