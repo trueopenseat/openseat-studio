@@ -1,0 +1,13 @@
+
+=== stale answer: the account is deleted in the directory while SSSD cannot reach it
+studio-test-dir:*:1500:1500:studio-test-dir:/srv/homes/studio-test-dir:/bin/bash
+1500 1601 1602 1603
+deleted in the directory
+The memcache was not invalidated by NSS responder.
+ 1153 ms killed=false exit status: 0 {"gid":1500,"groups":[1500,1601,1602,1603],"name":"studio-test-dir","uid":1500}
+  560 ms killed=false exit status: 0 {"gid":1500,"groups":[1500,1601,1602,1603],"name":"studio-test-dir","uid":1500}
+  268 ms killed=false exit status: 0 studio-test-dir:*:1500:1500:studio-test-dir:/srv/homes/studio-test-dir:/bin/bash
+The memcache was not invalidated by NSS responder.
+directory reachable again
+ 1400 ms killed=false exit status: 0 {"no_such_account":true}
+  310 ms killed=false exit status: 2 

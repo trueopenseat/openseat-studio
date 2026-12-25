@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Runs a command as root in the test host:   run 'id; systemctl --version'
+# With no argument it reads a script from standard input:   run < probe.sh
+# The exit status is the status of the command.
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+vm_pid >/dev/null || die "not running, use up"
+if [ $# -eq 0 ]; then vssh 'bash -s'; else vssh "$*"; fi

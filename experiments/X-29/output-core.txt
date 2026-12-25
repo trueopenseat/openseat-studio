@@ -1,0 +1,25 @@
+|/usr/share/apport/apport -p%p -s%s -c%c -d%d -P%P -u%u -g%g -F%F -- %E
+apport: active /usr/share/apport/apport
+10844 ms {"result":"identity.directory_unavailable"}
+child ended without a result: signal: 31 (SIGSYS) (core dumped)
+LimitCORE=infinity LimitCORESoft=0 
+as the machine is set: files 0, with the password 0; /var/crash: _usr_lib_openseat-studio_openseat-studio-pamd.0.crash 
+/var/crash/_usr_lib_openseat-studio_openseat-studio-pamd.0.crash 0o640 holds a dump: True password in it: True
+/root/core.sh: line 20:  7772 Segmentation fault      (core dumped) sh -c 'kill -SEGV $$'
+control, a shell that crashes: files 1
+ 2654 ms {"result":"identity.directory_unavailable"}
+child ended without a result: signal: 31 (SIGSYS) (core dumped)
+LimitCORE=infinity LimitCORESoft=0 
+handler that stores every dump, unit as specified: files 1, with the password 1; /var/crash: 
+ 2665 ms {"result":"identity.directory_unavailable"}
+child ended without a result: signal: 31 (SIGSYS) (core dumped)
+LimitCORE=0 LimitCORESoft=0 
+the same, LimitCORE=0: files 1, with the password 1; /var/crash: 
+ 2936 ms {"result":"identity.directory_unavailable"}
+child ended without a result: signal: 31 (SIGSYS)
+LimitCORE=1 LimitCORESoft=1 
+the same, LimitCORE=1: files 0, with the password 0; /var/crash: 
+ 2019 ms {"result":"identity.directory_unavailable"}
+child ended without a result: signal: 31 (SIGSYS)
+LimitCORE=infinity LimitCORESoft=0 
+the same, no LimitCORE, the child makes itself not dumpable: files 0, with the password 0; /var/crash: 

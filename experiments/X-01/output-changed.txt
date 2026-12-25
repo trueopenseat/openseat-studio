@@ -1,0 +1,113 @@
+
+=== a failed exec is reported
+   388 ms activating/start result=success
+   526 ms failed/failed result=exit-code
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+Result=exit-code ExecMainStatus=203 ActiveState=failed 
+   336 ms activating/start result=success
+   514 ms failed/failed result=exit-code
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+Result=exit-code ExecMainStatus=203 ActiveState=failed 
+
+=== all values stated as infinity: which controllers are there to read back
+   343 ms activating/start result=success
+   540 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+  cgroup.controllers=cpu memory pids   cpu.max=max 100000   cpu.weight=100   memory.high=max   memory.max=max   memory.swap.max=0   pids.max=max   pids.current=1 
+
+=== stop with a grace of 30 s, one process ignores SIGTERM
+   392 ms activating/start result=success
+   532 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+grace over after 30002 ms, KillUnit SIGKILL
+empty after 30074 ms: /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+
+=== denied addresses
+-- no denial
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+  169.254.169.254              connected
+  168.63.129.16                connected
+  100.100.100.200              connected
+  fd00:ec2::254                connected
+  fd00:ec2::23                 connected
+  fe80::4878:1cff:fe4d:7e4a%meta0 connected
+  127.0.0.1                    connected
+  ::1                          connected
+  10.0.2.15                    connected
+  192.168.77.1                 connected
+  fd77::1                      connected
+  gateway 10.0.2.2:46115 connected
+  resolver 127.0.0.53 ('185.125.190.82', 80)
+  internet b'HTTP/1.1 426 Up'
+IPAddressDeny=
+main process in /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+-- with IPAddressDeny
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+  169.254.169.254              TimeoutError('timed out')
+  168.63.129.16                TimeoutError('timed out')
+  100.100.100.200              TimeoutError('timed out')
+  fd00:ec2::254                TimeoutError('timed out')
+  fd00:ec2::23                 TimeoutError('timed out')
+  fe80::4878:1cff:fe4d:7e4a%meta0 TimeoutError('timed out')
+  127.0.0.1                    connected
+  ::1                          connected
+  10.0.2.15                    connected
+  192.168.77.1                 connected
+  fd77::1                      connected
+  gateway 10.0.2.2:46115 connected
+  resolver 127.0.0.53 ('185.125.190.82', 80)
+  internet b'HTTP/1.1 426 Up'
+IPAddressDeny=100.100.100.200/32 168.63.129.16/32 fd00:ec2::23/128 fd00:ec2::254/128 fe80::/10 169.254.0.0/16
+main process in /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+-- with IPAddressDeny and PAMName with pam_systemd (simple type, as exec does not start)
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+  169.254.169.254              connected
+  168.63.129.16                connected
+  100.100.100.200              connected
+  fd00:ec2::254                connected
+  fd00:ec2::23                 connected
+  fe80::4878:1cff:fe4d:7e4a%meta0 connected
+  127.0.0.1                    connected
+  ::1                          connected
+  10.0.2.15                    connected
+  192.168.77.1                 connected
+  fd77::1                      connected
+  gateway 10.0.2.2:46115 connected
+  resolver 127.0.0.53 ('91.189.91.82', 80)
+  internet b'HTTP/1.1 426 Up'
+IPAddressDeny=fd00:ec2::23/128 fe80::/10 100.100.100.200/32 fd00:ec2::254/128 169.254.0.0/16 168.63.129.16/32
+main process in /user.slice/user-1000.slice/session-c8.scope
+-- with IPAddressDeny and the operator's drop-in for the slice
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+  169.254.169.254              connected
+  168.63.129.16                TimeoutError('timed out')
+  100.100.100.200              TimeoutError('timed out')
+  fd00:ec2::254                TimeoutError('timed out')
+  fd00:ec2::23                 TimeoutError('timed out')
+  fe80::4878:1cff:fe4d:7e4a%meta0 TimeoutError('timed out')
+  127.0.0.1                    connected
+  ::1                          connected
+  10.0.2.15                    connected
+  192.168.77.1                 connected
+  fd77::1                      connected
+  gateway 10.0.2.2:46115 connected
+  resolver 127.0.0.53 ('91.189.92.23', 80)
+  internet b'HTTP/1.1 426 Up'
+IPAddressDeny=100.100.100.200/32 168.63.129.16/32 169.254.0.0/16 fe80::/10 fd00:ec2::254/128 fd00:ec2::23/128
+main process in /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+
+=== a process that the kernel cannot end (write to a frozen file system)
+   301 ms activating/start result=success
+   420 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+    PID STAT WCHAN                COMMAND
+   7285 Ss   hrtimer_nanosleep    /usr/lib/openseat-studio/openseat-studio-agent
+   7286 D    percpu_rwsem_wait    /bin/sh /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g1/plan.sh
+grace over after 30000 ms, KillUnit SIGKILL
+Error: "processes left after 40 s"
+launch stop ended after 40 s
+41 s Result=timeout ActiveState=deactivating SubState=final-sigkill 
+72 s Result=timeout ActiveState=failed SubState=failed 
+process still there:    7286 D    /bin/sh /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g1/plan.sh
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service failed/failed user=studio-test-1 cgroup=/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service invocation=b4098472a158469e972cb633d7115da9
+after the thaw: 

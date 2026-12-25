@@ -1,0 +1,115 @@
+passwd: files sss systemd
+group: files sss systemd
+libc6:amd64	2.39-0ubuntu8.13
+sssd-common	2.9.4-1.1ubuntu6.12
+
+=== directory reachable, SSSD cache expired before each lookup
+studio-test-1              nix     min  115  median  138  max  622 ms  killed 0  20x exit status: 0 {"gid":1004,"groups":[1004,1000,1001,1002],"name":"studio-test-1","uid":1000}
+studio-test-dir            nix     min  195  median  253  max  326 ms  killed 0  20x exit status: 0 {"gid":1500,"groups":[1500,1603,1601,1602],"name":"studio-test-dir","uid":1500}
+studio-test-none           nix     min  105  median  119  max  306 ms  killed 0  20x exit status: 0 {"no_such_account":true}
+studio-test-1              uzers   min  111  median  136  max  290 ms  killed 0  20x exit status: 0 {"gid":1004,"groups":[1000,1001,1002,1004],"name":"studio-test-1","uid":1000}
+studio-test-dir            uzers   min  340  median  439  max  696 ms  killed 0  20x exit status: 0 {"gid":1500,"groups":[1500,1601,1602,1603],"name":"studio-test-dir","uid":1500}
+studio-test-none           uzers   min  108  median  134  max  366 ms  killed 0  20x exit status: 0 {"none":"no such account, or an error"}
+studio-test-1              getent  min   64  median   85  max  280 ms  killed 0  20x exit status: 0 studio-test-1:x:1000:1004::/home/studio-test-1:/bin/bash
+studio-test-dir            getent  min  128  median  145  max  328 ms  killed 0  20x exit status: 0 studio-test-dir:*:1500:1500:studio-test-dir:/srv/homes/studio-test-dir:/bin/bash
+studio-test-none           getent  min   96  median  148  max  371 ms  killed 0  20x exit status: 2
+
+=== directory reachable, warm
+studio-test-1              nix     min   89  median  111  max  154 ms  killed 0  20x exit status: 0 {"gid":1004,"groups":[1004,1000,1001,1002],"name":"studio-test-1","uid":1000}
+studio-test-dir            nix     min   79  median  106  max  571 ms  killed 0  20x exit status: 0 {"gid":1500,"groups":[1500,1603,1601,1602],"name":"studio-test-dir","uid":1500}
+studio-test-none           nix     min   81  median   91  max  279 ms  killed 0  20x exit status: 0 {"no_such_account":true}
+studio-test-1              uzers   min   81  median  122  max  166 ms  killed 0  20x exit status: 0 {"gid":1004,"groups":[1000,1001,1002,1004],"name":"studio-test-1","uid":1000}
+studio-test-dir            uzers   min   75  median  107  max  674 ms  killed 0  20x exit status: 0 {"gid":1500,"groups":[1500,1601,1602,1603],"name":"studio-test-dir","uid":1500}
+studio-test-none           uzers   min   77  median   92  max  163 ms  killed 0  20x exit status: 0 {"none":"no such account, or an error"}
+studio-test-1              getent  min   65  median   86  max  291 ms  killed 0  20x exit status: 0 studio-test-1:x:1000:1004::/home/studio-test-1:/bin/bash
+studio-test-dir            getent  min   71  median   93  max  191 ms  killed 0  20x exit status: 0 studio-test-dir:*:1500:1500:studio-test-dir:/srv/homes/studio-test-dir:/bin/bash
+studio-test-none           getent  min   81  median  105  max  158 ms  killed 0  20x exit status: 2
+
+=== directory blocked (drop), sssd restarted, cache expired but kept
+studio-test-1              nix     min  158  median  255  max 5017 ms  killed 1  1x signal: 9 (SIGKILL) | 7x exit status: 0 {"gid":1004,"groups":[1004,1000,1001,1002],"name":"studio-test-1","uid":1000}
+studio-test-dir            nix     min  122  median  179  max  489 ms  killed 0  8x exit status: 0 {"gid":1500,"groups":[1500,1603,1601,1602],"name":"studio-test-dir","uid":1500}
+studio-test-none           nix     min   94  median  102  max  120 ms  killed 0  8x exit status: 0 {"no_such_account":true}
+studio-test-1              uzers   min  109  median  127  max  175 ms  killed 0  8x exit status: 0 {"gid":1004,"groups":[1000,1001,1002,1004],"name":"studio-test-1","uid":1000}
+studio-test-dir            uzers   min   83  median   91  max  308 ms  killed 0  8x exit status: 0 {"gid":1500,"groups":[1500,1601,1602,1603],"name":"studio-test-dir","uid":1500}
+studio-test-none           uzers   min   87  median  101  max  112 ms  killed 0  8x exit status: 0 {"none":"no such account, or an error"}
+studio-test-1              getent  min   61  median   83  max  104 ms  killed 0  8x exit status: 0 studio-test-1:x:1000:1004::/home/studio-test-1:/bin/bash
+studio-test-dir            getent  min   75  median   82  max   95 ms  killed 0  8x exit status: 0 studio-test-dir:*:1500:1500:studio-test-dir:/srv/homes/studio-test-dir:/bin/bash
+studio-test-none           getent  min   88  median  101  max  122 ms  killed 0  8x exit status: 2
+InfoPipe operation failed. Check that SSSD is running and the InfoPipe responder is enabled. Make sure 'ifp' is listed in the 'services' option in sssd.conf.Unable to get online status
+
+=== directory blocked (drop), cache deleted
+studio-test-1              nix     min  139  median  181  max 2578 ms  killed 0  8x exit status: 0 {"gid":1004,"groups":[1004,1000,1001,1002],"name":"studio-test-1","uid":1000}
+studio-test-dir            nix     min  147  median  208  max  277 ms  killed 0  8x exit status: 0 {"no_such_account":true}
+studio-test-none           nix     min  130  median  174  max  183 ms  killed 0  8x exit status: 0 {"no_such_account":true}
+studio-test-1              uzers   min  135  median  212  max  240 ms  killed 0  8x exit status: 0 {"gid":1004,"groups":[1000,1001,1002,1004],"name":"studio-test-1","uid":1000}
+studio-test-dir            uzers   min  118  median  155  max  201 ms  killed 0  8x exit status: 0 {"none":"no such account, or an error"}
+studio-test-none           uzers   min  118  median  136  max  205 ms  killed 0  8x exit status: 0 {"none":"no such account, or an error"}
+studio-test-1              getent  min   71  median   94  max  165 ms  killed 0  8x exit status: 0 studio-test-1:x:1000:1004::/home/studio-test-1:/bin/bash
+studio-test-dir            getent  min  113  median  169  max  304 ms  killed 0  8x exit status: 2
+studio-test-none           getent  min  110  median  150  max  183 ms  killed 0  8x exit status: 2
+
+=== directory blocked (reject with tcp reset), sssd restarted, cache expired but kept
+studio-test-1              nix     min  151  median  222  max  357 ms  killed 0  8x exit status: 0 {"gid":1004,"groups":[1004,1000,1001,1002],"name":"studio-test-1","uid":1000}
+studio-test-dir            nix     min   99  median  130  max  269 ms  killed 0  8x exit status: 0 {"gid":1500,"groups":[1500],"name":"studio-test-dir","uid":1500}
+studio-test-none           nix     min  106  median  153  max  290 ms  killed 0  8x exit status: 0 {"no_such_account":true}
+studio-test-1              uzers   min  107  median  122  max  168 ms  killed 0  8x exit status: 0 {"gid":1004,"groups":[1000,1001,1002,1004],"name":"studio-test-1","uid":1000}
+studio-test-dir            uzers   min   96  median  120  max  219 ms  killed 0  8x exit status: 0 {"gid":1500,"groups":[],"name":"studio-test-dir","uid":1500}
+studio-test-none           uzers   min  105  median  116  max  168 ms  killed 0  8x exit status: 0 {"none":"no such account, or an error"}
+studio-test-1              getent  min   67  median   92  max  108 ms  killed 0  8x exit status: 0 studio-test-1:x:1000:1004::/home/studio-test-1:/bin/bash
+studio-test-dir            getent  min   79  median   98  max  175 ms  killed 0  8x exit status: 0 studio-test-dir:*:1500:1500:studio-test-dir:/srv/homes/studio-test-dir:/bin/bash
+studio-test-none           getent  min  100  median  128  max  155 ms  killed 0  8x exit status: 2
+InfoPipe operation failed. Check that SSSD is running and the InfoPipe responder is enabled. Make sure 'ifp' is listed in the 'services' option in sssd.conf.Unable to get online status
+
+=== directory blocked (reject with tcp reset), cache deleted
+studio-test-1              nix     min  131  median  163  max  313 ms  killed 0  8x exit status: 0 {"gid":1004,"groups":[1004,1000,1001,1002],"name":"studio-test-1","uid":1000}
+studio-test-dir            nix     min  127  median  186  max  218 ms  killed 0  8x exit status: 0 {"no_such_account":true}
+studio-test-none           nix     min  138  median  233  max  414 ms  killed 0  8x exit status: 0 {"no_such_account":true}
+studio-test-1              uzers   min  118  median  238  max  347 ms  killed 0  8x exit status: 0 {"gid":1004,"groups":[1000,1001,1002,1004],"name":"studio-test-1","uid":1000}
+studio-test-dir            uzers   min  184  median  306  max  625 ms  killed 0  8x exit status: 0 {"none":"no such account, or an error"}
+studio-test-none           uzers   min  148  median  201  max  435 ms  killed 0  8x exit status: 0 {"none":"no such account, or an error"}
+studio-test-1              getent  min  112  median  131  max  172 ms  killed 0  8x exit status: 0 studio-test-1:x:1000:1004::/home/studio-test-1:/bin/bash
+studio-test-dir            getent  min  168  median  200  max  399 ms  killed 0  8x exit status: 2
+studio-test-none           getent  min  176  median  355  max  866 ms  killed 0  8x exit status: 2
+
+=== sssd stopped
+studio-test-dir:*:1500:1500:studio-test-dir:/srv/homes/studio-test-dir:/bin/bash
+studio-test-1              nix     min  144  median  208  max  365 ms  killed 0  8x exit status: 0 {"gid":1004,"groups":[1004,1000,1001,1002],"name":"studio-test-1","uid":1000}
+studio-test-dir            nix     min  175  median  292  max  408 ms  killed 0  8x exit status: 0 {"gid":1500,"groups":[1500],"name":"studio-test-dir","uid":1500}
+studio-test-none           nix     min  152  median  235  max  289 ms  killed 0  8x exit status: 0 {"error":"ECONNREFUSED: Connection refused"}
+studio-test-1              uzers   min  135  median  182  max  207 ms  killed 0  8x exit status: 0 {"gid":1004,"groups":[1000,1001,1002,1004],"name":"studio-test-1","uid":1000}
+studio-test-dir            uzers   min  135  median  340  max  384 ms  killed 0  8x exit status: 0 {"gid":1500,"groups":[],"name":"studio-test-dir","uid":1500}
+studio-test-none           uzers   min  124  median  239  max  836 ms  killed 0  8x exit status: 0 {"none":"no such account, or an error"}
+studio-test-1              getent  min  183  median  211  max  326 ms  killed 0  8x exit status: 0 studio-test-1:x:1000:1004::/home/studio-test-1:/bin/bash
+studio-test-dir            getent  min  147  median  232  max 1282 ms  killed 0  8x exit status: 0 studio-test-dir:*:1500:1500:studio-test-dir:/srv/homes/studio-test-dir:/bin/bash
+studio-test-none           getent  min  155  median  199  max  256 ms  killed 0  8x exit status: 2
+
+=== sssd stopped, memory cache files gone
+studio-test-1              nix     min  148  median  208  max  432 ms  killed 0  8x exit status: 0 {"gid":1004,"groups":[1004,1000,1001,1002],"name":"studio-test-1","uid":1000}
+studio-test-dir            nix     min  116  median  173  max  207 ms  killed 0  8x exit status: 0 {"error":"ECONNREFUSED: Connection refused"}
+studio-test-none           nix     min  150  median  200  max  272 ms  killed 0  8x exit status: 0 {"error":"ECONNREFUSED: Connection refused"}
+studio-test-1              uzers   min  146  median  277  max  348 ms  killed 0  8x exit status: 0 {"gid":1004,"groups":[1000,1001,1002,1004],"name":"studio-test-1","uid":1000}
+studio-test-dir            uzers   min  145  median  183  max  244 ms  killed 0  8x exit status: 0 {"none":"no such account, or an error"}
+studio-test-none           uzers   min  157  median  330  max  665 ms  killed 0  8x exit status: 0 {"none":"no such account, or an error"}
+studio-test-1              getent  min  103  median  167  max  644 ms  killed 0  8x exit status: 0 studio-test-1:x:1000:1004::/home/studio-test-1:/bin/bash
+studio-test-dir            getent  min  136  median  152  max  192 ms  killed 0  8x exit status: 2
+studio-test-none           getent  min  118  median  157  max  216 ms  killed 0  8x exit status: 2
+
+=== sssd stopped by SIGSTOP (a hung daemon), cache expired
+The memcache was not invalidated by NSS responder.
+studio-test-1              nix     min 5014  median 5016  max 5016 ms  killed 2  2x signal: 9 (SIGKILL)
+studio-test-dir            nix     min 5006  median 5011  max 5011 ms  killed 2  2x signal: 9 (SIGKILL)
+studio-test-none           nix     min 5007  median 5012  max 5012 ms  killed 2  2x signal: 9 (SIGKILL)
+studio-test-1              uzers   min 5010  median 5016  max 5016 ms  killed 2  2x signal: 9 (SIGKILL)
+studio-test-dir            uzers   min 5015  median 5022  max 5022 ms  killed 2  2x signal: 9 (SIGKILL)
+studio-test-none           uzers   min 5021  median 5030  max 5030 ms  killed 2  2x signal: 9 (SIGKILL)
+studio-test-1              getent  min  312  median  394  max  394 ms  killed 0  2x exit status: 0 studio-test-1:x:1000:1004::/home/studio-test-1:/bin/bash
+studio-test-dir            getent  min 5005  median 5011  max 5011 ms  killed 2  2x signal: 9 (SIGKILL)
+studio-test-none           getent  min 5003  median 5028  max 5028 ms  killed 2  2x signal: 9 (SIGKILL)
+
+=== stale answer: the directory changes while it cannot be reached
+studio-test-dir:*:1500:1500:studio-test-dir:/srv/homes/studio-test-dir:/bin/bash
+1500 1601 1602 1603
+entry deleted from the directory (slapd stopped)
+ 5024 ms killed=true signal: 9 (SIGKILL) 
+ 1439 ms killed=false exit status: 0 studio-test-dir:*:1500:1500:studio-test-dir:/srv/homes/studio-test-dir:/bin/bash
+1500 1601 1602 1603

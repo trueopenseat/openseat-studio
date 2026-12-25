@@ -1,0 +1,81 @@
+
+=== PAMName, studio-test-1
+   352 ms activating/start result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=false
+  Uid 1000 1000 1000 1000 Gid 1004 1004 1004 1004 Groups 1000 1001 1002 1004 Umask 0022 NOFILE 8192:65536 loginuid 4294967295
+  home_write ok xdg /run/user/1000 exists
+  cgroup at start 0::/user.slice/user-1000.slice/session-c1.scope
+  cgroup after 3s 0::/user.slice/user-1000.slice/session-c1.scope
+  env beyond the list: {'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1000/bus', 'INVOCATION_ID': '523e31c13d174452826513c83d394c48', 'JOURNAL_STREAM': '8:18515', 'MEMORY_PRESSURE_WATCH': '/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service/memory.pressure', 'MEMORY_PRESSURE_WRITE': 'c29tZSAyMDAwMDAgMjAwMDAwMAA=', 'SYSTEMD_EXEC_PID': '4274', 'XDG_SESSION_CLASS': 'background', 'XDG_SESSION_ID': 'c1', 'XDG_SESSION_TYPE': 'unspecified'}
+product cgroup 0::/user.slice/user-1000.slice/session-c1.scope
+service cgroup /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service procs: 
+  cgroup.controllers=cpu memory pids   cpu.max=50000 100000   cpu.weight=50   memory.high=199999488   memory.max=256000000   memory.swap.max=0   pids.max=64   pids.current=0 
+cgroup of the main process /user.slice/user-1000.slice/session-c1.scope procs:    4274 studio-+ /usr/lib/openseat-studio/openseat-studio-agent
+   4285 studio-+ (sd-pam)
+   4286 studio-+ /bin/sh /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g1/plan.sh
+   4288 studio-+ sleep 1000
+   4289 studio-+ sleep 1000
+  cgroup.controllers=cpu memory pids   cpu.max=max 100000   cpu.weight=100   memory.high=max   memory.max=max   memory.swap.max=max   pids.max=max   pids.current=5 
+TimeoutStopUSec=35s MainPID=4274 TasksCurrent=0 CPUWeight=50 CPUQuotaPerSecUSec=500ms MemoryHigh=200000000 MemoryMax=256000000 MemorySwapMax=0 TasksMax=64 KillMode=control-group ActiveState=activating InvocationID=523e31c13d174452826513c83d394c48 
+33    0 root          - - active no -
+c1 1000 studio-test-1 - - active no -
+
+drwx------ 3 root          root          100 Dec 25 07:26 /run/user/0
+drwx------ 3 studio-test-1 studio-test-1 100 Dec 25 07:27 /run/user/1000
+active
+
+=== stop, studio-test-1
+empty after 33 ms: /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+left in the scope:    4286 studio-+ /bin/sh /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g1/plan.sh
+   4288 studio-+ sleep 1000
+   4289 studio-+ sleep 1000
+   4277 0::/user.slice/user-1000.sl /usr/lib/systemd/systemd --user
+   4278 0::/user.slice/user-1000.sl (sd-pam)
+   4286 0::/user.slice/user-1000.sl /bin/sh /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g1/plan.sh
+   4288 0::/user.slice/user-1000.sl sleep 1000
+   4289 0::/user.slice/user-1000.sl sleep 1000
+33    0 root          - - active  no -
+c1 1000 studio-test-1 - - closing no -
+inactive
+
+=== PAMName, studio-test-dir
+   539 ms activating/start result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["dir-g1", "dir-g2", "dir-g3"] within_deadline=false
+  Uid 1500 1500 1500 1500 Gid 1500 1500 1500 1500 Groups 1500 1601 1602 1603 Umask 0022 NOFILE 8192:65536 loginuid 4294967295
+  home_write ok xdg /run/user/1500 exists
+  cgroup at start 0::/user.slice/user-1500.slice/session-c2.scope
+  cgroup after 3s 0::/user.slice/user-1500.slice/session-c2.scope
+  env beyond the list: {'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1500/bus', 'INVOCATION_ID': 'a7a0fa27c13041c299d9fc3e7d924831', 'JOURNAL_STREAM': '8:19663', 'MEMORY_PRESSURE_WATCH': '/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service/memory.pressure', 'MEMORY_PRESSURE_WRITE': 'c29tZSAyMDAwMDAgMjAwMDAwMAA=', 'SYSTEMD_EXEC_PID': '4383', 'XDG_SESSION_CLASS': 'background', 'XDG_SESSION_ID': 'c2', 'XDG_SESSION_TYPE': 'unspecified'}
+product cgroup 0::/user.slice/user-1500.slice/session-c2.scope
+service cgroup /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service procs: 
+  cgroup.controllers=cpu memory pids   cpu.max=50000 100000   cpu.weight=50   memory.high=199999488   memory.max=256000000   memory.swap.max=0   pids.max=64   pids.current=0 
+cgroup of the main process /user.slice/user-1500.slice/session-c2.scope procs:    4383 studio-+ /usr/lib/openseat-studio/openseat-studio-agent
+   4394 studio-+ (sd-pam)
+   4395 studio-+ /bin/sh /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g1/plan.sh
+   4397 studio-+ sleep 1000
+   4398 studio-+ sleep 1000
+  cgroup.controllers=cpu memory pids   cpu.max=max 100000   cpu.weight=100   memory.high=max   memory.max=max   memory.swap.max=max   pids.max=max   pids.current=5 
+TimeoutStopUSec=35s MainPID=4383 TasksCurrent=0 CPUWeight=50 CPUQuotaPerSecUSec=500ms MemoryHigh=200000000 MemoryMax=256000000 MemorySwapMax=0 TasksMax=64 KillMode=control-group ActiveState=activating InvocationID=a7a0fa27c13041c299d9fc3e7d924831 
+33    0 root            - - active  no -
+c1 1000 studio-test-1   - - closing no -
+c2 1500 studio-test-dir - - active  no -
+
+drwx------ 3 root            root          100 Dec 25 07:26 /run/user/0
+drwx------ 3 studio-test-1   studio-test-1 100 Dec 25 07:27 /run/user/1000
+drwx------ 3 studio-test-dir people        100 Dec 25 07:28 /run/user/1500
+active
+
+=== stop, studio-test-dir
+empty after 33 ms: /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+left in the scope:    4395 studio-+ /bin/sh /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g1/plan.sh
+   4397 studio-+ sleep 1000
+   4398 studio-+ sleep 1000
+   4386 0::/user.slice/user-1500.sl /usr/lib/systemd/systemd --user
+   4387 0::/user.slice/user-1500.sl (sd-pam)
+   4395 0::/user.slice/user-1500.sl /bin/sh /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g1/plan.sh
+   4397 0::/user.slice/user-1500.sl sleep 1000
+   4398 0::/user.slice/user-1500.sl sleep 1000
+33    0 root            - - active  no -
+c1 1000 studio-test-1   - - closing no -
+c2 1500 studio-test-dir - - closing no -
+inactive

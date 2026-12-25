@@ -1,0 +1,269 @@
+
+=== pam, no Type (simple)
+   555 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+MainPID=4570 Result=success ExecMainStatus=0 ActiveState=active SubState=running 
+main process in /user.slice/user-1000.slice/session-c3.scope
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Deactivated successfully.
+Stopped openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Started openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== pam, Type=exec
+   410 ms activating/start result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=false
+MainPID=4600 Result=success ExecMainStatus=0 ActiveState=activating SubState=start 
+main process in /user.slice/user-1000.slice/session-c4.scope
+Started openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Stopping openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service...
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Deactivated successfully.
+Stopped openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Starting openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service...
+
+=== pam without pam_systemd, Type=exec
+   410 ms activating/start result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=false
+MainPID=4630 Result=success ExecMainStatus=0 ActiveState=activating SubState=start 
+main process in /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Deactivated successfully.
+Stopped openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Starting openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service...
+
+=== pam without pam_systemd, no Type
+   891 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+MainPID=4660 Result=success ExecMainStatus=0 ActiveState=active SubState=running 
+main process in /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Deactivated successfully.
+Stopped openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Starting openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service...
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Deactivated successfully.
+Stopped openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Started openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== no pam, no Type
+   615 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+MainPID=4691 Result=success ExecMainStatus=0 ActiveState=active SubState=running 
+main process in /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+Stopped openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Started openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Stopping openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service...
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Deactivated successfully.
+Stopped openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Started openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== no pam, Type=exec
+  1039 ms activating/start result=success
+  1264 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+MainPID=4720 Result=success ExecMainStatus=0 ActiveState=active SubState=running 
+main process in /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+Started openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Stopping openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service...
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Deactivated successfully.
+Stopped openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Starting openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service...
+Started openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== no pam, no Type, program missing
+  1126 ms active/running result=exit-code
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+MainPID=0 Result=exit-code ExecMainStatus=203 ActiveState=failed SubState=failed 
+Stopping openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service...
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Deactivated successfully.
+Stopped openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Started openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=203/EXEC
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+
+=== no pam, Type=exec, program missing
+   883 ms activating/start result=success
+  1186 ms failed/failed result=exit-code
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+MainPID=0 Result=exit-code ExecMainStatus=203 ActiveState=failed SubState=failed 
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=203/EXEC
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Starting openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service...
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=203/EXEC
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== openseat-studio-session, account expired (chage -E), no Type
+   748 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=[] within_deadline=true
+MainPID=0 Result=exit-code ExecMainStatus=224 ActiveState=failed SubState=failed 
+Started openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+pam_unix(openseat-studio-session:account): account studio-test-exp has expired (account expired)
+PAM failed: Authentication failure
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed to set up PAM session: Operation not permitted
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=224/PAM
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+
+=== openseat-studio-session, account expired (chage -E), Type=exec
+   514 ms activating/start result=success
+   861 ms failed/failed result=exit-code
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=[] within_deadline=true
+MainPID=0 Result=exit-code ExecMainStatus=224 ActiveState=failed SubState=failed 
+pam_unix(openseat-studio-session:account): account studio-test-exp has expired (account expired)
+PAM failed: Authentication failure
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed to set up PAM session: Operation not permitted
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=224/PAM
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== openseat-studio-session, password change forced (chage -d 0), Type=exec
+   569 ms activating/start result=success
+   866 ms failed/failed result=exit-code
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=[] within_deadline=true
+MainPID=0 Result=exit-code ExecMainStatus=224 ActiveState=failed SubState=failed 
+pam_unix(openseat-studio-session:account): expired password for user studio-test-2 (root enforced)
+PAM failed: Authentication token is no longer valid; new one required
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed to set up PAM session: Operation not permitted
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=224/PAM
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== openseat-studio-session, usermod -L, Type=exec
+   649 ms activating/start result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=[] within_deadline=false
+MainPID=4889 Result=success ExecMainStatus=0 ActiveState=activating SubState=start 
+main process in /user.slice/user-1004.slice/session-c5.scope
+PAM failed: Authentication token is no longer valid; new one required
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed to set up PAM session: Operation not permitted
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=224/PAM
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Starting openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service...
+
+=== openseat-studio-session, directory account shadowExpire, Type=exec
+   745 ms activating/start result=success
+  1726 ms activating/start result=exit-code
+  1874 ms failed/failed result=exit-code
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=[] within_deadline=true
+MainPID=0 Result=exit-code ExecMainStatus=224 ActiveState=failed SubState=failed 
+pam_sss(openseat-studio-session:account): Access denied for user studio-test-dirlock: 13 (User account has expired)
+PAM failed: User account has expired
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed to set up PAM session: Operation not permitted
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=224/PAM
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== openseat-studio-session, directory password expired, Type=exec
+   759 ms activating/start result=success
+ 11726 ms failed/failed result=exit-code
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=[] within_deadline=true
+MainPID=0 Result=exit-code ExecMainStatus=200 ActiveState=failed SubState=failed 
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Starting openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service...
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=200/CHDIR
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== openseat-studio-nologind, account expired (chage -E), no Type
+   523 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=[] within_deadline=true
+MainPID=0 Result=exit-code ExecMainStatus=224 ActiveState=failed SubState=failed 
+Started openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+pam_unix(openseat-studio-nologind:account): account studio-test-exp has expired (account expired)
+PAM failed: Authentication failure
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed to set up PAM session: Operation not permitted
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=224/PAM
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+
+=== openseat-studio-nologind, account expired (chage -E), Type=exec
+   992 ms activating/start result=success
+  1871 ms failed/failed result=exit-code
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=[] within_deadline=true
+MainPID=0 Result=exit-code ExecMainStatus=224 ActiveState=failed SubState=failed 
+pam_unix(openseat-studio-nologind:account): account studio-test-exp has expired (account expired)
+PAM failed: Authentication failure
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed to set up PAM session: Operation not permitted
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=224/PAM
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== openseat-studio-nologind, password change forced (chage -d 0), Type=exec
+   529 ms activating/start result=success
+   992 ms failed/failed result=exit-code
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=[] within_deadline=true
+MainPID=0 Result=exit-code ExecMainStatus=224 ActiveState=failed SubState=failed 
+pam_unix(openseat-studio-nologind:account): expired password for user studio-test-2 (root enforced)
+PAM failed: Authentication token is no longer valid; new one required
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed to set up PAM session: Operation not permitted
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=224/PAM
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== openseat-studio-nologind, usermod -L, Type=exec
+   370 ms activating/start result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=[] within_deadline=false
+MainPID=5086 Result=success ExecMainStatus=0 ActiveState=activating SubState=start 
+main process in /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+PAM failed: Authentication token is no longer valid; new one required
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed to set up PAM session: Operation not permitted
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=224/PAM
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Starting openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service...
+
+=== openseat-studio-nologind, directory account shadowExpire, Type=exec
+   548 ms activating/start result=success
+  1922 ms activating/failed result=exit-code
+  2150 ms failed/failed result=exit-code
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=[] within_deadline=true
+MainPID=0 Result=exit-code ExecMainStatus=224 ActiveState=failed SubState=failed 
+pam_sss(openseat-studio-nologind:account): Access denied for user studio-test-dirlock: 13 (User account has expired)
+PAM failed: User account has expired
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed to set up PAM session: Operation not permitted
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=224/PAM
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== openseat-studio-nologind, directory password expired, Type=exec
+   566 ms activating/start result=success
+  1371 ms failed/failed result=exit-code
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=[] within_deadline=true
+MainPID=0 Result=exit-code ExecMainStatus=200 ActiveState=failed SubState=failed 
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+Starting openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service...
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Changing to the requested working directory failed: No such file or directory
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=200/CHDIR
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== nologin file present, stack without pam_nologin
+   736 ms activating/start result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=false
+MainPID=5174 Result=success ExecMainStatus=0 ActiveState=activating SubState=start 
+main process in /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+
+=== nologin file present, stack with pam_nologin
+   324 ms activating/start result=success
+   839 ms failed/failed result=exit-code
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+MainPID=0 Result=exit-code ExecMainStatus=224 ActiveState=failed SubState=failed 
+pam_sss(openseat-studio-nologind:account): Access denied for user studio-test-1: 10 (User not known to the underlying authentication module)
+PAM failed: Authentication failure
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed to set up PAM session: Operation not permitted
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Main process exited, code=exited, status=224/PAM
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+=== sssd stopped, local account
+   315 ms activating/start result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=false
+MainPID=5243 Result=success ExecMainStatus=0 ActiveState=activating SubState=start 
+main process in /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+
+=== sssd stopped, directory account
+Error: "no such account"
+MainPID=0 Result=success ExecMainStatus=0 ActiveState=inactive SubState=dead 
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Deactivated successfully.
+Stopped openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+
+account	[success=1 new_authtok_reqd=done default=ignore]	pam_unix.so 
+account	requisite			pam_deny.so
+account	required			pam_permit.so
+account	sufficient			pam_localuser.so 
+account	[default=bad success=ok user_unknown=ignore]	pam_sss.so 

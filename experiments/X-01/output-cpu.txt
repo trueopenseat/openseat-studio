@@ -1,0 +1,13 @@
+
+=== launch with max=256000000, no other session
+  cgroup.controllers=memory pids   cpu.max=absent  cpu.weight=absent  memory.high=max   memory.max=256000000   memory.swap.max=0   pids.max=3460   pids.current=1 
+CPUWeight=[not set] CPUQuotaPerSecUSec=infinity 
+=== launch with cpu=infinity weight=infinity max=256000000, no other session
+  cgroup.controllers=memory pids   cpu.max=absent  cpu.weight=absent  memory.high=max   memory.max=256000000   memory.swap.max=0   pids.max=3460   pids.current=1 
+CPUWeight=[not set] CPUQuotaPerSecUSec=infinity 
+=== launch with cpu=infinity weight=100 max=256000000, no other session
+  cgroup.controllers=cpu memory pids   cpu.max=max 100000   cpu.weight=100   memory.high=max   memory.max=256000000   memory.swap.max=0   pids.max=3460   pids.current=1 
+CPUWeight=100 CPUQuotaPerSecUSec=infinity 
+=== launch with cpu=infinity weight=infinity high=infinity max=infinity tasks=infinity, no other session
+  cgroup.controllers=memory pids   cpu.max=absent  cpu.weight=absent  memory.high=max   memory.max=max   memory.swap.max=0   pids.max=max   pids.current=1 
+CPUWeight=[not set] CPUQuotaPerSecUSec=infinity 

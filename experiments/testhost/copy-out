@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# copy-out <path in the test host> <local path>
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+[ $# -eq 2 ] || die "usage: copy-out <remote> <local>"
+scp -q -r -P "$PORT" "${SSH_OPTS[@]}" "root@127.0.0.1:$1" "$2"

@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Starts the test host and waits until systemd has finished booting.
+#   up              start (creates the machine on first use, keeps its disk later)
+#   up --fresh      throw the machine's disk away first
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+for t in qemu-system-x86_64 qemu-img genisoimage ssh curl; do
+  command -v $t >/dev/null || die "missing $t: apt-get install --no-install-recommends qemu-system-x86 qemu-utils genisoimage openssh-client curl"
+done
+if vm_pid >/dev/null; then echo "already running, pid $(vm_pid)"; exit 0; fi
+[ "${1:-}" = --fresh ] && rm -rf -- "$STATE"
+mkdir -p "$CACHE/img" "$STATE"
+if [ ! -f "$BASE" ]; then
+  curl -fsSL -o "$BASE.part" "$IMG_URL"
+  echo "$IMG_SHA  $BASE.part" | sha256sum -c --quiet || die "checksum of the image is wrong"
+  mv "$BASE.part" "$BASE"
+fi
+[ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C testhost -f "$KEY"
+if [ ! -f "$STATE/disk.qcow2" ]; then
+  qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$STATE/disk.qcow2" "$DISK"
+  mkdir -p "$STATE/seed"
+  printf 'instance-id: testhost-%s\nlocal-hostname: testhost\n' "$(date +%s)" >"$STATE/seed/meta-data"
+  {
+    echo '#cloud-config'
+    echo 'disable_root: false'
+    echo 'ssh_pwauth: false'
+    echo 'package_update: false'
+    echo 'users:'
+    echo '  - name: root'
+    echo "    ssh_authorized_keys: ['$(cat "$KEY.pub")']"
+    echo 'write_files:'
+    echo '  - path: /etc/apt/apt.conf.d/99testhost'
+    echo '    content: |'
+    echo '      APT::Install-Recommends "false";'
+    echo '      APT::Periodic::Enable "0";'
+    echo 'runcmd:'
+    echo '  - systemctl disable --now apt-daily.timer apt-daily-upgrade.timer man-db.timer motd-news.timer || true'
+    echo '  - systemctl mask unattended-upgrades.service snapd.service snapd.socket || true'
+  } >"$STATE/seed/user-data"
+  genisoimage -quiet -output "$STATE/seed.iso" -volid cidata -joliet -rock "$STATE/seed/user-data" "$STATE/seed/meta-data"
+fi
+if [ -w /dev/kvm ]; then ACCEL=(-accel kvm -cpu host); else ACCEL=(-accel tcg,thread=multi,tb-size=512 -cpu max); fi
+T0=$(date +%s)
+# The ssh port is bound to loopback only.
+qemu-system-x86_64 -name "testhost-$NAME" -machine q35 "${ACCEL[@]}" -smp "$CPUS" -m "$MEM" \
+  -drive "file=$STATE/disk.qcow2,if=virtio,format=qcow2,cache=unsafe,discard=unmap" \
+  -drive "file=$STATE/seed.iso,if=virtio,format=raw,readonly=on" \
+  -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$PORT-:22" -device virtio-net-pci,netdev=n0 \
+  -device virtio-rng-pci -display none -serial "file:$STATE/console.log" -monitor none \
+  -pidfile "$STATE/qemu.pid" -daemonize
+echo "qemu pid $(cat "$STATE/qemu.pid"), accel ${ACCEL[1]}"
+for _ in $(seq 1 120); do
+  vm_pid >/dev/null || die "the machine stopped, see $STATE/console.log"
+  vssh true 2>/dev/null && break
+  sleep 5
+done
+vssh true || die "no ssh after 10 minutes, see $STATE/console.log"
+echo "ssh after $(( $(date +%s) - T0 )) s"
+vssh 'cloud-init status --wait >/dev/null 2>&1; systemctl is-system-running --wait' || true
+echo "booted after $(( $(date +%s) - T0 )) s"

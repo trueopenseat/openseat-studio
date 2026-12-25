@@ -1,0 +1,29 @@
+[package]
+name = "studio-host-probes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "Throwaway probes for the single-host experiments. Not product code."
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[features]
+std-groups = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rustix = { version = "1", features = ["fs", "process", "net", "thread", "pty", "termios"] }
+uzers = "0.12"
+zbus = "5"
+listenfd = "1"
+nonstick = { version = "0.1.2", features = ["linux-pam-ext"] }
+nix = { version = "0.32", features = ["user", "process", "fs"] } # comparison only
+openseat-shim = { git = "https://github.com/trueopenseat/openseat", rev = "4689afc401cec0114899cb0c1bb891bb3dc08c6b" }
+
+[profile.release]
+debug = false

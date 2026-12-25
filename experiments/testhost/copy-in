@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# copy-in <local path>... <directory or file in the test host>
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+[ $# -ge 2 ] || die "usage: copy-in <local>... <remote>"
+scp -q -r -P "$PORT" "${SSH_OPTS[@]}" "${@:1:$#-1}" "root@127.0.0.1:${!#}"

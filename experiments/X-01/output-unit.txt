@@ -1,0 +1,143 @@
+
+=== variant A, start and readback
+   355 ms activating/start result=success
+   621 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+  Uid 1000 1000 1000 1000 Gid 1004 1004 1004 1004 Groups 1000 1001 1002 1004 Umask 0022 NOFILE 8192:65536 loginuid 4294967295
+  home_write ok xdg /run/openseat-studio/user-1000 exists
+  cgroup at start 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+  cgroup after 3s 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+  env beyond the list: {'INVOCATION_ID': 'bb75ddffcfda40dd86bf2dee3887dfb1', 'JOURNAL_STREAM': '8:23568', 'MEMORY_PRESSURE_WATCH': '/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service/memory.pressure', 'MEMORY_PRESSURE_WRITE': 'c29tZSAyMDAwMDAgMjAwMDAwMAA=', 'SYSTEMD_EXEC_PID': '5393'}
+main process in /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+  cgroup.controllers=cpu memory pids   cpu.max=50000 100000   cpu.weight=50   memory.high=199999488   memory.max=256000000   memory.swap.max=0   pids.max=64   pids.current=6 
+Type=exec TimeoutStopUSec=35s OOMPolicy=continue Delegate=no CPUWeight=50 CPUQuotaPerSecUSec=500ms MemoryHigh=200000000 MemoryMax=256000000 MemorySwapMax=0 TasksMax=64 KillMode=control-group 
+subtree_control /: cpu memory pids
+subtree_control /openseat.slice: cpu memory pids
+subtree_control /openseat.slice/openseat-studio.slice: cpu memory pids
+c1 1000 studio-test-1   - - closing no -
+c2 1500 studio-test-dir - - closing no -
+cpu: 3 busy processes used 4.0 s in 8.1 s
+processes: fork failed after 61 [Errno 11] Resource temporarily unavailable
+low 0 high 1577 max 0 oom 0 oom_kill 0 oom_group_kill 0 nr_throttled 165 throttled_usec 16316387 
+agent after the memory kill: pid 5393 Ss   /usr/lib/openseat-studio/openseat-studio-agent
+
+=== variant A, second session of the same person, restart of the Studio
+   283 ms activating/start result=success
+   598 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g2.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+openseat-studio-s-bbbbbbbbbbbbbbbb-g2.service active/running user=studio-test-1 cgroup=/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g2.service invocation=b8892d11f9184a01a61e5257c555e509
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service active/running user=studio-test-1 cgroup=/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service invocation=bb75ddffcfda40dd86bf2dee3887dfb1
+-- after restart, daemon-reload, SIGKILL of both, daemon-reexec
+openseat-studio-s-bbbbbbbbbbbbbbbb-g2.service active/running user=studio-test-1 cgroup=/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g2.service invocation=b8892d11f9184a01a61e5257c555e509
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service active/running user=studio-test-1 cgroup=/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service invocation=bb75ddffcfda40dd86bf2dee3887dfb1
+  cgroup.controllers=cpu memory pids   cpu.max=50000 100000   cpu.weight=50   memory.high=199999488   memory.max=256000000   memory.swap.max=0   pids.max=64   pids.current=3 
+
+=== variant A, stop of the first
+before: 3 processes, one ignores SIGTERM
+empty after 208 ms: /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+
+real	0m0.530s
+user	0m0.239s
+sys	0m0.106s
+ls: cannot access '/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service': No such file or directory
+second session: Ss   /usr/lib/openseat-studio/openseat-studio-agent
+4288 sleep 1000
+4289 sleep 1000
+5514 sleep 1000
+
+=== variant A, a clean end is collected, a failed one stays
+Result=signal ExecMainStatus=9 LoadState=loaded ActiveState=failed 
+product after the agent died: 4288 sleep 1000
+4289 sleep 1000
+
+=== variant C, start and readback
+   578 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+  Uid 1000 1000 1000 1000 Gid 1004 1004 1004 1004 Groups 1000 1001 1002 1004 Umask 0022 NOFILE 8192:65536 loginuid 4294967295
+  home_write ok xdg /run/openseat-studio/user-1000 exists
+  cgroup at start 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+  cgroup after 3s 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+  env beyond the list: {'INVOCATION_ID': '3c4a48c008404f5d897c432c6463eea6', 'JOURNAL_STREAM': '8:23886', 'MEMORY_PRESSURE_WATCH': '/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service/memory.pressure', 'MEMORY_PRESSURE_WRITE': 'c29tZSAyMDAwMDAgMjAwMDAwMAA=', 'SYSTEMD_EXEC_PID': '5676'}
+main process in /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+  cgroup.controllers=cpu memory pids   cpu.max=50000 100000   cpu.weight=50   memory.high=199999488   memory.max=256000000   memory.swap.max=0   pids.max=64   pids.current=7 
+Type=simple TimeoutStopUSec=35s OOMPolicy=continue Delegate=no CPUWeight=50 CPUQuotaPerSecUSec=500ms MemoryHigh=200000000 MemoryMax=256000000 MemorySwapMax=0 TasksMax=64 KillMode=control-group 
+subtree_control /: cpu memory pids
+subtree_control /openseat.slice: cpu memory pids
+subtree_control /openseat.slice/openseat-studio.slice: cpu memory pids
+c1 1000 studio-test-1   - - closing no -
+c2 1500 studio-test-dir - - closing no -
+cpu: 3 busy processes used 3.9 s in 8.1 s
+processes: fork failed after 60 [Errno 11] Resource temporarily unavailable
+low 0 high 1423 max 0 oom 0 oom_kill 0 oom_group_kill 0 nr_throttled 187 throttled_usec 17484953 
+agent after the memory kill: pid 5676 Ss   /usr/lib/openseat-studio/openseat-studio-agent
+
+=== variant C, second session of the same person, restart of the Studio
+   404 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g2.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+openseat-studio-s-bbbbbbbbbbbbbbbb-g2.service active/running user=studio-test-1 cgroup=/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g2.service invocation=35231ed7e8a3469c9f06f1ff2fc6b228
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service active/running user=studio-test-1 cgroup=/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service invocation=3c4a48c008404f5d897c432c6463eea6
+-- after restart, daemon-reload, SIGKILL of both, daemon-reexec
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service active/running user=studio-test-1 cgroup=/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service invocation=3c4a48c008404f5d897c432c6463eea6
+openseat-studio-s-bbbbbbbbbbbbbbbb-g2.service active/running user=studio-test-1 cgroup=/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g2.service invocation=35231ed7e8a3469c9f06f1ff2fc6b228
+  cgroup.controllers=cpu memory pids   cpu.max=50000 100000   cpu.weight=50   memory.high=199999488   memory.max=256000000   memory.swap.max=0   pids.max=64   pids.current=4 
+
+=== variant C, stop of the first
+before: 4 processes, one ignores SIGTERM
+empty after 1041 ms: /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+
+real	0m1.507s
+user	0m0.321s
+sys	0m0.215s
+ls: cannot access '/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service': No such file or directory
+second session: Ss   /usr/lib/openseat-studio/openseat-studio-agent
+4288 sleep 1000
+4289 sleep 1000
+5800 sleep 1000
+
+=== variant C, a clean end is collected, a failed one stays
+Result=signal ExecMainStatus=9 LoadState=loaded ActiveState=failed 
+product after the agent died: 4288 sleep 1000
+4289 sleep 1000
+
+=== what another account sees
+   441 ms activating/start result=success
+   642 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g3.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+cat: /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g3/bootstrap.json: Permission denied
+ls: cannot open directory '/run/openseat-studio/s/bbbbbbbbbbbbbbbb-g3': Permission denied
+ls: cannot open directory '/run/openseat-studio/s': Permission denied
+ExecStart={ path=/usr/lib/openseat-studio/openseat-studio-agent ; argv[]=/usr/lib/openseat-studio/openseat-studio-agent ; ignore_errors=no ; start_time=[Fri 2026-12-25 07:39:10 UTC] ; stop_time=[n/a] ; pid=5956 ; code=(null) ; status=0/0 }
+Environment=HOME=/home/studio-test-1 USER=studio-test-1 LOGNAME=studio-test-1 SHELL=/bin/bash PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 XDG_RUNTIME_DIR=/run/user/1000 OPENSEAT_STUDIO_AGENT_BOOTSTRAP=/run/openseat-studio/s/bbbbbbbbbbbbbbbb-g3/bootstrap.json OPENSE
+cat: /proc/5956/environ: Permission denied
+/usr/lib/openseat-studio/openseat-studio-agent 
+kill: (5956): Operation not permitted
+ls: cannot open directory '/home/studio-test-1': Permission denied
+Failed to stop openseat-studio-s-bbbbbbbbbbbbbbbb-g3.service: Access denied
+See system logs and 'systemctl status openseat-studio-s-bbbbbbbbbbbbbbbb-g3.service' for details.
+still active
+
+=== deny-all network
+   343 ms activating/start result=success
+  1192 ms activating/running result=success
+  1358 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g4.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+lo
+('10.0.2.2', 22) [Errno 101] Network is unreachable
+('ldap.test', 636) [Errno 111] Connection refused
+PrivateNetwork=yes
+
+=== directory account whose directory entry is expired, no PAM: is it refused by anything?
+   471 ms activating/start result=success
+   688 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g5.service groups=[] within_deadline=true
+active
+no shadow entry
+
+=== PAM and Type=notify
+systemd-run 0, active
+
+=== root on the NFS export
+touch: cannot touch '/srv/homes/rootfile': Permission denied
+mkdir: cannot create directory ‘/srv/homes/newhome’: Permission denied
+drwxr-xr-x 4 root root 4096 Dec 25 07:39 /srv/homes
+chown: changing ownership of '/srv/homes/studio-test-dir': Operation not permitted

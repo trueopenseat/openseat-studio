@@ -1,0 +1,183 @@
+
+=== route 1, transient unit, studio-test-1 no_new_privs off
+  1648 ms activating/start result=success
+  2547 ms activating/running result=success
+  3369 ms active/running result=success
+unit=openseat-studio-s-aaaaaaaaaaaaaaaa-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+id: uid=1000(studio-test-1) gid=1004(studio-test-1) groups=1004(studio-test-1),1000(studio-g1),1001(studio-g2),1002(studio-g3)
+  Uid 1000 1000 1000 1000
+  Gid 1004 1004 1004 1004
+  Groups 1000 1001 1002 1004
+  CapInh 0000000000000000
+  CapPrm 0000000000000000
+  CapEff 0000000000000000
+  CapBnd 000001ffffffffff
+  CapAmb 0000000000000000
+  NoNewPrivs 0
+  Seccomp 0
+  Umask 0022
+  NOFILE 8192:65536
+  Threads 1
+  fds ['0=/dev/null', '1=socket:[17742]', '2=socket:[17742]']
+  cgroup 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-aaaaaaaaaaaaaaaa-g1.service
+  argv ['/usr/lib/openseat-studio/openseat-studio-agent']
+  cwd /home/studio-test-1 home_write ok bootstrap 21 bytes
+  env HOME=/home/studio-test-1 INVOCATION_ID=0a4a004509174bbfb97daafb2773b8a4 JOURNAL_STREAM=8:17742 LANG=C.UTF-8 LOGNAME=studio-test-1 MEMORY_PRESSURE_WATCH=/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-aaaaaaaaaaaaaaaa-g1.service/memory.pressure MEMORY_PRESSURE_WRITE=c29tZSAyMDAwMDAgMjAwMDAwMAA= OPENSEAT_STUDIO_AGENT_BOOTSTRAP=/run/openseat-studio/s/aaaaaaaaaaaaaaaa-g1/bootstrap.json OPENSEAT_STUDIO_GENERATION=1 OPENSEAT_STUDIO_RUNTIME_DIR=/run/openseat-studio/s/aaaaaaaaaaaaaaaa-g1 OPENSEAT_STUDIO_SESSION_ID=probe PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin SHELL=/bin/bash SYSTEMD_EXEC_PID=4064 USER=studio-test-1 XDG_RUNTIME_DIR=/run/user/1000
+product
+regain: real=1000 effective=0 shadow_readable=true regained=true
+Uid:	1000	1000	1000	1000
+Groups:	1000 1001 1002 1004 
+CapEff:	0000000000000000
+NoNewPrivs:	0
+
+=== route 1, transient unit, studio-test-1 nnp=1
+   315 ms activating/start result=success
+   515 ms active/running result=success
+unit=openseat-studio-s-aaaaaaaaaaaaaaaa-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+id: uid=1000(studio-test-1) gid=1004(studio-test-1) groups=1004(studio-test-1),1000(studio-g1),1001(studio-g2),1002(studio-g3)
+  Uid 1000 1000 1000 1000
+  Gid 1004 1004 1004 1004
+  Groups 1000 1001 1002 1004
+  CapInh 0000000000000000
+  CapPrm 0000000000000000
+  CapEff 0000000000000000
+  CapBnd 000001ffffffffff
+  CapAmb 0000000000000000
+  NoNewPrivs 1
+  Seccomp 0
+  Umask 0022
+  NOFILE 8192:65536
+  Threads 1
+  fds ['0=/dev/null', '1=socket:[17783]', '2=socket:[17783]']
+  cgroup 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-aaaaaaaaaaaaaaaa-g1.service
+  argv ['/usr/lib/openseat-studio/openseat-studio-agent']
+  cwd /home/studio-test-1 home_write ok bootstrap 21 bytes
+  env HOME=/home/studio-test-1 INVOCATION_ID=5dd3df14cf98452c8669b54aef283b60 JOURNAL_STREAM=8:17783 LANG=C.UTF-8 LOGNAME=studio-test-1 MEMORY_PRESSURE_WATCH=/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-aaaaaaaaaaaaaaaa-g1.service/memory.pressure MEMORY_PRESSURE_WRITE=c29tZSAyMDAwMDAgMjAwMDAwMAA= OPENSEAT_STUDIO_AGENT_BOOTSTRAP=/run/openseat-studio/s/aaaaaaaaaaaaaaaa-g1/bootstrap.json OPENSEAT_STUDIO_GENERATION=1 OPENSEAT_STUDIO_RUNTIME_DIR=/run/openseat-studio/s/aaaaaaaaaaaaaaaa-g1 OPENSEAT_STUDIO_SESSION_ID=probe PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin SHELL=/bin/bash SYSTEMD_EXEC_PID=4084 USER=studio-test-1 XDG_RUNTIME_DIR=/run/user/1000
+product
+regain: real=1000 effective=1000 shadow_readable=false regained=false
+Uid:	1000	1000	1000	1000
+Groups:	1000 1001 1002 1004 
+CapEff:	0000000000000000
+NoNewPrivs:	1
+
+=== route 1, transient unit, studio-test-dir no_new_privs off
+   328 ms activating/start result=success
+   732 ms active/running result=success
+unit=openseat-studio-s-aaaaaaaaaaaaaaaa-g1.service groups=["dir-g1", "dir-g2", "dir-g3"] within_deadline=true
+id: uid=1500(studio-test-dir) gid=1500(people) groups=1500(people),1603(dir-g3),1601(dir-g1),1602(dir-g2)
+  Uid 1500 1500 1500 1500
+  Gid 1500 1500 1500 1500
+  Groups 1500 1601 1602 1603
+  CapInh 0000000000000000
+  CapPrm 0000000000000000
+  CapEff 0000000000000000
+  CapBnd 000001ffffffffff
+  CapAmb 0000000000000000
+  NoNewPrivs 0
+  Seccomp 0
+  Umask 0022
+  NOFILE 8192:65536
+  Threads 1
+  fds ['0=/dev/null', '1=socket:[17142]', '2=socket:[17142]']
+  cgroup 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-aaaaaaaaaaaaaaaa-g1.service
+  argv ['/usr/lib/openseat-studio/openseat-studio-agent']
+  cwd /srv/homes/studio-test-dir home_write ok bootstrap 21 bytes
+  env HOME=/srv/homes/studio-test-dir INVOCATION_ID=7e30c42040dd48419b104fb39bbe4759 JOURNAL_STREAM=8:17142 LANG=C.UTF-8 LOGNAME=studio-test-dir MEMORY_PRESSURE_WATCH=/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-aaaaaaaaaaaaaaaa-g1.service/memory.pressure MEMORY_PRESSURE_WRITE=c29tZSAyMDAwMDAgMjAwMDAwMAA= OPENSEAT_STUDIO_AGENT_BOOTSTRAP=/run/openseat-studio/s/aaaaaaaaaaaaaaaa-g1/bootstrap.json OPENSEAT_STUDIO_GENERATION=1 OPENSEAT_STUDIO_RUNTIME_DIR=/run/openseat-studio/s/aaaaaaaaaaaaaaaa-g1 OPENSEAT_STUDIO_SESSION_ID=probe PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin SHELL=/bin/bash SYSTEMD_EXEC_PID=4104 USER=studio-test-dir XDG_RUNTIME_DIR=/run/user/1500
+product
+regain: real=1500 effective=0 shadow_readable=true regained=true
+Uid:	1500	1500	1500	1500
+Groups:	1500 1601 1602 1603 
+CapEff:	0000000000000000
+NoNewPrivs:	0
+
+=== route 1, transient unit, studio-test-dir nnp=1
+   388 ms activating/start result=success
+   581 ms active/running result=success
+unit=openseat-studio-s-aaaaaaaaaaaaaaaa-g1.service groups=["dir-g1", "dir-g2", "dir-g3"] within_deadline=true
+id: uid=1500(studio-test-dir) gid=1500(people) groups=1500(people),1603(dir-g3),1601(dir-g1),1602(dir-g2)
+  Uid 1500 1500 1500 1500
+  Gid 1500 1500 1500 1500
+  Groups 1500 1601 1602 1603
+  CapInh 0000000000000000
+  CapPrm 0000000000000000
+  CapEff 0000000000000000
+  CapBnd 000001ffffffffff
+  CapAmb 0000000000000000
+  NoNewPrivs 1
+  Seccomp 0
+  Umask 0022
+  NOFILE 8192:65536
+  Threads 1
+  fds ['0=/dev/null', '1=socket:[17184]', '2=socket:[17184]']
+  cgroup 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-aaaaaaaaaaaaaaaa-g1.service
+  argv ['/usr/lib/openseat-studio/openseat-studio-agent']
+  cwd /srv/homes/studio-test-dir home_write ok bootstrap 21 bytes
+  env HOME=/srv/homes/studio-test-dir INVOCATION_ID=d926ca4c0f3c443893eed0043dd3ada1 JOURNAL_STREAM=8:17184 LANG=C.UTF-8 LOGNAME=studio-test-dir MEMORY_PRESSURE_WATCH=/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-aaaaaaaaaaaaaaaa-g1.service/memory.pressure MEMORY_PRESSURE_WRITE=c29tZSAyMDAwMDAgMjAwMDAwMAA= OPENSEAT_STUDIO_AGENT_BOOTSTRAP=/run/openseat-studio/s/aaaaaaaaaaaaaaaa-g1/bootstrap.json OPENSEAT_STUDIO_GENERATION=1 OPENSEAT_STUDIO_RUNTIME_DIR=/run/openseat-studio/s/aaaaaaaaaaaaaaaa-g1 OPENSEAT_STUDIO_SESSION_ID=probe PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin SHELL=/bin/bash SYSTEMD_EXEC_PID=4125 USER=studio-test-dir XDG_RUNTIME_DIR=/run/user/1500
+product
+regain: real=1500 effective=1500 shadow_readable=false regained=false
+Uid:	1500	1500	1500	1500
+Groups:	1500 1601 1602 1603 
+CapEff:	0000000000000000
+NoNewPrivs:	1
+
+=== route 1 with a stale explicit list: SupplementaryGroups=root only, no name-service group removed?
+uid=1000(studio-test-1) gid=1004(studio-test-1) groups=1004(studio-test-1),1000(studio-g1),1001(studio-g2),1002(studio-g3),1003(docs)
+
+=== route 2a, std CommandExt uid+gid, parent root with groups root,docs
+{"CapAmb":"0000000000000000","CapBnd":"000001ffffffffff","CapEff":"0000000000000000","CapInh":"0000000000000000","CapPrm":"0000000000000000","Gid":"1004 1004 1004 1004","Groups":"","NOFILE":"1024:1048576","NoNewPrivs":"0","Seccomp":"0","Threads":"1","Uid":"1000 1000 1000 1000","Umask":"0022","cgroup":"0::/user.slice/user-0.slice/session-31.scope","fds":["0=pipe:[17712]","1=pipe:[17713]","2=pipe:[17714]"],"loginuid":"0"}
+std: exit status: 0
+
+=== route 2b, rustix sequence in the order the text lists, studio-test-1
+inherited descriptors: ["3=/var/lib/sss/mc/initgroups", "4=socket:[17256]"]
+threads: "1"
+Error: "bounding set, capability 0: Operation not permitted (os error 1)"
+parent still uid 0, child exit status: 1
+
+=== route 2b, corrected order, studio-test-1
+inherited descriptors: ["3=/var/lib/sss/mc/initgroups", "4=socket:[17266]"]
+threads: "1"
+verified: pid 4154 uid 1000 gid 1004 groups [1000, 1001, 1002, 1004]
+{"CapAmb":"0000000000000000","CapBnd":"0000000000000000","CapEff":"0000000000000000","CapInh":"0000000000000000","CapPrm":"0000000000000000","Gid":"1004 1004 1004 1004","Groups":"1000 1001 1002 1004","NOFILE":"1024:1048576","NoNewPrivs":"1","Seccomp":"0","Threads":"1","Uid":"1000 1000 1000 1000","Umask":"0022","cgroup":"0::/user.slice/user-0.slice/session-31.scope","fds":["0=pipe:[17712]","1=pipe:[17713]","2=pipe:[17714]"],"loginuid":"0"}
+parent still uid 0, child exit status: 0
+
+=== route 2b, rustix sequence in the order the text lists, studio-test-dir
+inherited descriptors: ["3=/var/lib/sss/mc/passwd", "4=/var/lib/sss/mc/initgroups", "5=/var/lib/sss/mc/group"]
+threads: "1"
+Error: "bounding set, capability 0: Operation not permitted (os error 1)"
+parent still uid 0, child exit status: 1
+
+=== route 2b, corrected order, studio-test-dir
+inherited descriptors: ["3=/var/lib/sss/mc/passwd", "4=/var/lib/sss/mc/initgroups", "5=/var/lib/sss/mc/group"]
+threads: "1"
+verified: pid 4158 uid 1500 gid 1500 groups [1500, 1601, 1602, 1603]
+{"CapAmb":"0000000000000000","CapBnd":"0000000000000000","CapEff":"0000000000000000","CapInh":"0000000000000000","CapPrm":"0000000000000000","Gid":"1500 1500 1500 1500","Groups":"1500 1601 1602 1603","NOFILE":"1024:1048576","NoNewPrivs":"1","Seccomp":"0","Threads":"1","Uid":"1500 1500 1500 1500","Umask":"0022","cgroup":"0::/user.slice/user-0.slice/session-31.scope","fds":["0=pipe:[17712]","1=pipe:[17713]","2=pipe:[17714]"],"loginuid":"0"}
+parent still uid 0, child exit status: 0
+
+=== regain with no_new_privs
+inherited descriptors: ["3=/var/lib/sss/mc/initgroups", "4=socket:[17954]"]
+threads: "1"
+verified: pid 4160 uid 1000 gid 1004 groups [1000, 1001, 1002, 1004]
+regain: real=1000 effective=1000 shadow_readable=false regained=false
+parent still uid 0, child exit status: 0
+
+=== regain without no_new_privs
+inherited descriptors: ["3=/var/lib/sss/mc/initgroups", "4=socket:[17973]"]
+threads: "1"
+verified: pid 4162 uid 1000 gid 1004 groups [1000, 1001, 1002, 1004]
+regain: real=1000 effective=0 shadow_readable=true regained=true
+parent still uid 0, child exit status: 0
+
+=== descriptor inherited from the caller
+inherited descriptors: ["3=/var/lib/sss/mc/initgroups", "4=socket:[17992]", "7=/etc/shadow"]
+threads: "1"
+verified: pid 4164 uid 1000 gid 1004 groups [1000, 1001, 1002, 1004]
+{"CapAmb":"0000000000000000","CapBnd":"0000000000000000","CapEff":"0000000000000000","CapInh":"0000000000000000","CapPrm":"0000000000000000","Gid":"1004 1004 1004 1004","Groups":"1000 1001 1002 1004","NOFILE":"1024:1048576","NoNewPrivs":"1","Seccomp":"0","Threads":"1","Uid":"1000 1000 1000 1000","Umask":"0022","cgroup":"0::/user.slice/user-0.slice/session-31.scope","fds":["0=pipe:[17712]","1=pipe:[17713]","2=pipe:[17714]","7=/etc/shadow"],"loginuid":"0"}
+parent still uid 0, child exit status: 0
+
+=== the same, closed first
+inherited descriptors: ["3=/var/lib/sss/mc/initgroups", "4=socket:[18012]", "7=/etc/shadow"]
+closed them with nix::unistd::close
+threads: "1"
+verified: pid 4166 uid 1000 gid 1004 groups [1000, 1001, 1002, 1004]
+{"CapAmb":"0000000000000000","CapBnd":"0000000000000000","CapEff":"0000000000000000","CapInh":"0000000000000000","CapPrm":"0000000000000000","Gid":"1004 1004 1004 1004","Groups":"1000 1001 1002 1004","NOFILE":"1024:1048576","NoNewPrivs":"1","Seccomp":"0","Threads":"1","Uid":"1000 1000 1000 1000","Umask":"0022","cgroup":"0::/user.slice/user-0.slice/session-31.scope","fds":["0=pipe:[17712]","1=pipe:[17713]","2=pipe:[17714]"],"loginuid":"0"}
+parent still uid 0, child exit status: 0

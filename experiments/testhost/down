@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Stops the test host.   down          clean shutdown, the disk is kept
+#                        down --wipe   also delete the machine's disk
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+if P=$(vm_pid); then
+  timeout 30 ssh "${SSH_OPTS[@]}" -p "$PORT" root@127.0.0.1 'umount -l -a -t nfs4; systemctl poweroff' 2>/dev/null || true
+  for _ in $(seq 1 60); do kill -0 "$P" 2>/dev/null || break; sleep 2; done
+  if kill -0 "$P" 2>/dev/null; then echo "no clean shutdown, terminating pid $P"; kill "$P"; sleep 2; fi
+  rm -f "$STATE/qemu.pid"; echo stopped
+else echo "not running"; fi
+if [ "${1:-}" = --wipe ]; then rm -rf -- "$STATE"; echo "disk deleted"; fi

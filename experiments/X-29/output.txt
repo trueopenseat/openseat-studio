@@ -1,0 +1,226 @@
+uid=999(openseat-studio) gid=991(openseat-studio) groups=991(openseat-studio)
+
+=== after a boot, before anything used pam_faillock
+ls: cannot access '/run/faillock': No such file or directory
+-rw-r----- root:shadow /etc/shadow
+drwxr-xr-x root:root /var/lib/sss/pipes
+drwxr-x--- root:root /var/lib/sss/pipes/private
+srw------- root:root /var/lib/sss/pipes/private/pam
+srw-rw-rw- root:root /var/lib/sss/pipes/nss
+srw-rw-rw- root:root /var/lib/sss/pipes/pam
+
+=== the shipped unit where /run/faillock does not exist
+ 4285 ms no answer: Connection reset by peer (os error 104)
+Result=exit-code ExecMainStatus=226 ActiveState=failed openseat-studio-pamd.service: Failed with result 'exit-code'.
+openseat-studio-pamd.service: Start request repeated too quickly.
+openseat-studio-pamd.service: Failed with result 'exit-code'.
+Failed to start openseat-studio-pamd.service.
+
+=== cases under openseat-studio-pamd
+ping                                          1208 ms {"result":"ok"}
+studio-test-1, right password                 1004 ms {"gid":1004,"groups":["studio-g1","studio-g2","studio-g3","studio-test-1"],"name":"studio-test-1","result":"ok","uid":1000}
+      pam result for studio-test-1: PAM_SUCCESS
+studio-test-dir, right password               1701 ms {"gid":1500,"groups":["people","dir-g1","dir-g2","dir-g3"],"name":"studio-test-dir","result":"ok","uid":1500}
+      pam result for studio-test-dir: PAM_SUCCESS
+Studio-Test-Dir, right password                637 ms {"gid":1500,"groups":["people","dir-g1","dir-g2","dir-g3"],"name":"studio-test-dir","result":"ok","uid":1500}
+      pam result for Studio-Test-Dir: PAM_SUCCESS
+studio-test-high, right password               838 ms {"result":"auth.not_permitted"}
+      pam result for studio-test-high: uid 70000
+studio-test-root, right password              2791 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-root: authenticate PermissionDenied
+root, right password                          2111 ms {"result":"auth.invalid_credentials"}
+      pam result for root: authenticate PermissionDenied
+studio-test-2, right password                 1176 ms {"result":"auth.password_expired"}
+      pam result for studio-test-2: acct_mgmt NewAuthTokRequired
+studio-test-exp, right password                954 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-exp: acct_mgmt AuthenticationError
+studio-test-lock, right password              2897 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-lock: authenticate PermissionDenied
+studio-test-direxp, right password             853 ms {"result":"auth.password_expired"}
+      pam result for studio-test-direxp: acct_mgmt NewAuthTokRequired
+studio-test-dirlock, right password           2480 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-dirlock: authenticate PermissionDenied
+nobody-here, right password                   3438 ms {"result":"auth.invalid_credentials"}
+      pam result for nobody-here: authenticate PermissionDenied
+studio-test-3, wrong password 1               3882 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-3: authenticate PermissionDenied
+studio-test-3, wrong password 2               3802 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-3: authenticate PermissionDenied
+studio-test-3, wrong password 3               3687 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-3: authenticate PermissionDenied
+studio-test-3, right after three wrong        3814 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-3: authenticate AuthenticationError
+-rw-rw---- 1 0 0 192 Dec 25 09:52 studio-test-3
+When                Type  Source                                           Valid
+2026-12-25 09:52:32 RHOST 192.0.2.7                                            V
+2026-12-25 09:52:38 RHOST 192.0.2.7                                            V
+2026-12-25 09:52:43 RHOST 192.0.2.7                                            V
+studio-test-dir, wrong password 1             3839 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-dir: authenticate PermissionDenied
+studio-test-dir, wrong password 2             3124 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-dir: authenticate PermissionDenied
+studio-test-dir, wrong password 3             4072 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-dir: authenticate PermissionDenied
+studio-test-dir, right after three wrong      3339 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-dir: authenticate AuthenticationError
+-rw-rw---- 1 0 0 192 Dec 25 09:53 studio-test-dir
+When                Type  Source                                           Valid
+2026-12-25 09:52:56 RHOST 192.0.2.7                                            V
+2026-12-25 09:53:01 RHOST 192.0.2.7                                            V
+2026-12-25 09:53:08 RHOST 192.0.2.7                                            V
+directory stopped, cache cleared              3251 ms {"result":"identity.directory_unavailable"}
+      pam result for studio-test-dir: authenticate AuthInfoUnavailable
+directory stopped, local account              2253 ms {"gid":1004,"groups":["studio-g1","studio-g2","studio-g3","studio-test-1"],"name":"studio-test-1","result":"ok","uid":1000}
+      pam result for studio-test-1: PAM_SUCCESS
+
+=== cases under openseat-studio-pamd-open
+ping                                          1329 ms {"result":"ok"}
+studio-test-1, right password                 1919 ms {"gid":1004,"groups":["studio-g1","studio-g2","studio-g3","studio-test-1"],"name":"studio-test-1","result":"ok","uid":1000}
+      pam result for studio-test-1: PAM_SUCCESS
+studio-test-dir, right password               1898 ms {"gid":1500,"groups":["people","dir-g1","dir-g2","dir-g3"],"name":"studio-test-dir","result":"ok","uid":1500}
+      pam result for studio-test-dir: PAM_SUCCESS
+Studio-Test-Dir, right password               2617 ms {"gid":1500,"groups":["people","dir-g1","dir-g2","dir-g3"],"name":"studio-test-dir","result":"ok","uid":1500}
+      pam result for Studio-Test-Dir: PAM_SUCCESS
+studio-test-high, right password              1871 ms {"result":"auth.not_permitted"}
+      pam result for studio-test-high: uid 70000
+studio-test-root, right password              3355 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-root: authenticate PermissionDenied
+root, right password                          3073 ms {"result":"auth.invalid_credentials"}
+      pam result for root: authenticate PermissionDenied
+studio-test-2, right password                 2083 ms {"result":"auth.password_expired"}
+      pam result for studio-test-2: acct_mgmt NewAuthTokRequired
+studio-test-exp, right password               2696 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-exp: acct_mgmt AuthenticationError
+studio-test-lock, right password              2389 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-lock: authenticate PermissionDenied
+studio-test-direxp, right password            1891 ms {"result":"auth.password_expired"}
+      pam result for studio-test-direxp: acct_mgmt NewAuthTokRequired
+studio-test-dirlock, right password           3420 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-dirlock: authenticate PermissionDenied
+nobody-here, right password                   3719 ms {"result":"auth.invalid_credentials"}
+      pam result for nobody-here: authenticate PermissionDenied
+studio-test-3, wrong password 1               5989 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-3: authenticate PermissionDenied
+studio-test-3, wrong password 2               6133 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-3: authenticate PermissionDenied
+studio-test-3, wrong password 3               4091 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-3: authenticate PermissionDenied
+studio-test-3, right after three wrong        4164 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-3: authenticate AuthenticationError
+-rw-rw---- 1 1002 0 192 Dec 25 09:55 studio-test-3
+When                Type  Source                                           Valid
+2026-12-25 09:55:13 RHOST 192.0.2.7                                            V
+2026-12-25 09:55:24 RHOST 192.0.2.7                                            V
+2026-12-25 09:55:30 RHOST 192.0.2.7                                            V
+studio-test-dir, wrong password 1             5454 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-dir: authenticate PermissionDenied
+studio-test-dir, wrong password 2             3442 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-dir: authenticate PermissionDenied
+studio-test-dir, wrong password 3             3660 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-dir: authenticate PermissionDenied
+studio-test-dir, right after three wrong      4670 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-dir: authenticate AuthenticationError
+-rw-rw---- 1 1500 0 192 Dec 25 09:56 studio-test-dir
+When                Type  Source                                           Valid
+2026-12-25 09:55:50 RHOST 192.0.2.7                                            V
+2026-12-25 09:55:57 RHOST 192.0.2.7                                            V
+2026-12-25 09:56:04 RHOST 192.0.2.7                                            V
+directory stopped, cache cleared              3181 ms {"result":"identity.directory_unavailable"}
+      pam result for studio-test-dir: authenticate AuthInfoUnavailable
+directory stopped, local account              2316 ms {"gid":1004,"groups":["studio-g1","studio-g2","studio-g3","studio-test-1"],"name":"studio-test-1","result":"ok","uid":1000}
+      pam result for studio-test-1: PAM_SUCCESS
+broker ready: {"CapBnd":"0000000000000000","CapEff":"0000000000000000","Groups":"","NoNewPrivs":"1","Seccomp":"2","Uid":"0 0 0 0"}
+broker ready: {"CapBnd":"000001ffffffffff","CapEff":"000001ffffffffff","Groups":"","NoNewPrivs":"1","Seccomp":"2","Uid":"0 0 0 0"}
+
+=== denials in the kernel log
+audit: type=1400 audit(1798191835.514:119): apparmor="ALLOWED" operation="open" class="file" profile="/usr/sbin/sssd" name="/etc/ldap/tls/ca.crt" pid=4095 comm="sssd_be" requested_mask="r" denied_mask="r" fsuid=0 ouid=0
+audit: type=1400 audit(1798192434.805:121): apparmor="ALLOWED" operation="open" class="file" profile="/usr/sbin/sssd" name="/etc/ldap/tls/ca.crt" pid=4951 comm="sssd_be" requested_mask="r" denied_mask="r" fsuid=0 ouid=0
+audit: type=1400 audit(1798192618.299:122): apparmor="ALLOWED" operation="open" class="file" profile="/usr/sbin/sssd" name="/etc/ldap/tls/ca.crt" pid=5316 comm="sssd_be" requested_mask="r" denied_mask="r" fsuid=0 ouid=0
+(end)
+
+=== a tally file that another program's pam_faillock made (open unit first, then the shipped one)
+ 4666 ms {"result":"auth.invalid_credentials"}
+ 5119 ms {"result":"auth.invalid_credentials"}
+ 5546 ms {"result":"auth.invalid_credentials"}
+total 4
+-rw-rw---- 1 1002 0 192 Dec 25 09:57 studio-test-3
+shipped unit, right password, locked by the other  5053 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-3: authenticate AuthenticationError
+shipped unit, wrong                           5323 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-3: authenticate AuthenticationError
+ 3969 ms {"result":"auth.invalid_credentials"}
+ 6500 ms {"result":"auth.invalid_credentials"}
+ 5187 ms {"result":"auth.invalid_credentials"}
+locked by the shipped unit, judged by the open one  4148 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-3: authenticate AuthenticationError
+total 4
+-rw-rw---- 1 1002 0 192 Dec 25 09:58 studio-test-3
+as the person: 2026-12-25 09:58:45 RHOST 192.0.2.7                                            V
+
+=== peers
+    1 ms no answer: Permission denied (os error 13)
+   14 ms {"result":"ok"}
+   41 ms no answer: failed to fill whole buffer
+   26 ms {"result":"pamd.bad_request"}
+
+=== stack of the distribution (common-auth), directory stopped
+directory up                                  2732 ms {"gid":1500,"groups":["people","dir-g1","dir-g2","dir-g3"],"name":"studio-test-dir","result":"ok","uid":1500}
+      pam result for studio-test-dir: PAM_SUCCESS
+The memcache was not invalidated by NSS responder.
+directory down                                3126 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-dir: authenticate AuthenticationError
+
+=== /etc/shadow with mode 0000
+local, right password                         4165 ms {"result":"auth.invalid_credentials"}
+      pam result for studio-test-1: authenticate PermissionDenied
+open unit                                     2807 ms {"gid":1004,"groups":["studio-g1","studio-g2","studio-g3","studio-test-1"],"name":"studio-test-1","result":"ok","uid":1000}
+      pam result for studio-test-1: PAM_SUCCESS
+
+=== step 4, a module that needs IP
+shipped unit                                   847 ms {"result":"identity.directory_unavailable"}
+      pam result for studio-test-1: authenticate AuthInfoUnavailable
+pam_test_tcp(openseat-studio:auth): socket: Address family not supported by protocol
+with the network drop-in                      2860 ms {"gid":1004,"groups":["studio-g1","studio-g2","studio-g3","studio-test-1"],"name":"studio-test-1","result":"ok","uid":1000}
+      pam result for studio-test-1: PAM_SUCCESS
+IPAddressDeny= PrivateNetwork=no RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX 
+
+=== step 5, a system call outside the filter
+mount                                        23531 ms {"result":"identity.directory_unavailable"}
+      child ended without a result: signal: 31 (SIGSYS) (core dumped)
+ping                                            25 ms {"result":"ok"}
+
+=== step 6, programs of pam_exec that outlive the deadline of 5 s
+pam_exec sleep 60                             7922 ms {"result":"auth.pam_timeout"}
+one second after the answer:
+   5846       1    5846    5846 /usr/lib/openseat-studio/openseat-studio-pamd
+sweep: 2 descendants at 6361 ms, 0 left at 6653 ms
+ping                                            30 ms {"result":"ok"}
+pam_exec, six more that left the session, hang  5045 ms {"result":"auth.pam_timeout"}
+one second after the answer:
+   5846       1    5846    5846 /usr/lib/openseat-studio/openseat-studio-pamd
+sweep: 9 descendants at 5435 ms, 0 left at 5467 ms
+ping                                            34 ms {"result":"ok"}
+pam_exec, leaves six behind and succeeds      3883 ms {"gid":1004,"groups":["studio-g1","studio-g2","studio-g3","studio-test-1"],"name":"studio-test-1","result":"ok","uid":1000}
+      pam result for studio-test-1: PAM_SUCCESS
+one second after the answer:
+   5846       1    5846    5846 /usr/lib/openseat-studio/openseat-studio-pamd
+sweep: 9 descendants at 4264 ms, 0 left at 4304 ms
+ping                                            77 ms {"result":"ok"}
+ 5224 ms {"result":"auth.pam_timeout"}
+ 5291 ms {"result":"auth.pam_timeout"}
+ 5298 ms {"result":"auth.pam_timeout"}
+ 5397 ms {"result":"auth.pam_timeout"}
+22795 ms {"result":"auth.pam_timeout"}
+23112 ms {"result":"auth.pam_timeout"}
+one second after the answer:
+   5846       1    5846    5846 /usr/lib/openseat-studio/openseat-studio-pamd
+sweep: 7 descendants at 6756 ms, 0 left at 6926 ms
+sweep: 6 descendants at 7059 ms, 0 left at 7280 ms
+ping                                            30 ms {"result":"ok"}
+
+=== a hung module: sssd_pam stopped by a signal
+directory account                             5040 ms {"result":"auth.pam_timeout"}
+one second after the answer:
+   5846       1    5846    5846 /usr/lib/openseat-studio/openseat-studio-pamd
+sweep: 1 descendants at 5465 ms, 0 left at 5599 ms
+ping                                            64 ms {"result":"ok"}

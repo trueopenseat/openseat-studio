@@ -1,0 +1,41 @@
+active
+srw-rw-rw- 1 studio-test-1 studio-test-1 0 Dec 25 07:57 /run/user/1000/bus
+tmux 3.4
+
+=== XDG_RUNTIME_DIR of logind, tmux as it is
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+agent  0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+server 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+shell  7777 0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-tmux.slice/tmux-spawn-8d1958cc-e336-470e-b094-e50fda2c0e8f.scope
+running
+D=
+empty after 172 ms: /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+left after the stop: none
+
+=== XDG_RUNTIME_DIR of logind, DBUS_SESSION_BUS_ADDRESS=none
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+agent  0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+server 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+shell  7836 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+running
+D=
+empty after 96 ms: /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+left after the stop: none
+
+=== XDG_RUNTIME_DIR of the helper, tmux as it is
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+agent  0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+server 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+shell  7896 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+D=
+empty after 276 ms: /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+left after the stop: none
+
+=== XDG_RUNTIME_DIR of the helper, DBUS_SESSION_BUS_ADDRESS=none
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+agent  0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+server 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+shell  7954 0::/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+D=
+empty after 182 ms: /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+left after the stop: none

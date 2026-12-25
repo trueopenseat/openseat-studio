@@ -1,0 +1,77 @@
+
+=== leftovers of part 1 (PAM branch), minutes after their unit was stopped
+    PID     ELAPSED CGROUP                                                                           COMMAND
+   4286       12:56 0::/user.slice/user-1000.slice/session-c1.scope                                  /bin/sh /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g1/plan.sh
+   4288       12:55 0::/user.slice/user-1000.slice/session-c1.scope                                  sleep 1000
+   4289       12:55 0::/user.slice/user-1000.slice/session-c1.scope                                  sleep 1000
+   4395       11:54 0::/user.slice/user-1500.slice/session-c2.scope                                  /bin/sh /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g1/plan.sh
+   4397       11:54 0::/user.slice/user-1500.slice/session-c2.scope                                  sleep 1000
+   4398       11:54 0::/user.slice/user-1500.slice/session-c2.scope                                  sleep 1000
+terminate-session: 0
+4288 sleep 1000
+4289 sleep 1000
+46 0 root - - active no -
+0
+1000
+1500
+
+=== PAM branch: closing the logind session of a running unit
+   494 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+agent: gone, unit inactive
+
+=== no PAM: XDG_RUNTIME_DIR=/run/user/<uid> when a login of the person comes and goes
+   419 ms activating/start result=success
+   756 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+46 0 root - - active no -
+/run/user/1000
+during the login: /run/user/1000, 47 1000 studio-test-1 - - active no -
+after it: ls: cannot access '/run/user/1000': No such file or directory
+development session: active 6187 sleep 1000
+
+=== memory limit without MemoryHigh: the product is killed, the agent stays
+   236 ms activating/start result=success
+   501 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+  cgroup.controllers=memory pids /root/fn.sh: line 9: /sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service/cpu.max: No such file or directory
+  cpu.max=absent/root/fn.sh: line 9: /sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service/cpu.weight: No such file or directory
+  cpu.weight=absent  memory.high=max   memory.max=256000000   memory.swap.max=0   pids.max=4670   pids.current=3 
+Killed
+memory burn ended with status 137
+low 0 high 0 max 42 oom 1 oom_kill 1 oom_group_kill 0 
+memory.current 688128
+Result=success ActiveState=active     PID STAT WCHAN                     COMMAND
+   6225 Ss   hrtimer_nanosleep         /usr/lib/openseat-studio/openseat-studio-agent
+   6226 S    do_wait                   /bin/sh /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g1/plan.sh
+   6231 S    hrtimer_nanosleep         sleep 1000
+   388 ms activating/start result=success
+   541 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+  cgroup.controllers=memory pids /root/fn.sh: line 9: /sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service/cpu.max: No such file or directory
+  cpu.max=absent/root/fn.sh: line 9: /sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service/cpu.weight: No such file or directory
+  cpu.weight=absent  memory.high=229998592   memory.max=256000000   memory.swap.max=0   pids.max=4670   pids.current=3 
+low 0 high 1594 max 0 oom 0 oom_kill 0 oom_group_kill 0 
+memory.current 254160896
+Result=success ActiveState=active     PID STAT WCHAN                     COMMAND
+   6272 Ss   hrtimer_nanosleep         /usr/lib/openseat-studio/openseat-studio-agent
+   6273 S    do_wait                   /bin/sh /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g1/plan.sh
+   6274 D    mem_cgroup_handle_over_hi python3 -I -c  b=[] for i in range(400): b.append(bytearray(b"x")*1048576) print("not contained")
+
+=== stop when a process ignores SIGTERM and has left the process group
+   326 ms activating/start result=success
+   512 ms active/running result=success
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+6 processes
+empty after 35214 ms: /openseat.slice/openseat-studio.slice/openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Killing process 6369 (sleep) with signal SIGKILL.
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Failed with result 'timeout'.
+Stopped openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service.
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service: Consumed 4.715s CPU time, 1.6M memory peak, 0B memory swap peak.
+
+=== PAM with Type=exec: what the manager does at its own start limit
+   373 ms activating/start result=success
+ 90251 ms deactivating/failed result=timeout
+ 90378 ms failed/failed result=timeout
+unit=openseat-studio-s-bbbbbbbbbbbbbbbb-g1.service groups=["studio-g1", "studio-g2", "studio-g3"] within_deadline=true
+TimeoutStartUSec=1min 30s Result=timeout ActiveState=failed 
