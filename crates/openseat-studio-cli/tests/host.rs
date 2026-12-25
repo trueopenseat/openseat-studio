@@ -302,6 +302,15 @@ fn check_runs_beside_the_server() {
             format!("{address}: held by the running Studio")
         );
     }
+    let second = host.run(&["serve"]);
+    assert_eq!(status(&second), 1);
+    let refused = text(&second.stderr);
+    assert!(refused.contains("server.already_running"), "{refused}");
+    let report = start().wait_with_output().unwrap();
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    let message = &probe(&report, "CHK-CFG-04")["message"];
+    assert_eq!(*message, format!("{address}: held by the running Studio"));
+    std::net::TcpStream::connect(&address).unwrap();
     assert_eq!(host.files(), before, "check makes and changes no file");
     assert!(host.server.as_mut().unwrap().try_wait().unwrap().is_none());
 }
