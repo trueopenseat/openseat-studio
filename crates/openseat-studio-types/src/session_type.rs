@@ -414,6 +414,13 @@ impl Definition {
         {
             return bad("its name has other characters than a-z, 0-9 and hyphens");
         }
+        // What is written into a home, and into the settings of a product, is
+        // decided with the type itself (DL-360).
+        if !BUILT_IN.iter().any(|(name, _)| *name == self.name)
+            && (self.ai_chat.is_some() || !self.first_files.is_empty())
+        {
+            return bad("first_files and ai_chat are for the built-in types only");
+        }
         if [
             &self.title,
             &self.product,
@@ -1195,6 +1202,26 @@ mod tests {
             Definition::parse("terminal", &gallery).unwrap_err().code,
             ErrorCode::SessionTypeForbiddenGallery
         );
+    }
+
+    /// DL-360: the two fields that write files are not for an operator.
+    #[test]
+    fn only_a_built_in_type_has_first_files_and_a_chat() {
+        let mut mine: toml::Table = toml::from_str(BUILT_IN[0].1).unwrap();
+        mine.insert("name".into(), "my-editor".into());
+        let parse = |without: &[&str]| {
+            let mut text = mine.clone();
+            for field in without {
+                assert!(text.remove(*field).is_some(), "{field}");
+            }
+            Definition::parse("my-editor", &text.to_string())
+        };
+        parse(&["first_files", "ai_chat"]).unwrap();
+        for without in [&[][..], &["first_files"], &["ai_chat"]] {
+            let error = parse(without).unwrap_err();
+            assert_eq!(error.code, ErrorCode::SessionTypeDefinitionInvalid);
+            assert!(error.message.contains("first_files and ai_chat"));
+        }
     }
 
     /// AT-TYPE-07-3: a product is hosted by its own row of the ledger only.
