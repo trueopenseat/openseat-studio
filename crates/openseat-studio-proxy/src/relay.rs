@@ -708,7 +708,7 @@ mod tests {
                     Message::Close(frame) => break frame.unwrap(),
                     _ => continue,
                 },
-                message = rig.product.next() => { message.unwrap().unwrap(); }
+                Some(message) = rig.product.next() => { message.unwrap(); }
             }
         };
         assert_eq!((end.code.into(), end.reason.as_str()), (1012, "lifetime"));
