@@ -6,6 +6,7 @@ use openseat_studio_auth::users::{By, NewUser};
 use openseat_studio_auth::{Browser, Origin, SignIn};
 use openseat_studio_launch::Backends;
 use openseat_studio_launch::fake::FakeHost;
+use openseat_studio_proxy::ladder::SuffixList;
 use openseat_studio_server::lifecycle::People;
 use openseat_studio_server::{App, Client, api, serve};
 use openseat_studio_store::model::{AuditFilter, Page, User};
@@ -120,7 +121,8 @@ impl Studio {
             Arc::new(Everybody),
         );
         let people = Arc::new(Accounted(shared.clone()));
-        let app = App::with_people(config, shared, clock, accounts, backends, people);
+        let suffixes = SuffixList::parse("net\norg\n").unwrap();
+        let app = App::with_people(config, shared, clock, accounts, backends, people, &suffixes);
         app.catalogue.assume_installed();
         Self {
             app,

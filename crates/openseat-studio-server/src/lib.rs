@@ -70,11 +70,13 @@ impl App {
         accounts: Accounts,
         backends: Backends,
     ) -> Self {
+        let ladder = Ladder::of(&config);
         let lifecycle = lifecycle::Lifecycle::new;
-        Self::join(config, store, clock, accounts, backends, lifecycle)
+        Self::join(config, store, clock, accounts, backends, ladder, lifecycle)
     }
 
-    /// The same, where a test answers for the accounts of the host.
+    /// The same, where a test answers for the accounts of the host and for its
+    /// list of public suffixes.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn with_people(
@@ -84,9 +86,11 @@ impl App {
         accounts: Accounts,
         backends: Backends,
         people: Arc<dyn lifecycle::People>,
+        suffixes: &openseat_studio_proxy::ladder::SuffixList,
     ) -> Self {
+        let ladder = Ladder::with(&config, Some(suffixes));
         let lifecycle = |parts| lifecycle::Lifecycle::over(parts, people);
-        Self::join(config, store, clock, accounts, backends, lifecycle)
+        Self::join(config, store, clock, accounts, backends, ladder, lifecycle)
     }
 
     fn join(
@@ -95,6 +99,7 @@ impl App {
         clock: Arc<dyn Clock>,
         accounts: Accounts,
         backends: Backends,
+        ladder: Ladder,
         lifecycle: impl FnOnce(lifecycle::Parts) -> lifecycle::Lifecycle,
     ) -> Self {
         let agents = Arc::new(agents::Agents::new(
@@ -117,7 +122,7 @@ impl App {
             store: store.clone(),
             clock: clock.clone(),
             channels: agents.clone(),
-            ladder: Ladder::of(&config),
+            ladder,
         }));
         // The proxy holds the lifecycle, so this way back must not hold it.
         let told = Arc::downgrade(&proxy);
