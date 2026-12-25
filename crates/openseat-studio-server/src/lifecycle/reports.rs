@@ -18,6 +18,10 @@ impl Lifecycle {
         id: SessionId,
         generation: u32,
     ) -> Result<(Session, Option<Plan>)> {
+        if self.active_since().is_none() {
+            // The next run would not know that the agent is there.
+            return Err(Error::of(ErrorCode::StoreLeaseHeld));
+        }
         loop {
             let session = self.parts.store.session(id).await?;
             let Some(session) = session.filter(|s| s.generation == generation) else {

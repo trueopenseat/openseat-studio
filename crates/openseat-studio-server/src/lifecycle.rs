@@ -44,7 +44,7 @@ use openseat_studio_types::session::{
 };
 use openseat_studio_types::time::{Clock, Timestamp};
 use people::{Directory, People};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, watch};
@@ -141,6 +141,8 @@ struct Memory {
     held: HashMap<SessionId, Option<Timestamp>>,
     /// The findings of a dry run, which stores none.
     seen: HashMap<String, Finding>,
+    /// The objects of other installations, by backend.
+    foreign: BTreeMap<String, u32>,
     tails: startup_log::Tails,
 }
 

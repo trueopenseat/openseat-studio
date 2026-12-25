@@ -155,7 +155,16 @@ impl Lifecycle {
                 memory.held.insert(session.id, session.intent_at);
             }
         }
-        *self.memory() = memory;
+        {
+            let mut now = self.memory();
+            // An agent whose connection outlived the last run does not come
+            // again to say so.
+            memory.connected = std::mem::take(&mut now.connected);
+            memory
+                .connected
+                .retain(|id, generation| self.parts.agents.is_connected(*id, *generation));
+            *now = memory;
+        }
         self.passed.send_replace(Default::default());
         self.since.send_replace(Some(since));
         self.active.send_replace(true);

@@ -5,7 +5,7 @@
 use super::request::{Repeat, invalid, once};
 use super::{Answer, Call, json};
 use crate::App;
-use crate::lifecycle::Repeatable;
+use crate::lifecycle::{LogQuery, Repeatable};
 use axum::body::Body;
 use axum::response::Response;
 use bytes::Bytes;
@@ -212,16 +212,16 @@ async fn control(app: &App, call: &Call) -> Result<Answer> {
         Ok(session) => session,
         Err(e) => return Err(denied(app, call, Some(id), e).await),
     };
-    let (who, request_id) = (call.who()?, call.request_id);
+    let (who, from) = (call.who()?, call.origin()?);
     let sessions = &app.lifecycle;
     let session = match call.operation.id {
-        "session.resume" => sessions.resume(who, session, request_id).await?,
-        "session.stop" => sessions.stop(who, session, request_id).await?,
+        "session.resume" => sessions.resume(who, session, from).await?,
+        "session.stop" => sessions.stop(who, session, from).await?,
         "session.delete" => {
-            sessions.delete(who, session, request_id).await?;
+            sessions.delete(who, session, from).await?;
             return Ok(Answer::Empty);
         }
-        _ => return json(&sessions.force_delete(who, session, request_id).await?),
+        _ => return json(&sessions.force_delete(who, session, from).await?),
     };
     json(&view(app, &session).await?)
 }
@@ -272,7 +272,7 @@ async fn begin(
     });
     let session = app
         .lifecycle
-        .start(who, request, repeat, call.request_id)
+        .start(who, request, repeat, call.origin()?)
         .await?;
     let Answer::Json(view) = json(&view(app, &session).await?)? else {
         return Err(Error::of(ErrorCode::InternalUnexpected));
@@ -354,7 +354,13 @@ async fn logs(app: &App, call: &Call) -> Result<Answer> {
         return Err(invalid(format!("The tail is at most {MOST_LINES} lines.")));
     }
     let follow = query.parse::<bool>("follow")?.unwrap_or(false);
-    let log = app.lifecycle.logs(&session, source, tail).await?;
+    let wanted = LogQuery {
+        source,
+        generation: query.parse("generation")?,
+        tail,
+        since: query.word("since")?,
+    };
+    let log = app.lifecycle.logs(&session, wanted).await?;
     if read_is_audited(&who.caller, target) {
         let event = call
             .event(AuditKind::SessionViewed, Outcome::Success)
@@ -365,7 +371,12 @@ async fn logs(app: &App, call: &Call) -> Result<Answer> {
         app.store.record(vec![event], app.clock.now()).await?;
     }
     if follow {
-        Ok(Answer::Response(followed(app.clone(), session, log)))
+        Ok(Answer::Response(followed(
+            app.clone(),
+            session,
+            wanted,
+            log,
+        )))
     } else {
         json(&log)
     }
@@ -373,7 +384,7 @@ async fn logs(app: &App, call: &Call) -> Result<Answer> {
 
 /// A log that goes on: the facts of it, and then line after line until the
 /// source ends, the session is deleted or the client goes.
-fn followed(app: App, session: Session, log: LogView) -> Response {
+fn followed(app: App, session: Session, wanted: LogQuery, log: LogView) -> Response {
     let (lines, body) = mpsc::channel::<std::io::Result<Bytes>>(8);
     tokio::spawn(async move {
         let mut head = object!(log);
@@ -406,7 +417,11 @@ fn followed(app: App, session: Session, log: LogView) -> Response {
                 () = tokio::time::sleep(FOLLOW_EVERY) => {}
                 () = lines.closed() => return,
             }
-            match app.lifecycle.logs(&session, next.source, MOST_LINES).await {
+            let all = LogQuery {
+                tail: MOST_LINES,
+                ..wanted
+            };
+            match app.lifecycle.logs(&session, all).await {
                 Ok(log) => next = log,
                 Err(e) => {
                     tracing::debug!("a followed log ended: {e}");

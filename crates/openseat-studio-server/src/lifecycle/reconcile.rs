@@ -10,6 +10,7 @@ use super::worker::{ended, made_for, reference};
 use super::{Lifecycle, SYSTEM, ask, because, by, change, every_session, plain};
 use openseat_studio_store::Store;
 use openseat_studio_store::model::{Finding, ObjectChange, SessionObject, Step};
+use openseat_studio_types::api::{ForeignCount, Orphan, OrphanList};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::ObjectName;
@@ -85,12 +86,12 @@ impl Found {
     }
 }
 
-/// The object and the session of the key of an orphan.
-fn orphan_of(key: &str) -> Option<(ObjectName, &str)> {
+/// The backend, the object and the session of the key of an orphan.
+fn orphan_of(key: &str) -> Option<(&str, ObjectName, &str)> {
     let mut parts = key.rsplitn(3, '/');
     let (session, _nonce, rest) = (parts.next()?, parts.next()?, parts.next()?);
-    let (_, name) = rest.rsplit_once('/')?;
-    Some((ObjectName::parse(name).ok()?, session))
+    let (backend, name) = rest.rsplit_once('/')?;
+    Some((backend, ObjectName::parse(name).ok()?, session))
 }
 
 /// What a backend has and what the store wants of it, read in this order: a
@@ -257,6 +258,45 @@ impl Findings {
 }
 
 impl Lifecycle {
+    /// The objects that no session owns, as the last passes found them, and
+    /// how many objects belong to other installations.
+    pub async fn orphans(&self) -> Result<OrphanList> {
+        let config = &self.parts.config.lifecycle;
+        let (foreign, seen) = {
+            let memory = self.memory();
+            let seen: Vec<_> = memory.seen.values().cloned().collect();
+            (memory.foreign.clone(), seen)
+        };
+        let mut items: Vec<Orphan> = self
+            .parts
+            .store
+            .findings()
+            .await?
+            .iter()
+            .chain(&seen)
+            .filter(|f| f.class == Class::Orphan.as_str())
+            .filter_map(|finding| {
+                let (backend, object, session) = orphan_of(&finding.key)?;
+                Some(Orphan {
+                    backend: backend.to_owned(),
+                    object: object.to_string(),
+                    session_id: SessionId::parse(session).ok(),
+                    first_seen_at: finding.first_seen_at,
+                    removable_at: config
+                        .remove_orphans
+                        .then(|| finding.first_seen_at.plus(config.orphan_grace.std())),
+                })
+            })
+            .collect();
+        items.sort_by(|a, b| (&a.backend, &a.object).cmp(&(&b.backend, &b.object)));
+        items.dedup_by(|a, b| (&a.backend, &a.object) == (&b.backend, &b.object));
+        let foreign = foreign
+            .into_iter()
+            .map(|(backend, count)| ForeignCount { backend, count })
+            .collect();
+        Ok(OrphanList { items, foreign })
+    }
+
     /// The status of the object of a row. Without a nonce nobody can say
     /// which object is meant.
     pub(super) async fn status_of(&self, row: &SessionObject) -> Result<ObjectStatus> {
@@ -304,6 +344,7 @@ impl Lifecycle {
         let picture = Picture::read(&*self.parts.store, backend, listing).await?;
         let (found, foreign) = picture.classify(self.installation().await?);
         self.note_backend(backend, true);
+        self.memory().foreign.insert(backend.to_owned(), foreign);
         if self.parts.config.lifecycle.reconcile_dry_run {
             self.only_tell(backend, &found, foreign);
             return Ok(true);
@@ -608,7 +649,7 @@ impl Lifecycle {
                 continue;
             }
             if finding.removing_since.is_some()
-                && let Some((name, session)) = orphan_of(&key)
+                && let Some((_, name, session)) = orphan_of(&key)
             {
                 let event = NewAuditEvent::new(
                     AuditKind::SessionOrphanRemoved,
