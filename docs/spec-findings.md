@@ -38,3 +38,5 @@ takes. An entry goes when the specification says the same as the code.
 | 30 | STYP-02 | A type without its product stays in the list of types "with the reason", but the answer of `session_type.list` has no member for one. | The optional member `unavailable`. |
 | 31 | SYSD-05, STYP-02 | The product commands run in the unit of the server, and code-server is a program with a just-in-time compiler. | The unit of the server must not have `MemoryDenyWriteExecute=`. |
 | 32 | API-05, `backend.status` | A backend that does not answer is `launcher.unavailable`, but the answer has the member `available`. | It is an entry with `available` false and nine protections that are not shown. |
+| 33 | CLI-05 | A confirmation names what it destroys, but the label of a token comes only from a list that a browser may read. | `token revoke` names the id. `session delete` reads the handle only where it asks a person. |
+| 34 | CLI-03 | The layout of the credentials file is not given. | A TOML file with one token for each server address, private to its owner. A file that others can read is refused. |

@@ -31,5 +31,8 @@ toml.workspace = true
 openseat-studio-auth = { workspace = true, optional = true }
 openseat-studio-server = { workspace = true, optional = true }
 
+[dev-dependencies]
+uuid.workspace = true
+
 [lints]
 workspace = true
