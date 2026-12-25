@@ -13,7 +13,8 @@ unit under the person's own account.
 
 ## Building
 
-The toolchain is pinned in `rust-toolchain.toml`.
+The toolchain is pinned in `rust-toolchain.toml`. The build needs the
+headers of PAM (`libpam0g-dev` on Ubuntu and Debian).
 
 ```sh
 cargo build --workspace

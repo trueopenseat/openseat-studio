@@ -16,10 +16,21 @@ path = "src/main.rs"
 [dependencies]
 openseat-studio-types.workspace = true
 listenfd.workspace = true
+nix.workspace = true
+# Links the libpam of the host: the build needs `libpam0g-dev`.
+nonstick.workspace = true
+openseat-shim.workspace = true
+rustix = { workspace = true, features = ["event", "stdio"] }
+serde.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+zeroize.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+toml.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

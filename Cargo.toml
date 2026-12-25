@@ -45,6 +45,9 @@ httparse = "1"
 hyper = { version = "1", default-features = false, features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 listenfd = "1"
+# Its account lookup tells a failure of the name service from an unknown name;
+# uzers answers `None` to both.
+nix = { version = "0.32", default-features = false, features = ["user"] }
 nonstick = { version = "=0.1.2", default-features = false, features = ["link"] }
 pty-process = { version = "0.5", features = ["async"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
