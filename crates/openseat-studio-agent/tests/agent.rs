@@ -1,0 +1,714 @@
+//! The whole agent as a process, against the server's side of the channel.
+
+mod common;
+
+use common::*;
+use openseat_studio_types::agent::{
+    AgentFrame, BootstrapFile, CANARY_TOKEN, CanaryAttempt, CanaryMemory, CanaryReport, Close,
+    ExitReason, LogRing, PortListener, PtyTarget, Rotation, ServerFrame, StreamTarget,
+};
+use openseat_studio_types::api::LogLineView;
+use openseat_studio_types::id::RequestId;
+use openseat_studio_types::launcher::{Bridge, BusyProbe, BusyRule, Inject, Listen, PlanFile};
+use openseat_studio_types::secret::{AgentSecretKind, Secret};
+use openseat_studio_types::time::{Clock, SystemClock};
+use openseat_studio_types::units::Duration as Span;
+use rustix::process::Signal;
+use std::os::unix::fs::{MetadataExt, symlink};
+use std::path::Path;
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+
+/// The product, when a plan of these tests starts this program. An ordinary
+/// run of the tests passes it.
+#[test]
+fn product() {
+    run_product();
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
+}
+
+fn log(source: LogRing) -> StreamTarget {
+    StreamTarget::Log {
+        source,
+        tail_bytes: 1 << 20,
+        follow: false,
+    }
+}
+
+/// AT-SESS-11-1, AT-SESS-06-4 and AT-PRXY-04-1, the part of the agent: from
+/// the dial to the end of a session.
+#[tokio::test]
+async fn a_session_from_its_start_to_its_stop() {
+    let host = Host::new();
+    let server = host.listen();
+    let mut agent = host.start();
+    let left = host.home.join("left");
+    let mut plan = host.plan(&[("PRODUCT_LEAVES", left.to_str().unwrap())]);
+    plan.files.push(PlanFile {
+        path: host.dir.join("settings"),
+        mode: "0640".into(),
+        content: "a = 1\n".into(),
+    });
+
+    let greeting = server.accept().await;
+    assert_eq!(greeting.bearer, host.material.launch_token.expose());
+    assert_eq!(greeting.hello.session_id, host.material.session_id);
+    assert_eq!(greeting.hello.generation, 1);
+    assert_eq!(greeting.hello.handle, host.material.handle);
+    assert_eq!(greeting.hello.protocol_versions, [1]);
+    assert!(!greeting.hello.has_plan);
+    let mut channel = greeting.welcome(&welcome(true)).await;
+    channel.send(ServerFrame::Plan(Box::new(plan))).await;
+    channel.ready().await;
+
+    let credential = host.dir.join("agent.credential");
+    let secret = channel.credential.clone().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&credential).unwrap(),
+        secret.expose()
+    );
+    assert_eq!(mode(&credential), 0o600);
+    assert_eq!(mode(&host.product_socket()), 0o600);
+    assert_eq!(mode(&host.dir.join("settings")), 0o640);
+    if is_root() {
+        assert!(connect_as_other(&host.product_socket()).is_err());
+    }
+
+    let answer = channel.get(unix(&host.product_socket()), "/x").await;
+    assert!(answer.contains("GET /x HTTP/1.1"), "{answer}");
+
+    // The output of the product is in its own ring and nowhere else.
+    let mut stream = channel.open(log(LogRing::Runtime)).await.unwrap();
+    let output = read_all(&mut stream).await;
+    let lines: Vec<LogLineView> = output
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let stream_of = |text: &str| {
+        let line = lines.iter().find(|l| l.text == text);
+        line.map(|l| l.stream.as_str())
+    };
+    assert_eq!(stream_of("marked line of the product"), Some("stdout"));
+    assert_eq!(stream_of("marked error of the product"), Some("stderr"));
+    let mut stream = channel.open(log(LogRing::Agent)).await.unwrap();
+    let own = read_all(&mut stream).await;
+    assert!(own.contains("The product is ready"));
+
+    // A report of the listeners, and one of the activity.
+    let socket = host.product_socket();
+    channel
+        .frame("the socket among the listeners", |f| match f {
+            AgentFrame::Ports(p) => p
+                .listeners
+                .iter()
+                .any(|l| matches!(l, PortListener::Unix { path } if *path == socket))
+                .then_some(()),
+            _ => None,
+        })
+        .await;
+    channel
+        .frame("a report of activity", |f| match f {
+            AgentFrame::Activity(a) if a.last_stream_activity_at.is_some() => Some(()),
+            _ => None,
+        })
+        .await;
+
+    let left: i32 = std::fs::read_to_string(left)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(runs(left));
+    channel.stop().await;
+    let ended = channel.ended().await;
+    assert!(
+        ended.iter().any(|f| matches!(f, AgentFrame::Exit(e)
+            if e.signal.as_deref() == Some("SIGTERM") && e.code.is_none() && e.reason.is_none())),
+        "{ended:?}"
+    );
+    assert!(matches!(ended.last(), Some(AgentFrame::Close(c)) if c.code == "normal"));
+    assert_eq!(agent.exit().await.code(), Some(0));
+    assert!(
+        !runs(left),
+        "a process that left its parent outlived the stop"
+    );
+    assert!(!credential.exists());
+
+    for text in [own, agent.log()] {
+        assert!(!text.contains("marked"), "a line of the product: {text}");
+        assert!(!text.contains("oss_ag"), "a secret: {text}");
+    }
+}
+
+/// INV-AGNT-02, NT-AGNT-02a.
+#[tokio::test]
+async fn the_agent_does_not_run_as_root() {
+    if !is_root() {
+        eprintln!("skipped: only root can start a program as root");
+        return;
+    }
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_openseat-studio-agent"))
+        .env_clear()
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(78));
+}
+
+/// AT-SESS-11-5 and AT-SESS-11-6, the part of the agent: a lost connection
+/// comes back with the credential, and the product is not started again.
+#[tokio::test]
+async fn a_lost_connection_comes_back_and_the_product_stays() {
+    let host = Host::new();
+    let server = host.listen();
+    let mut agent = host.start();
+    let left = host.home.join("left");
+    let plan = host.plan(&[("PRODUCT_LEAVES", left.to_str().unwrap())]);
+    let mut channel = server.admit(plan.clone()).await;
+    channel.ready().await;
+    let first = std::fs::read_to_string(&left).unwrap();
+    let secret = channel.credential.clone().unwrap();
+    let last = channel.last_seq;
+    drop(channel);
+
+    // The server has not noticed the end of the old connection yet.
+    assert_eq!(server.refuse(409).await, secret.expose());
+    let greeting = server.accept().await;
+    assert_eq!(greeting.bearer, secret.expose());
+    assert!(greeting.hello.has_plan);
+    let mut channel = greeting.welcome(&welcome(false)).await;
+    channel.last_seq = last;
+    channel.ready().await;
+    // A second plan starts nothing.
+    channel.send(ServerFrame::Plan(Box::new(plan))).await;
+
+    let next = credential();
+    channel
+        .send(ServerFrame::RotateCredential(Box::new(Rotation {
+            credential: next.clone(),
+            valid_from: SystemClock.now(),
+        })))
+        .await;
+    channel
+        .frame("the acknowledgement", |f| {
+            matches!(f, AgentFrame::CredentialAck {}).then_some(())
+        })
+        .await;
+    assert_eq!(std::fs::read_to_string(&left).unwrap(), first);
+    let file = host.dir.join("agent.credential");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), next.secret.expose());
+    drop(channel);
+
+    // A revoked credential ends the session at once.
+    let left: i32 = first.trim().parse().unwrap();
+    assert!(runs(left));
+    assert_eq!(server.refuse(401).await, next.secret.expose());
+    assert_eq!(agent.exit().await.code(), Some(1));
+    assert!(!runs(left));
+}
+
+/// An agent that was started again uses the credential of its file.
+#[tokio::test]
+async fn an_agent_that_starts_again_uses_its_credential() {
+    let host = Host::new();
+    let server = host.listen();
+    let agent = host.start();
+    let mut channel = server.accept().await.welcome(&welcome(true)).await;
+    channel
+        .frame("a heartbeat", |f| {
+            matches!(f, AgentFrame::Heartbeat(_)).then_some(())
+        })
+        .await;
+    let secret = channel.credential.clone().unwrap();
+    agent.signal(Signal::KILL);
+    drop((agent, channel));
+    let _agent = host.start();
+    let greeting = server.accept().await;
+    assert_eq!(greeting.bearer, secret.expose());
+    assert!(!greeting.hello.has_plan);
+}
+
+/// AT-SESS-11-2, the part of the agent: a launch token that was replaced.
+#[tokio::test]
+async fn a_replaced_launch_token_is_read_again() {
+    let host = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let old = server.refuse(401).await;
+    assert_eq!(old, host.material.launch_token.expose());
+    let mut file = BootstrapFile::from(&host.material);
+    file.launch_token = AgentSecretKind::Launch.random().unwrap();
+    // It was read at once after the refusal, so one more is spent.
+    server.refuse(401).await;
+    host.place(&file);
+    server.refuse(401).await;
+    assert_eq!(server.refuse(401).await, file.launch_token.expose());
+}
+
+/// AT-SESS-11-4, the part of the agent: refusals after the upgrade.
+#[tokio::test]
+async fn a_refusal_in_a_close_frame_is_final() {
+    let host = Host::new();
+    let server = host.listen();
+    let mut agent = host.start();
+    let refused = Close {
+        code: "agent.wrong_session".into(),
+        reason: "no".into(),
+    };
+    server
+        .accept()
+        .await
+        .answer(ServerFrame::Close(refused))
+        .await;
+    assert_eq!(agent.exit().await.code(), Some(1));
+}
+
+/// A restart of the server: `normal` in a `close` frame is no refusal.
+#[tokio::test]
+async fn an_agent_comes_back_after_a_normal_close_and_after_silence() {
+    let host = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let mut channel = server.accept().await.welcome(&welcome(true)).await;
+    channel
+        .send(ServerFrame::Close(Close {
+            code: "normal".into(),
+            reason: "restart".into(),
+        }))
+        .await;
+    channel.ended().await;
+
+    let mut silent = welcome(false);
+    silent.heartbeat_interval = Span::parse("100ms").unwrap();
+    silent.heartbeat_misses = 2;
+    let greeting = server.accept().await;
+    // Nobody answers the heartbeats of this one.
+    let (mut reader, mut writer) = greeting.into_control();
+    openseat_studio_agent::channel::write_control(
+        &mut writer,
+        &ServerFrame::Welcome(Box::new(silent)),
+    )
+    .await
+    .unwrap();
+    let closed = within("the close of a silent connection", async {
+        loop {
+            match openseat_studio_agent::channel::read_control(&mut reader).await {
+                Ok(AgentFrame::Close(frame)) => return frame,
+                Ok(_) => {}
+                Err(error) => panic!("{error:?}"),
+            }
+        }
+    })
+    .await;
+    assert_eq!(
+        (closed.code.as_str(), closed.reason.contains("silent")),
+        ("normal", true)
+    );
+    drop((reader, writer));
+    server.accept().await;
+}
+
+/// AT-SESS-06-4: a product that ends before it is ready.
+#[tokio::test]
+async fn a_product_that_ends_is_reported_with_its_code() {
+    let host = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let mut channel = server.admit(host.plan(&[("PRODUCT_EXITS", "7")])).await;
+    let (exit, lines) = channel.exit().await;
+    assert_eq!((exit.code, exit.signal, exit.reason), (Some(7), None, None));
+    assert!(lines.contains("exit code 7"), "{lines}");
+    assert!(!lines.contains("marked"));
+    // The logs stay readable, and a new connection hears of the end again.
+    let mut stream = channel.open(log(LogRing::Runtime)).await.unwrap();
+    assert!(read_all(&mut stream).await.contains("marked error"));
+    drop(channel);
+    let mut channel = server.accept().await.welcome(&welcome(false)).await;
+    assert_eq!(channel.exit().await.0.code, Some(7));
+}
+
+#[tokio::test]
+async fn a_product_that_cannot_be_started_is_reported() {
+    for change in ["program", "directory", "file"] {
+        let host = Host::new();
+        let server = host.listen();
+        let _agent = host.start();
+        let mut plan = host.plan(&[]);
+        match change {
+            "program" => plan.command = vec!["/no/such/program".into()],
+            "directory" => plan.cwd = "/no/such/directory".into(),
+            _ => plan.files.push(PlanFile {
+                path: "/no/such/file".into(),
+                mode: "0600".into(),
+                content: String::new(),
+            }),
+        }
+        let mut channel = server.admit(plan).await;
+        let (exit, lines) = channel.exit().await;
+        assert_eq!((exit.code, exit.signal, exit.reason), (None, None, None));
+        assert!(lines.contains("/no/such"), "{change}: {lines}");
+    }
+}
+
+/// AT-TYPE-04-3, the first two cases, and the end of the readiness time.
+#[tokio::test]
+async fn a_socket_that_cannot_be_served_never_becomes_ready() {
+    let cases = ["a file", "a listener", "another owner", "no socket"];
+    for case in cases {
+        let host = Host::new();
+        let server = host.listen();
+        let socket = host.product_socket();
+        let mut plan = host.plan(&[]);
+        let mut held = None;
+        match case {
+            "a file" => std::fs::write(&socket, "kept").unwrap(),
+            "a listener" => {
+                held = Some(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+                if is_root() {
+                    std::os::unix::fs::chown(&socket, Some(PERSON), None).unwrap();
+                }
+            }
+            "another owner" => {
+                if !is_root() {
+                    eprintln!("skipped: only root can give a socket to another account");
+                    continue;
+                }
+                held = Some(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+                std::os::unix::fs::chown(&socket, Some(OTHER), None).unwrap();
+            }
+            _ => {
+                plan = host.plan(&[("PRODUCT_SILENT", "1")]);
+                plan.readiness.timeout = Span::parse("300ms").unwrap();
+            }
+        }
+        let _agent = host.start();
+        let mut channel = server.admit(plan).await;
+        let (exit, lines) = channel.exit().await;
+        assert_eq!(
+            (exit.code, exit.signal, exit.reason),
+            (None, None, Some(ExitReason::ReadinessTimeout)),
+            "{case}: {lines}"
+        );
+        assert!(case == "no socket" || socket.exists(), "{case} was removed");
+        drop(held);
+    }
+}
+
+/// AGNT-06: `not_ready` after three failures in a row and `ready` again.
+#[tokio::test]
+async fn a_product_that_stops_answering_is_not_ready_until_it_answers() {
+    let host = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let mut channel = server.admit(host.plan(&[])).await;
+    channel.ready().await;
+    std::fs::write(host.home.join("ill"), "").unwrap();
+    let detail = channel
+        .frame("not_ready", |f| match f {
+            AgentFrame::NotReady(r) => Some(r.detail.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(detail.contains("503"), "{detail}");
+    std::fs::remove_file(host.home.join("ill")).unwrap();
+    channel.ready().await;
+}
+
+/// AGNT-06: a plan that carries an agent secret starts nothing.
+#[tokio::test]
+async fn a_plan_with_an_agent_secret_is_refused() {
+    let host = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let secret = AgentSecretKind::Session.random().unwrap();
+    let left = host.home.join("left");
+    let behaviour = [
+        ("PRODUCT_LEAVES", left.to_str().unwrap()),
+        ("TOKEN", secret.expose()),
+    ];
+    let mut channel = server.admit(host.plan(&behaviour)).await;
+    let frames = channel.ended().await;
+    assert!(
+        matches!(frames.last(), Some(AgentFrame::Close(c)) if c.code == "agent.protocol_error"),
+        "{frames:?}"
+    );
+    let greeting = server.accept().await;
+    assert!(!greeting.hello.has_plan);
+    assert!(!left.exists());
+}
+
+/// AGNT-06: the backend ends the object while no server is there.
+#[tokio::test]
+async fn a_signal_to_the_agent_ends_the_product_in_order() {
+    let host = Host::new();
+    let server = host.listen();
+    let mut agent = host.start();
+    let left = host.home.join("left");
+    let plan = host.plan(&[("PRODUCT_LEAVES", left.to_str().unwrap())]);
+    let mut channel = server.admit(plan).await;
+    channel.ready().await;
+    let left: i32 = std::fs::read_to_string(left)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    drop((channel, server));
+    agent.signal(Signal::TERM);
+    assert_eq!(agent.exit().await.code(), Some(0));
+    assert!(!runs(left));
+    assert!(agent.log().contains("ended by SIGTERM"), "{}", agent.log());
+}
+
+/// INV-AGNT-06 with NT-AGNT-06a and NT-AGNT-06b.
+#[tokio::test]
+async fn streams_lead_to_the_session_and_nowhere_else() {
+    let host = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let mut channel = server.admit(host.plan(&[])).await;
+    channel.ready().await;
+    let tcp = |host: &str, port| StreamTarget::Tcp {
+        host: host.into(),
+        port,
+    };
+
+    let mine = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = mine.local_addr().unwrap().port();
+    for host in [
+        "localhost",
+        "10.0.0.5",
+        "0.0.0.0",
+        "127.0.0.2",
+        "::ffff:127.0.0.1",
+    ] {
+        let word = channel.refusal(tcp(host, port)).await;
+        assert_eq!(word, "target_not_allowed", "{host}");
+    }
+    if is_root() {
+        // The listener is root's and the session is another account.
+        assert_eq!(
+            channel.refusal(tcp("127.0.0.1", port)).await,
+            "target_not_allowed"
+        );
+    } else {
+        channel.open(tcp("127.0.0.1", port)).await.unwrap();
+    }
+    drop(mine);
+    assert_eq!(
+        channel.refusal(tcp("127.0.0.1", port)).await,
+        "connect_failed"
+    );
+
+    let outside = host.home.join("outside.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&outside).unwrap();
+    assert_eq!(channel.refusal(unix(&outside)).await, "target_not_allowed");
+    let link = host.dir.join("link.sock");
+    symlink(&outside, &link).unwrap();
+    assert_eq!(channel.refusal(unix(&link)).await, "target_not_allowed");
+    let up = host.dir.join("../home/outside.sock");
+    assert_eq!(channel.refusal(unix(&up)).await, "target_not_allowed");
+    assert_eq!(
+        channel.refusal(unix(Path::new("product.sock"))).await,
+        "bad_target"
+    );
+    assert_eq!(
+        channel.refusal(unix(&host.dir.join("none"))).await,
+        "connect_failed"
+    );
+    let ssh = StreamTarget::Ssh {
+        client_public_key: "ssh-ed25519 AAAA".into(),
+    };
+    assert_eq!(channel.refusal(ssh).await, "connect_failed");
+}
+
+/// AT-SESS-11-8, the part of the agent: the limit of open streams.
+#[tokio::test]
+async fn a_stream_above_the_limit_is_refused() {
+    let host = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let mut few = welcome(true);
+    few.limits.max_streams = 2;
+    let channel = server.accept().await.welcome(&few).await;
+    let follow = || StreamTarget::Log {
+        source: LogRing::Agent,
+        tail_bytes: 0,
+        follow: true,
+    };
+    let first = channel.open(follow()).await.unwrap();
+    let _second = channel.open(follow()).await.unwrap();
+    assert_eq!(channel.refusal(follow()).await, "limit_reached");
+    drop(first);
+    channel.open(follow()).await.unwrap();
+}
+
+/// The kind `pty`: a login shell, its size, and its end with the stream.
+#[tokio::test]
+async fn a_terminal_runs_the_login_shell() {
+    let host = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let mut channel = server.accept().await.welcome(&welcome(true)).await;
+    let id = RequestId::new();
+    let open = |term: &str| {
+        StreamTarget::Pty(PtyTarget::Open {
+            rows: 30,
+            cols: 101,
+            term: term.into(),
+        })
+    };
+    assert_eq!(channel.refusal(open("a b\n")).await, "bad_target");
+    let mut stream = channel.open_as(open("xterm-256color"), id).await.unwrap();
+    let ask = b"shopt -q login_shell && echo login=$? $TERM $PWD; stty size; echo pid=$$.\n";
+    stream.write_all(ask).await.unwrap();
+    // The terminal shows what was typed too, so the number is what tells.
+    let mut seen = String::new();
+    let pid: i32 = loop {
+        seen += &read_until(&mut stream, "\n").await;
+        let mut found = seen
+            .split("pid=")
+            .filter_map(|t| t.split_once('.')?.0.parse().ok());
+        if let Some(pid) = found.next() {
+            break pid;
+        }
+    };
+    assert!(seen.contains("30 101"), "{seen}");
+    let home = host.home.display();
+    assert!(
+        seen.contains(&format!("login=0 xterm-256color {home}")),
+        "{seen}"
+    );
+
+    let resize = |id| {
+        StreamTarget::Pty(PtyTarget::Resize {
+            resize: id,
+            rows: 40,
+            cols: 90,
+        })
+    };
+    assert_eq!(
+        channel.refusal(resize(RequestId::new())).await,
+        "connect_failed"
+    );
+    channel.open(resize(id)).await.unwrap();
+    stream.write_all(b"stty size\n").await.unwrap();
+    read_until(&mut stream, "40 90").await;
+    channel
+        .frame("terminal input", |f| match f {
+            AgentFrame::Activity(a) if a.open_streams == 1 => a.terminal_input_at,
+            _ => None,
+        })
+        .await;
+
+    drop(stream);
+    until("the end of the shell", || !runs(pid)).await;
+    let mut stream = channel.open(open("xterm")).await.unwrap();
+    stream.write_all(b"echo la''st; exit\n").await.unwrap();
+    let rest = read_all(&mut stream).await;
+    assert!(rest.contains("last"), "{rest}");
+}
+
+/// AT-PRXY-04-3, the part of the agent: a product on a port with its own
+/// secret, which the bridge presents and nobody else has.
+#[tokio::test]
+async fn the_secret_of_a_port_is_presented_by_the_bridge_alone() {
+    let host = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let port = {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    };
+    let mut plan = host.plan_on(Listen::Port(port), &[]);
+    let file = host.dir.join("bridge.secret");
+    plan.bridge = Some(Bridge {
+        secret_file: file.clone(),
+        inject: Inject::Cookie,
+        cookie_name: Some("secret".into()),
+    });
+    plan.busy_probe = Some(BusyProbe {
+        path: "/busy".into(),
+        rule: BusyRule::AnyKernelBusy,
+    });
+    let command = plan.command.join(" ");
+    let mut channel = server.admit(plan).await;
+    channel.ready().await;
+    assert_eq!(mode(&file), 0o600);
+    let secret = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(secret.len(), 64);
+    assert!(secret.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(!command.contains(&secret));
+    let target = StreamTarget::Tcp {
+        host: "127.0.0.1".into(),
+        port,
+    };
+    let answer = channel.get(target, "/x").await;
+    assert!(
+        answer.contains(&format!("Cookie: secret={secret}")),
+        "{answer}"
+    );
+    // The answer of this product is no list of kernels.
+    channel
+        .frame("an activity report", |f| match f {
+            AgentFrame::Activity(a) => a.product_busy.is_none().then_some(()),
+            _ => None,
+        })
+        .await;
+    let mut stream = channel.open(log(LogRing::Agent)).await.unwrap();
+    assert!(!read_all(&mut stream).await.contains(&secret));
+    channel.stop().await;
+    channel.ended().await;
+    until("the removal of the secret", || !file.exists()).await;
+}
+
+/// AGNT-06, the canary mode.
+#[tokio::test]
+async fn a_canary_dials_nobody_and_writes_what_it_saw() {
+    let host = Host::new();
+    let server = host.listen();
+    let mut file = BootstrapFile::from(&host.material);
+    file.launch_token = Secret::new(CANARY_TOKEN);
+    file.canary_memory_bytes = Some(3 << 20);
+    host.place(&file);
+    let agent = host.start();
+    let report = host.dir.join("canary.json");
+    until("canary.json", || report.exists()).await;
+    assert_eq!(mode(&report), 0o600);
+    let report: CanaryReport = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    assert_eq!(report.memory, CanaryMemory::Exceeded);
+    assert_eq!(report.xdg_runtime_dir, None);
+    if is_root() {
+        assert_eq!((report.uid, report.gid), (PERSON, PERSON));
+    }
+    assert!(matches!(
+        report.connect,
+        CanaryAttempt::Failed | CanaryAttempt::Succeeded
+    ));
+    assert_eq!(mode(&host.product_socket()), 0o600);
+    direct(&host.product_socket()).await.unwrap();
+
+    // Two children sleep, one of them in a session of its own.
+    let children: Vec<i32> = std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|e| e.unwrap().file_name().to_str()?.parse().ok())
+        .filter(|pid| parent_and_session(*pid).is_some_and(|(parent, _)| parent == agent.pid()))
+        .collect();
+    assert_eq!(children.len(), 2);
+    let apart = |pid: &&i32| parent_and_session(**pid).is_some_and(|(_, s)| s == **pid);
+    assert_eq!(children.iter().filter(apart).count(), 1);
+
+    let dialled = tokio::time::timeout(Duration::from_millis(200), server.accept()).await;
+    assert!(dialled.is_err(), "a canary dialled the server");
+    for pid in children {
+        let pid = rustix::process::Pid::from_raw(pid).unwrap();
+        rustix::process::kill_process(pid, Signal::KILL).unwrap();
+    }
+}
+
+fn parent_and_session(pid: i32) -> Option<(i32, i32)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    Some((fields.get(1)?.parse().ok()?, fields.get(3)?.parse().ok()?))
+}

@@ -9,6 +9,28 @@
 pub mod channel;
 
 #[cfg(feature = "session")]
+mod activity;
+#[cfg(feature = "session")]
 pub mod bootstrap;
 #[cfg(feature = "session")]
+pub mod canary;
+#[cfg(feature = "session")]
+mod files;
+#[cfg(feature = "session")]
+mod http;
+#[cfg(feature = "session")]
+mod link;
+#[cfg(feature = "session")]
+pub mod logs;
+#[cfg(feature = "session")]
+mod processes;
+#[cfg(feature = "session")]
+mod product;
+#[cfg(feature = "session")]
 pub mod session;
+#[cfg(feature = "session")]
+mod sockets;
+#[cfg(feature = "session")]
+mod streams;
+#[cfg(feature = "session")]
+mod terminal;
