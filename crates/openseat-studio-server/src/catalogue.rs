@@ -5,6 +5,7 @@
 //! the host is a fact that changes, so [`products`] looks again when a file
 //! of the product changed.
 
+pub mod mirror;
 pub mod products;
 
 use openseat_studio_types::api::{

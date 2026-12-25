@@ -243,6 +243,8 @@ impl AllowedExtension {
             && version
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'));
+        // `1.x` is a range, and the mirror holds one exact version.
+        let version_ok = version_ok && !version.split('.').any(|p| p.eq_ignore_ascii_case("x"));
         (word(publisher) && name.split('.').all(word) && version_ok).then(|| Self {
             id: id.to_owned(),
             version: version.to_owned(),
@@ -856,15 +858,21 @@ fn extensions(d: &mut Document<'_>) -> Extensions {
         }
     }
     let entries = d.texts("extensions.allow_list");
-    let allow_list: Vec<_> = entries
-        .iter()
-        .filter_map(|t| AllowedExtension::parse(t))
-        .collect();
-    if allow_list.len() != entries.len() {
-        d.wrong(
-            "extensions.allow_list",
-            "takes entries of the form \"publisher.name@1.2.3;licence_checked=true\"",
-        );
+    let mut allow_list: Vec<AllowedExtension> = Vec::new();
+    for entry in &entries {
+        let path = "extensions.allow_list";
+        match AllowedExtension::parse(entry) {
+            None => d.wrong(
+                path,
+                &format!(
+                    "has the entry \"{entry}\"; the form is \"publisher.name@1.2.3;licence_checked=true\""
+                ),
+            ),
+            Some(e) if allow_list.iter().any(|a| a.id.eq_ignore_ascii_case(&e.id)) => {
+                d.wrong(path, &format!("names the extension {} twice", e.id));
+            }
+            Some(e) => allow_list.push(e),
+        }
     }
     Extensions {
         gallery_url,

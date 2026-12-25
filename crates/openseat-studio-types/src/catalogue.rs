@@ -280,4 +280,187 @@ mod tests {
         assert_eq!(profile.memory_high().unwrap().get(), 904);
         assert!(profile.sets_a_limit());
     }
+
+    const FILE: &str = r#"
+[server]
+host = "studio.example.org"
+[content]
+domain = "sessions.example.net"
+[session_types]
+enabled = ["terminal"]
+[[profiles]]
+name = "large"
+cpu = "2"
+memory = "4GiB"
+processes = 256
+[[presets]]
+name = "team"
+base = "team-host"
+session_types = ["terminal"]
+resource_profiles = ["large"]
+"#;
+
+    /// The codes and messages of a file with one change.
+    fn faults(from: &str, to: &str) -> Vec<(ErrorCode, String)> {
+        assert!(FILE.contains(from), "{from}");
+        match crate::config::Config::parse(&FILE.replacen(from, to, 1)) {
+            Ok(_) => vec![],
+            Err(errors) => errors.into_iter().map(|e| (e.code, e.message)).collect(),
+        }
+    }
+
+    /// AT-ENVR-01-2: a preset with a fault refuses the file, and the message
+    /// names the key.
+    #[test]
+    fn a_faulty_preset_refuses_the_file() {
+        use ErrorCode::{ConfigBadValue, ConfigMissingKey, ConfigUnknownKey};
+        assert_eq!(faults("", ""), []);
+        let base = "base = \"team-host\"";
+        let types = "session_types = [\"terminal\"]";
+        let profiles = "resource_profiles = [\"large\"]";
+        let second =
+            format!("{profiles}\n[[presets]]\nname = \"team\"\n{base}\n{types}\n{profiles}");
+        let with = |more: &str| format!("{base}\n{more}");
+        for (from, to, code, key) in [
+            (base, with("colour = \"red\""), ConfigUnknownKey, "colour"),
+            (base, String::new(), ConfigMissingKey, "base"),
+            (profiles, second, ConfigBadValue, "name"),
+            (
+                types,
+                "session_types = []".into(),
+                ConfigBadValue,
+                "session_types",
+            ),
+            (
+                profiles,
+                "resource_profiles = []".into(),
+                ConfigBadValue,
+                "resource_profiles",
+            ),
+            (
+                types,
+                "session_types = [\"rstudio\"]".into(),
+                ConfigBadValue,
+                "session_types",
+            ),
+            (
+                profiles,
+                "resource_profiles = [\"huge\"]".into(),
+                ConfigBadValue,
+                "resource_profiles",
+            ),
+            (
+                base,
+                with("default_session_type = \"code-server\""),
+                ConfigBadValue,
+                "default_session_type",
+            ),
+            (
+                base,
+                with("principals = [\"team:x\"]"),
+                ConfigBadValue,
+                "principals",
+            ),
+            (
+                base,
+                with("idle_timeout = \"0s\""),
+                ConfigBadValue,
+                "idle_timeout",
+            ),
+        ] {
+            let found = faults(from, &to);
+            assert_eq!(found.len(), 1, "{to}: {found:?}");
+            assert_eq!(found[0].0, code, "{to}");
+            assert!(
+                found[0].1.contains(key) && found[0].1.contains("presets"),
+                "{}",
+                found[0].1
+            );
+        }
+    }
+
+    /// AT-ENVR-01-4: a ceiling refuses and never cuts, and a limit that does
+    /// not exist is no key.
+    #[test]
+    fn a_faulty_profile_refuses_the_file() {
+        use ErrorCode::{ConfigBadValue, ConfigUnknownKey};
+        let cpu = "cpu = \"2\"";
+        for (from, to, code) in [
+            (cpu, "", None),
+            (cpu, "cpu = \"2\"\n[limits]\nmax_cpu = \"2\"", None),
+            (cpu, "cpu = \"2\"\nio = \"1\"", Some(ConfigUnknownKey)),
+            (cpu, "cpu = \"2\"\ncpuset = \"0\"", Some(ConfigUnknownKey)),
+            (
+                cpu,
+                "cpu = \"2\"\nnetwork = \"none\"",
+                Some(ConfigUnknownKey),
+            ),
+            ("processes = 256", "processes = 15", Some(ConfigBadValue)),
+            ("\"4GiB\"", "\"4GB\"", Some(ConfigBadValue)),
+        ] {
+            // A table of its own ends the entry, so it goes to the front.
+            let found = match to.split_once("[limits]") {
+                Some((_, limits)) => faults(
+                    "[session_types]",
+                    &format!("[limits]{limits}\n[session_types]"),
+                ),
+                None => faults(from, to),
+            };
+            assert_eq!(found.first().map(|f| f.0), code, "{to}: {found:?}");
+        }
+        for limit in [
+            "max_cpu = \"1.5\"",
+            "max_memory = \"3GiB\"",
+            "max_processes = 255",
+        ] {
+            let found = faults(
+                "[session_types]",
+                &format!("[limits]\n{limit}\n[session_types]"),
+            );
+            assert_eq!(found.len(), 1, "{limit}");
+            assert_eq!(found[0].0, ConfigBadValue);
+            assert!(found[0].1.contains("limits.max_"), "{}", found[0].1);
+        }
+        let found = faults(
+            "[session_types]",
+            "[limits]\nmax_processes = 100\n[[profiles]]\nname = \"any\"\n[session_types]",
+        );
+        assert_eq!(
+            found.len(),
+            2,
+            "an absent limit is above the ceiling: {found:?}"
+        );
+    }
+
+    /// AT-TYPE-06-4 and AT-TYPE-08-6: a name that nothing has and an entry
+    /// that is not whole refuse the file.
+    #[test]
+    fn nothing_is_dropped_from_a_list_in_silence() {
+        let found = faults("enabled = [\"terminal\"]", "enabled = [\"terminl\"]");
+        assert_eq!(found[0].0, ErrorCode::ConfigBadValue);
+        assert!(found[0].1.contains("terminl"));
+        assert_eq!(faults("enabled = [\"terminal\"]", "enabled = []"), []);
+        let good = "a.b@1.0.0;licence_checked=true";
+        let list = |entries: &str| {
+            faults(
+                "[session_types]",
+                &format!("[extensions]\nallow_list = [{entries}]\n[session_types]"),
+            )
+        };
+        assert_eq!(list(&format!("\"{good}\"")), []);
+        for bad in [
+            "a.b;licence_checked=true".to_owned(),
+            "a.b@^1.0.0;licence_checked=true".into(),
+            "a.b@1.x;licence_checked=true".into(),
+            "a.b@1.0.0".into(),
+            "a.b@1.0.0;licence_checked=false".into(),
+            format!("{good}\", \"a.b@2.0.0;licence_checked=true"),
+            format!("{good}\", \"A.B@1.0.0;licence_checked=true"),
+        ] {
+            let found = list(&format!("\"{bad}\""));
+            assert_eq!(found.len(), 1, "{bad}");
+            assert_eq!(found[0].0, ErrorCode::ConfigBadValue, "{bad}");
+            assert!(found[0].1.to_lowercase().contains("a.b"), "{}", found[0].1);
+        }
+    }
 }

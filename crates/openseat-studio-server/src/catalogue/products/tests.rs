@@ -134,3 +134,15 @@ async fn much_output_is_read_in_part() {
     let answer = products.ask(&definition("code-server")).await;
     assert!(matches!(answer, Installed::Failed(..)), "{answer:?}");
 }
+
+/// The real products answer as their definitions expect.
+#[tokio::test]
+#[ignore = "needs code-server, ttyd and tmux in the search path of STUDIO_TEST_PATH"]
+async fn the_real_products_are_found() {
+    let path = std::env::var("STUDIO_TEST_PATH").unwrap();
+    let products = Products::in_path(&path);
+    for name in ["code-server", "terminal"] {
+        let answer = products.ask(&definition(name)).await;
+        assert!(matches!(answer, Installed::Ready(_)), "{answer:?}");
+    }
+}

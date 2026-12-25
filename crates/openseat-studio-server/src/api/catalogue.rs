@@ -167,8 +167,16 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use http::Request;
-    use openseat_studio_types::id::RequestId;
+    use openseat_studio_auth::Admitted;
+    use openseat_studio_auth::identity::{Accounts, ChildLookup};
+    use openseat_studio_launch::fake::FakeHost;
+    use openseat_studio_store::{SqliteStore, Store};
+    use openseat_studio_types::authz::{Caller, Credential, Scope};
+    use openseat_studio_types::config::Config;
+    use openseat_studio_types::id::{InstallationId, RequestId, UserId};
     use openseat_studio_types::ops;
+    use openseat_studio_types::time::{Clock, FakeClock, SystemClock};
+    use std::sync::Arc;
 
     fn call(query: &str) -> Call {
         let request = Request::get(format!("/api/v1/presets{query}"));
@@ -214,5 +222,134 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    async fn app(dir: &std::path::Path, host: &FakeHost) -> App {
+        let config = Config::parse(
+            r#"
+[server]
+host = "studio.example.org"
+[content]
+domain = "sessions.example.net"
+[session_types]
+enabled = ["terminal"]
+[[backends]]
+name = "local"
+kind = "systemd"
+default = true
+[[profiles]]
+name = "small"
+[[presets]]
+name = "team"
+base = "host"
+session_types = ["terminal"]
+resource_profiles = ["small"]
+"#,
+        );
+        let config = Arc::new(config.unwrap());
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let wait = Duration::from_secs(5);
+        let file = dir.join("studio.db");
+        let store = SqliteStore::open(&file, wait, clock.now());
+        let store: Arc<dyn Store> = Arc::new(store.await.unwrap());
+        let lookup = Arc::new(ChildLookup {
+            program: "/nonexistent".into(),
+            timeout: Duration::from_secs(1),
+        });
+        let accounts = Accounts::new(config.clone(), store.clone(), clock.clone(), lookup);
+        let mut backends = Backends::default();
+        let launcher = host.launcher("local", InstallationId::new());
+        backends.insert("local", Arc::new(launcher));
+        let app = App::new(config, store, clock, accounts, backends);
+        app.catalogue.assume_installed();
+        app
+    }
+
+    async fn ask(
+        app: &App,
+        id: &str,
+        name: &str,
+        administrator: bool,
+        scope: Scope,
+    ) -> Result<serde_json::Value> {
+        let caller = Caller {
+            user: UserId::new(),
+            name: "ana".into(),
+            groups: vec![],
+            administrator,
+            credential: Credential::Token {
+                scopes: [scope].into(),
+            },
+        };
+        let mut call = call("");
+        call.operation = ops::current().find(|o| o.id == id).unwrap();
+        call.path.insert("name".into(), name.into());
+        call.who = Some(Admitted {
+            caller,
+            sign_in: None,
+            token: None,
+        });
+        match answer(app, call).await? {
+            Answer::Json(body) => Ok(body),
+            _ => panic!("not JSON"),
+        }
+    }
+
+    /// The lists are for everyone who may read, and the evidence is for an
+    /// administrator with the scope for it (SIGN-16).
+    #[tokio::test]
+    async fn the_operations_answer_those_who_may_ask() {
+        let dir = std::env::temp_dir().join(format!("studio-catalogue-{}", RequestId::new()));
+        std::fs::create_dir(&dir).unwrap();
+        let host = FakeHost::new(Arc::new(FakeClock::at(SystemClock.now())));
+        let app = app(&dir, &host).await;
+        for (id, name) in [
+            ("preset.list", "team"),
+            ("session_type.list", "terminal"),
+            ("resource_profile.list", "small"),
+            ("backend.list", "local"),
+        ] {
+            let body = ask(&app, id, "", false, Scope::Read).await.unwrap();
+            assert_eq!(body["items"][0]["name"], name, "{id}");
+            let refused = ask(&app, id, "", false, Scope::Session).await;
+            assert_eq!(refused.unwrap_err().code, ErrorCode::AuthInsufficientScope);
+        }
+        for id in ["session_type.status", "backend.status"] {
+            for (administrator, scope) in [(false, Scope::Admin), (true, Scope::Read)] {
+                let refused = ask(&app, id, "terminal", administrator, scope).await;
+                assert!(refused.is_err(), "{id}");
+            }
+        }
+        let status = ask(&app, "session_type.status", "terminal", true, Scope::Admin)
+            .await
+            .unwrap();
+        assert_eq!(status["enabled"], true);
+        let on = &status["backends"][0];
+        assert_eq!(
+            (&on["backend"], &on["available"]),
+            (&"local".into(), &true.into())
+        );
+        assert_eq!(on["protections"].as_array().unwrap().len(), 9);
+        assert_eq!(on["protections"][0]["state"], "tested");
+        let unknown = ask(&app, "session_type.status", "rstudio", true, Scope::Admin).await;
+        assert_eq!(unknown.unwrap_err().code, ErrorCode::SessionTypeUnknown);
+
+        // A backend that does not answer has shown nothing.
+        host.fail("capabilities", ErrorCode::LauncherUnavailable, None);
+        let status = ask(&app, "backend.status", "", true, Scope::Admin)
+            .await
+            .unwrap();
+        let backend = &status["items"][0];
+        assert_eq!(backend["available"], false);
+        for protection in backend["protections"].as_array().unwrap() {
+            assert_eq!(protection["state"], "missing");
+            assert!(
+                protection["detail"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("not shown")
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
