@@ -536,6 +536,16 @@ impl Beside {
         assert!(error.contains(code), "{args:?}: {error}");
     }
 
+    /// A user as the server shows them to an administrator.
+    fn shown(&self, token: &str, name: &str) -> Value {
+        let (code, list, error) = self.ask(token, &["user", "list", "--name", name]);
+        assert_eq!(code, 0, "{error}");
+        let id = list["items"][0]["id"].as_str().unwrap();
+        let (code, user, error) = self.ask(token, &["user", "get", id]);
+        assert_eq!(code, 0, "{error}");
+        user
+    }
+
     /// The events of a kind, the newest first, as the server tells them.
     fn events(&self, token: &str, kind: &str) -> Vec<Value> {
         let (code, list, error) = self.ask(token, &["audit", "list", "--kind", kind]);
@@ -587,14 +597,20 @@ async fn the_server_refuses_whom_a_command_disabled() {
     );
 }
 
-/// CLI-06: the role decides at the next request to the running server, also
-/// for a token that was made before.
+/// CLI-06, and AT-ACCS-01-3 for the command: the role decides at the next
+/// request to the running server, also for a token that was made before.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_server_follows_a_role_that_a_command_changed() {
     let (beside, [ana, _]) = Beside::new("").await;
     let host = &beside.host;
     let remove = ["user", "role", "ana", "--remove", "administrator", "--json"];
     beside.refused(&remove, "role.last_administrator");
+    let denied = beside.events(&ana, "role.assigned");
+    assert_eq!(denied.len(), 1);
+    assert_eq!(denied[0]["outcome"], "denied");
+    assert_eq!(denied[0]["reason"], "role.last_administrator");
+    assert_eq!(denied[0]["actor"]["kind"], "anonymous");
+    assert_eq!(denied[0]["detail"]["via"], "command");
     let bob = host.json(&["user", "role", "bob", "--add", "administrator", "--json"]);
     assert_eq!(bob["roles"], serde_json::json!(["administrator", "user"]));
 
@@ -681,6 +697,7 @@ async fn the_server_knows_the_name_that_a_command_linked() {
     assert_eq!(logins.len(), 2);
     let old = logins.iter().find(|l| l["account_key"] == "bob").unwrap();
     let old = old["id"].as_str().unwrap();
+    assert_eq!(beside.shown(&ana, "bob"), bob);
     assert_eq!(beside.sign_in("robert", PASSWORD), 401, "it has none yet");
 
     let output = host.run(&["user", "unlink", "bob", "--identity", old]);
@@ -743,10 +760,7 @@ async fn the_server_pins_anew_what_a_command_cleared() {
     refused(clear("host", &"x".repeat(501)));
     refused(clear("other", "test"));
     assert!(beside.events(&ana, "identity.pin_cleared").is_empty());
-    let pins = || {
-        let user = beside.host.json(&["user", "enable", "bob", "--json"]);
-        user["identity_pins"].clone()
-    };
+    let pins = || beside.shown(&ana, "bob")["identity_pins"].clone();
     assert_eq!(pins()[0]["backend"], "host");
     let output = clear("host", "test");
     assert_eq!(status(&output), 0, "{}", text(&output.stderr));
