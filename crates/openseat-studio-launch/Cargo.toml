@@ -24,3 +24,7 @@ test-support = ["openseat-studio-types/test-support"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "real_host"
+required-features = ["test-support"]

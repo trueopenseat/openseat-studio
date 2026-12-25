@@ -444,6 +444,17 @@ impl<'a> Run<'a> {
                 self.launcher.start(r.clone(), material, deadline()).await,
             ))
         };
+        let deliver = async |r: &LaunchRequest| {
+            let material = Self::material(r)?;
+            let token = material.launch_token.expose().to_owned();
+            self.launcher
+                .agent_bootstrap(r.object_name.clone(), material, deadline())
+                .await
+                .step("agent_bootstrap")?;
+            Ok::<_, String>(token)
+        };
+        // Material may come before there is an object.
+        deliver(&request).await?;
         let (one, two) = tokio::join!(start(&request), start(&request));
         let (one, two) = (one?.1.step("start")?, two?.1.step("start beside it")?);
         expect(one == two, "two starts at once gave two objects")?;
@@ -464,6 +475,16 @@ impl<'a> Run<'a> {
         expect(
             placed.as_ref() == Some(&token),
             "a repeated start did not replace the material",
+        )?;
+        let token = deliver(&request).await?;
+        let placed = self
+            .subject
+            .placed_token(&request.object_name)
+            .await
+            .step("the material")?;
+        expect(
+            placed.as_ref() == Some(&token),
+            "agent_bootstrap did not replace the material",
         )?;
 
         // The same object seen from intents before, at and after its making.
@@ -622,7 +643,9 @@ impl<'a> Run<'a> {
         expect(
             left == 0,
             &format!("process_cleanup: {left} processes are left after a stop"),
-        )
+        )?;
+        // Its unit is gone, so no list names it any more.
+        self.delete(object).await
     }
 
     async fn stop_delete_idempotent(&self) -> Outcome {

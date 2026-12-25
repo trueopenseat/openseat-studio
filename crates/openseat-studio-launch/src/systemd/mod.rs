@@ -191,13 +191,9 @@ impl Launcher for SystemdLauncher {
             bootstrap: bootstrap(material),
         };
         let code = ErrorCode::LauncherStartFailed;
-        let placed = self.helper.call(ask, deadline, code).await?;
-        if placed.placement == helper::Placement::Absent {
-            return Err(Error::new(
-                code,
-                "The session has no unit for the bootstrap material.",
-            ));
-        }
+        // `absent` is no fault: without a unit there is no place for the
+        // material, and the start that follows brings it.
+        self.helper.call(ask, deadline, code).await?;
         Ok(Delivered {
             object_name: object,
             generation,

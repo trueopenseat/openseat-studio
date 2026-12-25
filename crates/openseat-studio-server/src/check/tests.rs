@@ -876,6 +876,8 @@ async fn each_fact_of_the_host_has_its_probe() {
         ("agent_version", json!("99.0.0"), "CHK-HOST-12", Problem),
         ("min_uid", json!(0), "CHK-HOST-13", Problem),
         ("max_uid", json!(2000), "CHK-HOST-13", Warning),
+        // As the package ships it: no upper limit.
+        ("max_uid", Value::Null, "CHK-HOST-13", Warning),
         (
             "canary_user_b",
             json!({"refused": "identity.no_account", "detail": ""}),

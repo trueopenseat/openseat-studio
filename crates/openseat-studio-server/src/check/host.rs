@@ -381,15 +381,24 @@ fn uid_ranges(facts: &HostFacts) -> Probe {
     let uid = |name: &str| known(facts, name).and_then(Value::as_u64);
     // A policy that cannot be read leaves its names out. One that is not there
     // gives null.
-    let (Some(min), Some(max)) = (uid("min_uid"), uid("max_uid")) else {
+    // Without a `max_uid` the helper has no upper limit.
+    let max = match known(facts, "max_uid") {
+        None if facts.facts.contains_key("max_uid") => Some(None),
+        max => max.and_then(Value::as_u64).map(Some),
+    };
+    let (Some(min), Some(max)) = (uid("min_uid"), max) else {
         return not_known(ID, "the uid range of /etc/openseat-studio/helper.toml");
     };
-    if min == 0 || min >= max {
+    let range = match max {
+        Some(max) => format!("{min} to {max}"),
+        None => format!("{min} and above"),
+    };
+    if min == 0 || max.is_some_and(|max| min >= max) {
         return Probe::problem(
             ID,
             Area::Host,
             format!(
-                "host uid ranges: the helper has {min} to {max} ({})",
+                "host uid ranges: the helper has {range} ({})",
                 ErrorCode::ConfigBadValue
             ),
             "correct min_uid and max_uid in /etc/openseat-studio/helper.toml",
@@ -399,7 +408,7 @@ fn uid_ranges(facts: &HostFacts) -> Probe {
         return not_known(ID, "the uid range of /etc/openseat-studio/pamd.toml");
     }
     match (uid("pamd_min_uid"), uid("pamd_max_uid")) {
-        (Some(a), Some(b)) if (a, b) == (min, max) => Probe::ok(
+        (Some(a), Some(b)) if (a, Some(b)) == (min, max) => Probe::ok(
             ID,
             Area::Host,
             "host uid ranges: helper and PAM broker agree",
@@ -408,13 +417,13 @@ fn uid_ranges(facts: &HostFacts) -> Probe {
             ID,
             Area::Host,
             format!(
-                "host uid ranges: the helper has {min} to {max} and the PAM broker {a} to {b}; set the same min_uid and max_uid in /etc/openseat-studio/helper.toml and /etc/openseat-studio/pamd.toml where the difference is not meant"
+                "host uid ranges: the helper has {range} and the PAM broker {a} to {b}; set the same min_uid and max_uid in /etc/openseat-studio/helper.toml and /etc/openseat-studio/pamd.toml where the difference is not meant"
             ),
         ),
         _ => Probe::ok(
             ID,
             Area::Host,
-            format!("host uid ranges: the helper has {min} to {max}, and there is no PAM broker"),
+            format!("host uid ranges: the helper has {range}, and there is no PAM broker"),
         ),
     }
 }
