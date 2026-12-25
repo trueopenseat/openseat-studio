@@ -94,7 +94,7 @@ pub struct Admitted {
 impl Admitted {
     /// What the store judges again in the transaction of a change.
     /// `administrator` says whether the change needs that role.
-    pub(crate) fn proof(&self, administrator: bool) -> Result<Proof> {
+    pub fn proof(&self, administrator: bool) -> Result<Proof> {
         let shown = match (&self.sign_in, &self.token) {
             (Some(id), _) => Shown::SignIn(*id),
             (None, Some(id)) => Shown::Token(id.clone()),

@@ -83,6 +83,7 @@ fn new_session(owner: UserId, cap: Option<u32>) -> NewSession {
         session,
         cap,
         kept: None,
+        by: None,
     }
 }
 
@@ -97,6 +98,7 @@ fn change(session: &Session, step: Step, actor: EventActor) -> SessionChange {
         object: None,
         end_content_access: None,
         revoke_agent: false,
+        by: None,
     }
 }
 
@@ -720,5 +722,54 @@ async fn a_user_who_is_disabled_or_deleted_keeps_no_session() {
     let ended = "SELECT COUNT(*) FROM audit_events
         WHERE kind = 'session.deleted' AND actor_kind = 'user'";
     assert_eq!(count(&store, ended).await, 2);
+    store.close().await;
+}
+
+/// The owner is disabled between the decision to resume and its write.
+/// Disabling does not touch a stopped session, so its version is the same.
+#[tokio::test]
+async fn a_disabled_owner_resumes_nothing() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    for name in ["ana", "root"] {
+        let (user, identity) = administrator(name);
+        store
+            .create_user(user, identity, None, vec![], NOW)
+            .await
+            .unwrap();
+    }
+    let ana = store.user_of_identity(SignInMethod::Local, "ana".to_owned());
+    let ana = ana.await.unwrap().unwrap().0.id;
+    let mut session = created(&store, ana).await;
+    for (t, why, kind) in [
+        (
+            Transition::T2,
+            Reason::CreatingSession,
+            LifecycleActor::System,
+        ),
+        (Transition::T4, Reason::Ready, LifecycleActor::Agent),
+        (
+            Transition::T6,
+            Reason::StopRequestedByUser,
+            LifecycleActor::User,
+        ),
+        (Transition::T8, Reason::Stopped, LifecycleActor::System),
+    ] {
+        session = go(&store, &session, t, why, kind).await;
+    }
+    store
+        .change_user(ana, None, UserChange::Disable, None, vec![], NOW)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.session(session.id).await.unwrap().unwrap(),
+        session,
+        "the version shows it, and this test proves nothing"
+    );
+    let step = Step::Transition(Transition::T15, reason(Reason::CreatingSession));
+    let resume = change(&session, step, person(ana));
+    let refused = store.change_session(resume, vec![], NOW).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::AccessDenied);
+    assert_eq!(store.session(session.id).await.unwrap().unwrap(), session);
     store.close().await;
 }

@@ -71,6 +71,7 @@ impl World {
             object: None,
             end_content_access: None,
             revoke_agent: false,
+            by: None,
         };
         let now = self.clock.now();
         let session = store.change_session(change, Vec::new(), now).await;
@@ -154,6 +155,7 @@ impl World {
             session: session.clone(),
             cap: None,
             kept: None,
+            by: None,
         };
         let made = self.app.store.create_session(new, Vec::new(), now).await;
         made.unwrap();

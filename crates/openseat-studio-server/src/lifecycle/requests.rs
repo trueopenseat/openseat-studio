@@ -7,7 +7,7 @@ use openseat_studio_auth::{Admitted, Origin};
 use openseat_studio_launch::{Capabilities, DynLauncher, Protection};
 use openseat_studio_proxy::Resume;
 use openseat_studio_store::model::{
-    ContentCookie, IntentChange, KeptAnswer, NewSession, ObjectChange, Page, SessionChange,
+    ContentCookie, IntentChange, KeptAnswer, NewSession, ObjectChange, Page, Proof, SessionChange,
     SessionFilter, SessionObject, Step,
 };
 use openseat_studio_types::api::{ForceDeleted, SessionView, StartSession};
@@ -242,6 +242,7 @@ impl Lifecycle {
             session: session.clone(),
             cap: self.parts.config.lifecycle.max_active_per_user,
             kept,
+            by: Some(who.proof(false)?),
         };
         let event = Asker::person(caller, from)
             .event(AuditKind::SessionLaunched, Outcome::Success)
@@ -402,7 +403,8 @@ impl Lifecycle {
     /// Records a resume, which only the owner may ask for (SOPS-04).
     pub async fn resume(&self, who: &Admitted, session: Session, from: Origin) -> Result<Session> {
         let asker = Asker::person(&who.caller, from);
-        self.resume_as(asker, (&who.caller).into(), session, from.request_id)
+        let by = Some(who.proof(false)?);
+        self.resume_as(asker, (&who.caller).into(), session, from.request_id, by)
             .await
     }
 
@@ -412,6 +414,7 @@ impl Lifecycle {
         who: Person<'_>,
         session: Session,
         request: RequestId,
+        by: Option<Proof>,
     ) -> Result<Session> {
         let id = session.id;
         let event = |outcome, session: &Session| {
@@ -425,7 +428,10 @@ impl Lifecycle {
         let mut tries = 0;
         let error = loop {
             let done = Event(event(Outcome::Success, &now));
-            match self.renew(&asker, who, &now, request, done).await {
+            match self
+                .renew(&asker, who, &now, request, by.clone(), done)
+                .await
+            {
                 Ok(Some(session)) => {
                     // A connection of the old generation ends at its next
                     // frame; its secrets are revoked already.
@@ -452,6 +458,7 @@ impl Lifecycle {
         who: Person<'_>,
         session: &Session,
         request: RequestId,
+        by: Option<Proof>,
         event: Event,
     ) -> Result<Option<Session>> {
         let actor = asker.part(session.spec.owner)?;
@@ -491,6 +498,7 @@ impl Lifecycle {
         });
         resume.end_content_access = Some(ContentCookie::RESUMED.to_owned());
         resume.revoke_agent = true;
+        resume.by = by;
         let counting = self.counting.lock().await;
         self.has_room(session.spec.owner, Some(session.id)).await?;
         let resumed = self.write(session, resume, vec![event.0]).await;
@@ -687,7 +695,9 @@ impl Resume for Lifecycle {
                 groups: &owner.external_groups,
                 administrator: owner.administrator,
             };
-            self.resume_as(asker, who, session, request).await.map(drop)
+            self.resume_as(asker, who, session, request, None)
+                .await
+                .map(drop)
         })
     }
 }

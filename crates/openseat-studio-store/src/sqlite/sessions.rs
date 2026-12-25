@@ -1,5 +1,6 @@
 //! Sessions, objects, history, start-up tails and findings.
 
+use super::sign_ins::still_admitted;
 use super::{SqliteStore, db, finish, idempotency};
 use crate::model::{
     Finding, IntentChange, NewSession, ObjectChange, Page, SessionChange, SessionFilter,
@@ -359,6 +360,22 @@ async fn change_in(
     let mut session = session_of(&row)?;
     let (state, code) = (session.state, session.reason.code);
     let resumed = matches!(change.step, Step::Transition(Transition::T15, _));
+    if let Some(by) = &change.by {
+        still_admitted(&mut *tx, by, now).await?;
+    }
+    if resumed {
+        // Disabling leaves a stopped session as it is, so its version does
+        // not show that the owner was disabled in the meantime.
+        let disabled: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM users WHERE id = ? AND disabled_at IS NOT NULL")
+                .bind(session.spec.owner.to_string())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        if disabled.is_some() {
+            return Err(Error::of(ErrorCode::AccessDenied));
+        }
+    }
     if let Step::Transition(t, reason) = change.step.clone() {
         transition(&mut *tx, &mut session, t, reason, &change, now).await?;
     } else {
@@ -492,6 +509,7 @@ pub(super) async fn end_sessions_of(
                 .into(),
             ),
             revoke_agent: t == Transition::T16,
+            by: None,
         };
         change_in(tx, change, now).await?;
         events.push(event);
@@ -535,9 +553,13 @@ impl SqliteStore {
             event,
             cap,
             kept,
+            by,
         } = new;
         Transition::T1.apply(None, event.actor.kind, s.reason.code)?;
         let mut tx = self.begin_under_lease().await?;
+        if let Some(by) = &by {
+            still_admitted(&mut tx, by, now).await?;
+        }
         if let Some(kept) = kept
             && !idempotency::keep(&mut tx, &kept, now).await?
         {

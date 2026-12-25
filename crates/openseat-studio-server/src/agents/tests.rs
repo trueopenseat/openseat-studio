@@ -74,6 +74,7 @@ impl Double {
             object: None,
             end_content_access: None,
             revoke_agent: false,
+            by: None,
         };
         let changed = self.store.change_session(change, Vec::new(), START).await;
         changed.unwrap().unwrap()
@@ -275,6 +276,7 @@ impl Host {
             session,
             cap: None,
             kept: None,
+            by: None,
         };
         self.store
             .create_session(new, Vec::new(), START)

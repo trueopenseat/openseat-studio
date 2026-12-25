@@ -637,7 +637,7 @@ async fn the_sessions_of_a_disabled_user_are_stopped() {
     let ana = world.ana.caller.user;
     world
         .store
-        .change_user(ana, None, UserChange::Disable, vec![], world.now())
+        .change_user(ana, None, UserChange::Disable, None, vec![], world.now())
         .await
         .unwrap();
     let stopping = world.session(running.id).await;
@@ -672,4 +672,37 @@ async fn the_open_flow_resumes_only_what_is_stopped() {
     );
     let events = world.events(AuditKind::SessionResumed).await;
     assert_eq!(events[0].actor.id, Some(world.ana.caller.user));
+}
+
+/// A person who was signed out after the request was admitted starts and
+/// resumes nothing.
+#[tokio::test]
+async fn an_ended_sign_in_starts_no_session() {
+    let world = World::new().await;
+    let stopped = world.running().await;
+    let stop = world.life.stop(&world.ana, stopped.clone(), origin());
+    stop.await.unwrap();
+    let stopped = world.drive(stopped.id).await;
+    assert_eq!(stopped.state, SessionState::Stopped);
+    let ana = world.ana.caller.user;
+    let end = world
+        .store
+        .end_sign_ins(ana, "sign_out".to_owned(), vec![], world.now());
+    assert_eq!(end.await.unwrap(), 1);
+    let started = world.life.start(&world.ana, request(), None, origin());
+    assert_eq!(
+        started.await.unwrap_err().code,
+        ErrorCode::AuthSessionExpired
+    );
+    let resumed = world.life.resume(&world.ana, stopped.clone(), origin());
+    assert_eq!(
+        resumed.await.unwrap_err().code,
+        ErrorCode::AuthSessionExpired
+    );
+    let page = Page {
+        after: None,
+        limit: 10,
+    };
+    let all = world.store.sessions(SessionFilter::default(), page).await;
+    assert_eq!(all.unwrap(), [stopped]);
 }

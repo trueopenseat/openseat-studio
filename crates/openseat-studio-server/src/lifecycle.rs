@@ -195,6 +195,7 @@ fn change(session: &Session, step: Step, actor: EventActor) -> SessionChange {
         object: None,
         end_content_access: None,
         revoke_agent: false,
+        by: None,
     }
 }
 

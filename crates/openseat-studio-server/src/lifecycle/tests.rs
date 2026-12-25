@@ -17,9 +17,11 @@ use openseat_studio_auth::{Admitted, Origin};
 use openseat_studio_launch::fake::{FakeHost, FakeLauncher, ListingMode};
 use openseat_studio_launch::{Launcher, LogQuery as LauncherLogs, *};
 use openseat_studio_store::SqliteStore;
-use openseat_studio_store::model::{AuditFilter, LoginIdentity, SessionObject, User};
+use openseat_studio_store::model::{
+    AuditFilter, LoginIdentity, NewSignIn, SessionObject, SignInSession, User,
+};
 use openseat_studio_store::repo::{
-    AgentCredentials as _, Audit as _, Installation as _, Sessions as _, Users as _,
+    AgentCredentials as _, Audit as _, Installation as _, Sessions as _, SignIns as _, Users as _,
 };
 use openseat_studio_types::agent::{
     AgentFrame, AgentLogSource, AgentLogStream, ExitReport, LogReport, ReadyReport,
@@ -28,8 +30,9 @@ use openseat_studio_types::api::StartSession;
 use openseat_studio_types::audit::AuditEvent;
 use openseat_studio_types::authz::{Caller, Credential};
 use openseat_studio_types::handle::ObjectName;
-use openseat_studio_types::id::{InstanceId, LoginIdentityId, RequestId, UserId};
+use openseat_studio_types::id::{InstanceId, LoginIdentityId, RequestId, SignInSessionId, UserId};
 use openseat_studio_types::identity::{LookupAnswer, PosixIdentity, SignInMethod};
+use openseat_studio_types::secret::Secret;
 use openseat_studio_types::session::{Environment, ObjectRowStatus, Transition};
 use openseat_studio_types::time::FakeClock;
 use std::path::PathBuf;
@@ -321,7 +324,32 @@ impl World {
         };
         let now = self.clock.now();
         self.store
-            .create_user(user, identity, vec![], now)
+            .create_user(user, identity, None, vec![], now)
+            .await
+            .unwrap();
+        let session = SignInSession {
+            id: who.sign_in.unwrap(),
+            user_id: caller.user,
+            method: SignInMethod::Local,
+            created_at: now,
+            auth_time: now,
+            last_active_at: now,
+            expires_at: now.plus(seconds(365 * 24 * 3600)),
+            ended_at: None,
+            end_reason: None,
+            groups: Vec::new(),
+            roles: Default::default(),
+        };
+        let sign_in = NewSignIn {
+            session,
+            id_hash: Secret::random().unwrap().hash(),
+            previous: None,
+            group_administrator: false,
+            most: 20,
+            checked: None,
+        };
+        self.store
+            .create_sign_in(sign_in, vec![], now)
             .await
             .unwrap();
         lock(&self.accounts).insert(caller.user, account(&caller.name, uid));
@@ -571,7 +599,7 @@ fn admitted(name: &str, administrator: bool) -> Admitted {
                 auth_time: Timestamp::from_millis(0),
             },
         },
-        sign_in: None,
+        sign_in: Some(SignInSessionId::new()),
         token: None,
     }
 }

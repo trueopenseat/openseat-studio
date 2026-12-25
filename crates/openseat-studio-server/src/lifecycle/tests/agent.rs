@@ -183,7 +183,7 @@ async fn the_end_of_a_generation_ends_both_secrets_of_a_rotation() {
                 let now = world.now();
                 let store = &world.store;
                 store
-                    .change_user(user, None, disable, vec![], now)
+                    .change_user(user, None, disable, None, vec![], now)
                     .await
                     .unwrap();
             }

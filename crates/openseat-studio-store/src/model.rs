@@ -357,6 +357,9 @@ pub struct NewSession {
     pub cap: Option<u32>,
     /// The answer to keep for the idempotency key of the request.
     pub kept: Option<KeptAnswer>,
+    /// Who asks. Where their sign-in or token has ended, nothing is written
+    /// and the answer is `auth.session_expired` or `auth.invalid_token`.
+    pub by: Option<Proof>,
 }
 
 /// A change of the object row of one generation. `None` leaves a column.
@@ -406,6 +409,9 @@ pub struct SessionChange {
     pub end_content_access: Option<String>,
     /// Whether every secret of an agent of the session is revoked.
     pub revoke_agent: bool,
+    /// Who asks, as in [`NewSession::by`]. With T15 a disabled owner is
+    /// `access.denied` also without it.
+    pub by: Option<Proof>,
 }
 
 /// How a session row moves.
