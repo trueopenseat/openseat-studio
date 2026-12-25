@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, any, on};
 use http::{HeaderValue, StatusCode, header};
 use openseat_studio_auth::{Admitted, Origin};
+use openseat_studio_proxy::Changed;
 use openseat_studio_types::api::Problem;
 use openseat_studio_types::authz::{Access, Target};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
@@ -180,7 +181,14 @@ async fn serve(
         };
         let mut call = Call::new(operation, request_id, who, path, head, body);
         call.studio_origin = app.config.studio_origin();
-        dispatch(&app, call).await
+        let changed = whose(&call);
+        let answer = dispatch(&app, call).await;
+        // Open connections are judged at once and not at their next check. A
+        // refused change costs only that judgement.
+        if let Some(changed) = changed {
+            app.proxy.access_changed(changed);
+        }
+        answer
     };
     let mut response = match answer.await {
         Ok(Answer::Json(body)) => axum::Json(body).into_response(),
@@ -238,6 +246,25 @@ pub async fn admit(app: &App, headers: &http::HeaderMap, origin: Origin) -> Resu
             "The sign-in cookie stands more than once.",
         )),
         (None, _) => Err(Error::of(ErrorCode::AuthSessionExpired)),
+    }
+}
+
+/// Whose open connections an operation may end.
+fn whose(call: &Call) -> Option<Changed> {
+    let id = call.path.get("id");
+    match call.operation.id {
+        "session.stop" | "session.resume" | "session.delete" | "session.force_delete" => {
+            id?.parse().ok().map(Changed::Session)
+        }
+        "user.disable"
+        | "user.delete"
+        | "user.role_assign"
+        | "user.unlink"
+        | "user.sign_in_sessions_end"
+        | "user.password_reset" => id?.parse().ok().map(Changed::User),
+        "sign_in_session.end" => id?.parse().ok().map(Changed::SignIn),
+        "password.change" => Some(Changed::User(call.who.as_ref()?.caller.user)),
+        _ => None,
     }
 }
 

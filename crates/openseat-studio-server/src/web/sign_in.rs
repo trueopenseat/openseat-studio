@@ -362,8 +362,16 @@ async fn signed_out(visit: &Visit, request: Request) -> Page {
     let cookie = visit
         .cookie()?
         .ok_or_else(|| Error::of(ErrorCode::AuthSessionExpired))?;
-    let auth = &visit.site.app.auth;
-    auth.sign_out(&cookie, everywhere, visit.origin()).await?;
+    let app = &visit.site.app;
+    let me = app.auth.admit_cookie(&cookie).await.ok();
+    app.auth
+        .sign_out(&cookie, everywhere, visit.origin())
+        .await?;
+    if let Some(me) = me {
+        // The open connections to sessions end with the sign-in.
+        app.proxy
+            .access_changed(openseat_studio_proxy::Changed::User(me.caller.user));
+    }
     let mut response = see_other("/auth/sign-in");
     clear_cookie(&mut response, SESSION_COOKIE);
     Ok(response)
