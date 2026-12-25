@@ -6,6 +6,7 @@ mod common;
 
 use common::*;
 use futures_util::{SinkExt, StreamExt};
+use openseat_studio_agent::channel::ChannelStream;
 use openseat_studio_types::agent::{AgentFrame, LogRing, PortListener, StreamTarget};
 use openseat_studio_types::launcher::{Listen, Plan};
 use openseat_studio_types::session_type::{
@@ -14,9 +15,9 @@ use openseat_studio_types::session_type::{
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio_tungstenite::client_async;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::{WebSocketStream, client_async};
 
 const SESSION_HOST: &str = "abcdefghijklmnop.content.test";
 
@@ -234,7 +235,17 @@ async fn ttyd_with_tmux_on_its_private_socket() {
         "{seen}"
     );
     // A new shell follows one that the person ended.
-    type_into(&channel, &socket, "echo la''st; exit\r", "last").await;
+    // The page can end before the last line is painted, so the file that the
+    // command leaves shows that nothing of what was typed is lost.
+    let mut page = terminal_page(&channel, &socket, "echo la''st > last.txt; exit\r").await;
+    within("the end of the page", async {
+        while let Some(Ok(_)) = page.next().await {}
+    })
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(work.join("last.txt")).unwrap(),
+        "last\n"
+    );
     until("the end of the shell", || !runs(shell)).await;
     let seen = type_into(&channel, &socket, ask, "PID=").await;
     assert_ne!(pid_in(&seen), shell);
@@ -572,9 +583,12 @@ async fn no_secret_is_seen(host: &Host, channel: &Channel, dir: &Path) {
     }
 }
 
-/// Types into the terminal of ttyd over a stream, as its page does, until
-/// the text has come and the line after it is whole. Gives what came.
-async fn type_into(channel: &Channel, socket: &Path, keys: &str, text: &str) -> String {
+/// Opens the terminal of ttyd over a stream and types, as its page does.
+async fn terminal_page(
+    channel: &Channel,
+    socket: &Path,
+    keys: &str,
+) -> WebSocketStream<ChannelStream> {
     let stream = channel.open(unix(socket)).await.unwrap();
     let mut request = "ws://localhost/ws".into_client_request().unwrap();
     let headers = request.headers_mut();
@@ -589,6 +603,13 @@ async fn type_into(channel: &Channel, socket: &Path, keys: &str, text: &str) -> 
     page.send(Message::binary(format!("0{keys}").into_bytes()))
         .await
         .unwrap();
+    page
+}
+
+/// Types until the text has come and the line after it is whole. Gives what
+/// came.
+async fn type_into(channel: &Channel, socket: &Path, keys: &str, text: &str) -> String {
+    let mut page = terminal_page(channel, socket, keys).await;
     within(text, async {
         let mut seen = String::new();
         while !seen
@@ -597,11 +618,10 @@ async fn type_into(channel: &Channel, socket: &Path, keys: &str, text: &str) -> 
         {
             match page.next().await {
                 Some(Ok(message)) => seen += &String::from_utf8_lossy(&message.into_data()),
-                // A client of tmux that has ended ends the page.
                 _ => break,
             }
         }
-        assert!(seen.contains(text), "{seen}");
+        assert!(seen.contains(text), "for {keys:?} came {seen:?}");
         seen
     })
     .await
