@@ -1,10 +1,10 @@
 use super::super::tests::{Dir, NOW, TTL};
 use super::*;
-use crate::model::{KeptAnswer, SessionChange};
-use crate::repo::{Idempotency, Installation};
+use crate::model::{KeptAnswer, LoginIdentity, SessionChange, User, UserChange};
+use crate::repo::{Idempotency, Installation, Users};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
-use openseat_studio_types::id::InstanceId;
-use openseat_studio_types::identity::IdentitySource;
+use openseat_studio_types::id::{InstanceId, LoginIdentityId};
+use openseat_studio_types::identity::{IdentitySource, SignInMethod};
 use openseat_studio_types::launcher::HomeSpec;
 use openseat_studio_types::session::{Environment, SessionSpec};
 use std::time::Duration;
@@ -636,5 +636,77 @@ async fn the_sessions_of_a_user_end_with_the_user() {
     );
     assert_eq!(now(&other).await, other);
     assert_eq!(now(&done).await, done);
+    store.close().await;
+}
+
+fn administrator(name: &str) -> (User, LoginIdentity) {
+    let user = User {
+        id: UserId::new(),
+        name: name.to_owned(),
+        display_name: None,
+        disabled_at: None,
+        external_groups: Vec::new(),
+        groups_at: None,
+        allocated_uid: None,
+        created_at: NOW,
+        row_version: 1,
+        administrator: true,
+    };
+    let identity = LoginIdentity {
+        id: LoginIdentityId::new(),
+        user_id: user.id,
+        method: SignInMethod::Local,
+        account_key: name.to_owned(),
+        posix_name_proposals: Vec::new(),
+        password_hash: None,
+        one_time_expires_at: None,
+    };
+    (user, identity)
+}
+
+/// AT-AUTH-07-7: the sessions of a user who is disabled or deleted end in
+/// the transaction of that change, and a change that is refused ends none.
+#[tokio::test]
+async fn a_user_who_is_disabled_or_deleted_keeps_no_session() {
+    let dir = Dir::new();
+    let store = leased(&dir).await;
+    let (ana, identity) = administrator("ana");
+    store
+        .create_user(ana.clone(), identity, event(AuditKind::UserCreated), NOW)
+        .await
+        .unwrap();
+    let boss = Actor::user(UserId::new());
+    let by = |kind| vec![NewAuditEvent::new(kind, boss, Outcome::Success).about(ana.id)];
+    let disable = || {
+        let events = by(AuditKind::UserDisabled);
+        store.change_user(ana.id, None, UserChange::Disable, events, NOW)
+    };
+    let delete = || store.delete_user(ana.id, boss, TTL, by(AuditKind::UserDeleted), NOW);
+    let state = |s: &Session| {
+        let (store, id) = (&store, s.id);
+        async move { store.session(id).await.unwrap().unwrap().state }
+    };
+
+    let first = created(&store, ana.id).await;
+    for refused in [disable().await.map(drop), delete().await.map(drop)] {
+        assert_eq!(refused.unwrap_err().code, ErrorCode::RoleLastAdministrator);
+        assert_eq!(state(&first).await, SessionState::Pending);
+    }
+
+    let (root, identity) = administrator("root");
+    store
+        .create_user(root, identity, event(AuditKind::UserCreated), NOW)
+        .await
+        .unwrap();
+    disable().await.unwrap();
+    assert_eq!(state(&first).await, SessionState::Deleting);
+    let second = created(&store, ana.id).await;
+    let tombstone = delete().await.unwrap();
+    assert_eq!(state(&second).await, SessionState::Deleting);
+    let entry = &tombstone.home_cleanup[0];
+    assert_eq!(entry["last_session"]["id"], second.id.to_string());
+    let ended = "SELECT COUNT(*) FROM audit_events
+        WHERE kind = 'session.deleted' AND actor_kind = 'user'";
+    assert_eq!(count(&store, ended).await, 2);
     store.close().await;
 }
