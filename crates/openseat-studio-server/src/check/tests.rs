@@ -34,6 +34,21 @@ impl Lookup for Names {
     }
 }
 
+/// The DNS of the test: the Studio host, a content domain that leads to it,
+/// one that leads elsewhere, and one that nobody answers for.
+fn resolved(name: String) -> BoxFuture<'static, content::Resolved> {
+    use content::Resolved;
+    let to = |address: [u8; 4]| Resolved::To([std::net::IpAddr::from(address)].into());
+    let answer = match name.split_once('.').map(|(_, domain)| domain) {
+        _ if name == "studio.example.com" => to([192, 0, 2, 1]),
+        Some("content.example.org") => to([192, 0, 2, 1]),
+        Some("elsewhere.example.org") => to([192, 0, 2, 9]),
+        Some("silent.example.org") => Resolved::NoAnswer,
+        _ => Resolved::Nowhere,
+    };
+    Box::pin(std::future::ready(answer))
+}
+
 fn account(name: &str, uid: u32) -> PosixIdentity {
     PosixIdentity {
         uid,
@@ -127,6 +142,7 @@ impl Host {
             catalogue,
             suffixes: SuffixList::parse(LIST),
             lookup: Arc::new(Names),
+            resolve: resolved,
             clock: fake.clock(),
             store: Ok(None),
             uid,
@@ -831,4 +847,39 @@ async fn the_dry_run_is_part_of_the_report() {
         "it writes nothing"
     );
     store.close().await;
+}
+
+/// AT-PRXY-05-5: the names of sessions have to lead where the Studio host
+/// leads, and the level stays named.
+#[tokio::test]
+async fn the_dns_of_sessions_is_asked() {
+    let host = Host::new().await;
+    for (domain, outcome, word) in [
+        ("content.example.org", ProbeOutcome::Ok, "wildcard resolves"),
+        (
+            "elsewhere.example.org",
+            ProbeOutcome::Problem,
+            "another address",
+        ),
+        (
+            "missing.example.org",
+            ProbeOutcome::Problem,
+            "does not resolve",
+        ),
+        (
+            "silent.example.org",
+            ProbeOutcome::NotAttempted,
+            "no answer",
+        ),
+    ] {
+        let config = host.config(&format!("domain = \"{domain}\"\n"), "");
+        let report = examine(&config, &host.around, true).await;
+        assert_eq!(report.outcome("CHK-ORIG-02"), outcome, "{domain}");
+        let message = report.message("CHK-ORIG-02");
+        assert!(message.contains(word), "{message}");
+        if outcome == ProbeOutcome::Problem {
+            assert!(message.contains("proxy.ladder_refused"), "{message}");
+        }
+        assert!(report.message("CHK-ORIG-01").contains("level: full"));
+    }
 }

@@ -866,7 +866,8 @@ mod tests {
                         let lock = |n| {
                             let file = dir.join(format!("{busy}-{n}"));
                             let file = std::fs::File::create(file).unwrap();
-                            file.try_lock().unwrap();
+                            // A child of another test can hold it still.
+                            let _ = file.try_lock();
                             file
                         };
                         let locks: Vec<_> = (0..60).map(lock).collect();

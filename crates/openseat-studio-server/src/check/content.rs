@@ -6,9 +6,10 @@ use super::report::{Area, Probe, with_code};
 use super::settings::certificate;
 use crate::catalogue::mirror;
 use openseat_studio_proxy::ladder::{Relation, SUFFIX_LIST};
+use openseat_studio_types::Handle;
 use openseat_studio_types::config::{Config, Level};
 use openseat_studio_types::error::ErrorCode;
-use openseat_studio_types::handle::Handle;
+use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::session::SessionState;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -121,7 +122,7 @@ async fn dns(config: &Config, domain: &str, around: &Surroundings) -> Probe {
     const FIX_WILDCARD: &str =
         "add a DNS record for the wildcard of content.domain with the address of server.host";
     let asked = async {
-        let studio = match addresses(&config.server.host).await {
+        let studio = match (around.resolve)(config.server.host.clone()).await {
             Resolved::To(studio) => studio,
             Resolved::Nowhere => return Err(format!("{} does not resolve", config.server.host)),
             Resolved::NoAnswer => return Ok(None),
@@ -149,7 +150,7 @@ async fn dns(config: &Config, domain: &str, around: &Surroundings) -> Probe {
         let count = hosts.len();
         let mut wrong = Vec::new();
         for (host, what) in hosts {
-            match addresses(&host).await {
+            match (around.resolve)(host).await {
                 Resolved::To(found) if !found.is_disjoint(&studio) => {}
                 Resolved::To(_) => wrong.push(format!("{what} resolves to another address")),
                 Resolved::Nowhere => wrong.push(format!("{what} does not resolve")),
@@ -189,7 +190,8 @@ async fn dns(config: &Config, domain: &str, around: &Surroundings) -> Probe {
     }
 }
 
-enum Resolved {
+/// What a name leads to.
+pub(super) enum Resolved {
     To(BTreeSet<IpAddr>),
     /// DNS says that there is no such name.
     Nowhere,
@@ -197,7 +199,15 @@ enum Resolved {
     NoAnswer,
 }
 
-async fn addresses(host: &str) -> Resolved {
+/// How a name is resolved. A test gives its own answers.
+pub(super) type Resolve = fn(String) -> BoxFuture<'static, Resolved>;
+
+/// Asks the resolver of this host.
+pub(super) fn addresses(host: String) -> BoxFuture<'static, Resolved> {
+    Box::pin(ask(host))
+}
+
+async fn ask(host: String) -> Resolved {
     match tokio::net::lookup_host((host, 443)).await {
         Ok(found) => {
             let found: BTreeSet<IpAddr> = found.map(|a| a.ip()).collect();

@@ -58,6 +58,7 @@ struct Surroundings {
     catalogue: Catalogue,
     suffixes: Option<SuffixList>,
     lookup: Arc<dyn Lookup>,
+    resolve: content::Resolve,
     clock: Arc<dyn Clock>,
     /// The store. `None` before the first start of a server.
     store: Result<Option<Arc<dyn Store>>>,
@@ -96,6 +97,7 @@ pub async fn run(options: Options) -> Report {
         catalogue: Catalogue::new(config.clone()),
         suffixes: SuffixList::of_this_host(),
         lookup,
+        resolve: content::addresses,
         clock: Arc::new(SystemClock),
         store: match &opened {
             Ok(Some(store)) => Ok(Some(Arc::new(store.clone()))),

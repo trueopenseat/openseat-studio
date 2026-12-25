@@ -79,7 +79,9 @@ impl Host {
         let end = Instant::now() + Duration::from_secs(30);
         loop {
             let address = std::fs::read_to_string(self.dir.join("data/serve.lock"));
-            if let Some(address) = address.ok().filter(|a| a.ends_with('\n')) {
+            // The socket of the agents is the last file that it makes.
+            let ready = self.dir.join("data/agent.sock").exists();
+            if let Some(address) = address.ok().filter(|a| ready && a.ends_with('\n')) {
                 return address.trim().to_owned();
             }
             let ended = self.server.as_mut().unwrap().try_wait().unwrap();
@@ -89,6 +91,22 @@ impl Host {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// The files of the server with their modes.
+    fn files(&self) -> Vec<(PathBuf, u32)> {
+        use std::os::unix::fs::MetadataExt;
+        let mut files = Vec::new();
+        for dir in ["data", "keys"] {
+            let dir = self.dir.join(dir);
+            files.push((dir.clone(), std::fs::metadata(&dir).unwrap().mode()));
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                files.push((entry.path(), entry.metadata().unwrap().mode()));
+            }
+        }
+        files.sort();
+        files
     }
 
     /// A token of a user that has a one-time password, made as the pages do.
@@ -216,6 +234,21 @@ fn an_unknown_key_is_named() {
     assert!(text(&output.stderr).contains("config.unknown_key"));
 }
 
+/// AT-PRXY-05-2: the level without isolation needs the key that admits it.
+#[test]
+fn the_path_level_needs_its_flag() {
+    let host = Host::new();
+    let file = std::fs::read_to_string(host.file()).unwrap();
+    let path = file.replace("domain = \"sessions.example.net\"", "level = \"path\"");
+    std::fs::write(host.file(), &path).unwrap();
+    for command in ["check", "serve"] {
+        let output = host.run(&[command]);
+        assert_eq!(status(&output), 1);
+        let shown = text(&output.stdout) + &text(&output.stderr);
+        assert!(shown.contains("config.unsafe_needs_flag"), "{shown}");
+    }
+}
+
 /// A report with a problem ends with 1, and its last line counts them.
 #[test]
 fn a_host_that_is_not_ready_ends_with_1() {
@@ -251,6 +284,7 @@ fn check_runs_beside_the_server() {
             .spawn()
             .unwrap()
     };
+    let before = host.files();
     for one in [start(), start()] {
         let output = one.wait_with_output().unwrap();
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -268,6 +302,7 @@ fn check_runs_beside_the_server() {
             format!("{address}: held by the running Studio")
         );
     }
+    assert_eq!(host.files(), before, "check makes and changes no file");
     assert!(host.server.as_mut().unwrap().try_wait().unwrap().is_none());
 }
 
@@ -325,6 +360,8 @@ async fn users_are_changed_beside_the_server_and_ask_it() {
         let body: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
         (status(&output), body, text(&output.stderr))
     };
+    let (code, me, error) = ask(&["whoami"]);
+    assert_eq!((code, &me["name"]), (0, &"ana".into()), "{error}");
     let (code, list, error) = ask(&["backend", "list"]);
     assert_eq!(
         (code, &list["items"][0]["name"]),
