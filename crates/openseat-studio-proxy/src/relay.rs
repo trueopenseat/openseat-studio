@@ -258,8 +258,8 @@ enum Step {
     Held,
 }
 
-/// Reads one hop and gives its messages to the other. `Pending` when nothing
-/// can be done for now.
+/// Reads one hop and gives its messages to the other, and says whether the
+/// other one is full now. `Pending` when nothing can be done for now.
 fn pump<A, B>(
     from: &mut Hop<A>,
     to: &mut Hop<B>,
@@ -277,6 +277,8 @@ where
             return Poll::Pending;
         }
         from.resumed_at = Instant::now();
+        // It is in the queue now, and only another turn sends it.
+        return Poll::Ready(Ok(false));
     }
     let message = match ready!(Pin::new(&mut from.ws).poll_next(cx)) {
         Some(Ok(message)) => message,
@@ -504,7 +506,9 @@ pub(crate) async fn run<B, P>(
                     return relay.close(CloseCode::Again, "overload").await;
                 }
                 if now >= relay.active_at + IDLE {
-                    return relay.close(CloseCode::Away, "idle").await;
+                    // Not 1001: the clients of Jupyter come back after 1012 and
+                    // never after 1000 or 1001.
+                    return relay.close(CloseCode::Restart, "idle").await;
                 }
                 if past(dead_at(relay.product.held.is_none(), relay.browser.heard_at()))
                     || past(dead_at(relay.browser.held.is_none(), relay.product.heard_at()))
@@ -519,5 +523,394 @@ pub(crate) async fn run<B, P>(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::DuplexStream;
+    use tokio::sync::oneshot;
+    use tokio::task::JoinHandle;
+    use tokio::time::{advance, sleep};
+    use tokio_tungstenite::tungstenite::protocol::frame::Frame;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
+
+    type Peer = WebSocketStream<DuplexStream>;
+
+    struct Rig {
+        browser: Peer,
+        product: Peer,
+        end: Option<oneshot::Sender<End>>,
+        relay: JoinHandle<()>,
+    }
+
+    const PING: Duration = Duration::from_secs(25);
+
+    /// A relay between two real WebSocket peers, over pipes of this size.
+    async fn rig(pipe: usize) -> Rig {
+        let (browser, near) = tokio::io::duplex(pipe);
+        let (product, far) = tokio::io::duplex(pipe);
+        let (end, ended) = oneshot::channel();
+        let guard = async move {
+            match ended.await {
+                Ok(end) => end,
+                Err(_) => std::future::pending().await,
+            }
+        };
+        let relay = tokio::spawn(run(near, far, Timing { ping: PING }, guard));
+        let config = WebSocketConfig::default()
+            .max_message_size(None)
+            .max_frame_size(None);
+        Rig {
+            browser: WebSocketStream::from_raw_socket(browser, Role::Client, Some(config)).await,
+            product: WebSocketStream::from_raw_socket(product, Role::Server, Some(config)).await,
+            end: Some(end),
+            relay,
+        }
+    }
+
+    /// Reads until the close frame, and gives its code and reason.
+    async fn closed(peer: &mut Peer) -> (u16, String) {
+        while let Some(message) = peer.next().await {
+            if let Message::Close(frame) = message.expect("a close frame, not an error") {
+                let frame = frame.expect("a close frame with a code");
+                return (frame.code.into(), frame.reason.to_string());
+            }
+        }
+        panic!("the connection ended without a close frame");
+    }
+
+    /// Both peers see this end.
+    async fn both_closed(rig: Rig, code: u16, reason: &str) {
+        let Rig {
+            mut browser,
+            mut product,
+            relay,
+            ..
+        } = rig;
+        let want = (code, reason.to_owned());
+        let (b, p) = tokio::join!(closed(&mut browser), closed(&mut product));
+        assert_eq!((&b, &p), (&want, &want));
+        // The peers answer the close, so nothing is left behind.
+        tokio::join!(async { while browser.next().await.is_some() {} }, async {
+            while product.next().await.is_some() {}
+        });
+        relay.await.unwrap();
+    }
+
+    fn data(kind: Data, last: bool, payload: Vec<u8>) -> Message {
+        Message::Frame(Frame::message(payload, OpCode::Data(kind), last))
+    }
+
+    /// AT-PRXY-02-2: whole messages, of the same type, in order.
+    #[tokio::test(start_paused = true)]
+    async fn messages_pass_whole_and_in_order_both_ways() {
+        let mut rig = rig(4096).await;
+        let big = Message::binary(vec![7; 300_000]);
+        let sent = [
+            Message::text("one"),
+            big.clone(),
+            Message::text(""),
+            Message::binary(vec![]),
+        ];
+        for turn in 0..2 {
+            let (from, to) = match turn {
+                0 => (&mut rig.browser, &mut rig.product),
+                _ => (&mut rig.product, &mut rig.browser),
+            };
+            let send = async {
+                for message in &sent {
+                    from.send(message.clone()).await.unwrap();
+                }
+                from.send(data(Data::Text, false, b"fra".to_vec()))
+                    .await
+                    .unwrap();
+                from.send(Message::Ping(Bytes::from_static(b"between")))
+                    .await
+                    .unwrap();
+                from.send(data(Data::Continue, true, b"gment".to_vec()))
+                    .await
+                    .unwrap();
+            };
+            let receive = async {
+                for message in &sent {
+                    assert_eq!(&to.next().await.unwrap().unwrap(), message);
+                }
+                // The ping stays on its own hop, so the message comes next.
+                assert_eq!(to.next().await.unwrap().unwrap(), Message::text("fragment"));
+            };
+            tokio::join!(send, receive);
+            assert_eq!(
+                from.next().await.unwrap().unwrap(),
+                Message::Pong(Bytes::from_static(b"between"))
+            );
+        }
+    }
+
+    /// AT-PRXY-02-3: the pings keep a quiet socket alive, and do not count
+    /// as its use.
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_socket_is_pinged_and_ends_after_thirty_minutes() {
+        let mut rig = rig(4096).await;
+        let began = Instant::now();
+        async fn pings(peer: &mut Peer) -> (u32, (u16, String)) {
+            let (mut seen, mut last) = (0, Instant::now());
+            loop {
+                match peer.next().await.unwrap().unwrap() {
+                    Message::Ping(_) => {
+                        assert!(last.elapsed() < Duration::from_secs(60));
+                        (seen, last) = (seen + 1, Instant::now());
+                    }
+                    Message::Close(Some(f)) => {
+                        return (seen, (f.code.into(), f.reason.to_string()));
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
+        let (b, p) = tokio::join!(pings(&mut rig.browser), pings(&mut rig.product));
+        assert_eq!(b, p);
+        assert_eq!(b.1, (1012, "idle".to_owned()));
+        assert!((70..=72).contains(&b.0), "{}", b.0);
+        assert_eq!(began.elapsed().as_secs(), IDLE.as_secs());
+    }
+
+    /// AT-PRXY-02-3: a peer that is not heard from for two intervals.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_answers_no_ping_is_lost() {
+        for silent in [Side::Browser, Side::Product] {
+            let rig = rig(4096).await;
+            let began = Instant::now();
+            let (mut lively, _kept) = match silent {
+                Side::Browser => (rig.product, rig.browser),
+                Side::Product => (rig.browser, rig.product),
+            };
+            assert_eq!(closed(&mut lively).await, (1011, "lost".to_owned()));
+            assert_eq!(began.elapsed(), PING * 2);
+            rig.relay.await.unwrap();
+        }
+    }
+
+    /// AT-PRXY-02-3: no traffic makes a socket older than twelve hours.
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_socket_ends_after_twelve_hours() {
+        let mut rig = rig(4096).await;
+        let began = Instant::now();
+        let mut minute = tokio::time::interval(Duration::from_secs(60));
+        let end = loop {
+            tokio::select! {
+                _ = minute.tick() => {
+                    rig.browser.send(Message::text("busy")).await.unwrap();
+                }
+                message = rig.browser.next() => match message.unwrap().unwrap() {
+                    Message::Close(frame) => break frame.unwrap(),
+                    _ => continue,
+                },
+                message = rig.product.next() => { message.unwrap().unwrap(); }
+            }
+        };
+        assert_eq!((end.code.into(), end.reason.as_str()), (1012, "lifetime"));
+        assert_eq!(began.elapsed().as_secs(), LIFETIME.as_secs());
+    }
+
+    /// AT-PRXY-02-5: too much, sent in fragments.
+    #[tokio::test(start_paused = true)]
+    async fn a_message_over_the_limit_closes_both_hops() {
+        let Rig {
+            mut browser,
+            mut product,
+            relay,
+            ..
+        } = rig(1 << 20).await;
+        let send = async {
+            let part = vec![0; LIMIT / 2];
+            for (kind, part) in [
+                (Data::Binary, part.clone()),
+                (Data::Continue, part),
+                (Data::Continue, vec![0]),
+            ] {
+                // The relay may have ended the hop by the last of them.
+                let _ = browser.send(data(kind, false, part)).await;
+            }
+            closed(&mut browser).await
+        };
+        let (b, p) = tokio::join!(send, async {
+            // Not a part of the message, only the close.
+            match product.next().await.unwrap().unwrap() {
+                Message::Close(Some(frame)) => u16::from(frame.code),
+                other => panic!("{other:?}"),
+            }
+        });
+        assert_eq!((b.0, p), (1009, 1009));
+        drop((browser, product));
+        relay.await.unwrap();
+    }
+
+    /// AT-PRXY-02-5: what breaks the protocol, byte by byte.
+    #[tokio::test(start_paused = true)]
+    async fn a_broken_frame_closes_both_hops_with_its_code() {
+        // Masked with zeros, so the payload stands as it is.
+        for (bytes, code) in [
+            (&[0x81, 0x82, 0, 0, 0, 0, 0xc3, 0x28][..], 1007),
+            (&[0x83, 0x80, 0, 0, 0, 0], 1002),
+            (&[0xc1, 0x81, 0, 0, 0, 0, b'a'], 1002),
+            // An unmasked frame of a client.
+            (&[0x81, 0x01, b'a'], 1002),
+            // A continuation of nothing.
+            (&[0x80, 0x80, 0, 0, 0, 0], 1002),
+        ] {
+            let mut rig = rig(4096).await;
+            rig.browser.get_mut().write_all(bytes).await.unwrap();
+            let (b, p) = tokio::join!(closed(&mut rig.browser), closed(&mut rig.product));
+            assert_eq!((b.0, p.0), (code, code), "{bytes:?}");
+        }
+    }
+
+    /// AT-PRXY-02-5: nobody takes the messages of one direction.
+    #[tokio::test(start_paused = true)]
+    async fn a_direction_that_does_not_drain_closes_as_overloaded() {
+        let Rig {
+            mut browser,
+            product,
+            relay,
+            ..
+        } = rig(4096).await;
+        let chunk = Message::binary(vec![1; 1 << 20]);
+        let mut sent = 0;
+        // The relay stops reading at its bound, so sending stands still.
+        while timeout(Duration::from_secs(1), browser.send(chunk.clone()))
+            .await
+            .is_ok()
+        {
+            sent += 1;
+            assert!(sent < 20, "the relay takes without a bound");
+        }
+        assert!(sent >= 14, "{sent}");
+        let began = Instant::now();
+        assert_eq!(closed(&mut browser).await, (1013, "overload".to_owned()));
+        assert!(began.elapsed() <= STALL);
+        drop(product);
+        relay.await.unwrap();
+    }
+
+    /// A slow reader is not an overload: every message arrives, in order.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_reader_gets_everything() {
+        let Rig {
+            mut browser,
+            mut product,
+            end: _end,
+            relay: _relay,
+        } = rig(64 * 1024).await;
+        const COUNT: usize = 40;
+        let send = async {
+            for n in 0..COUNT {
+                let mut payload = vec![0; 1 << 20];
+                payload[0] = n as u8;
+                browser.send(Message::binary(payload)).await.unwrap();
+            }
+        };
+        let receive = async {
+            let mut next = 0;
+            while next < COUNT {
+                sleep(Duration::from_secs(2)).await;
+                if let Message::Binary(got) = product.next().await.unwrap().unwrap() {
+                    assert_eq!(usize::from(got[0]), next);
+                    next += 1;
+                }
+            }
+        };
+        tokio::join!(send, receive);
+    }
+
+    /// AT-PRXY-06-3: the end of the access, and the stop of the Studio.
+    #[tokio::test(start_paused = true)]
+    async fn the_guard_ends_both_hops() {
+        for (end, code, reason) in [
+            (End::Revoked, 1008, "revocation"),
+            (End::Restart, 1012, "restart"),
+        ] {
+            let mut rig = rig(4096).await;
+            rig.end.take().unwrap().send(end).unwrap();
+            both_closed(rig, code, reason).await;
+        }
+    }
+
+    /// Bytes of a peer that wait when the access ends are not delivered.
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_delivered_after_a_revocation() {
+        let mut rig = rig(4096).await;
+        rig.browser.send(Message::text("late")).await.unwrap();
+        rig.end.take().unwrap().send(End::Revoked).unwrap();
+        // The message and the end wait together at the first turn.
+        match rig.product.next().await.unwrap().unwrap() {
+            Message::Close(Some(frame)) => assert_eq!(u16::from(frame.code), 1008),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What was sent before a close arrives before the close, which passes on
+    /// with a clean code.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_passes_on_behind_the_messages() {
+        for (code, expected) in [
+            (1000, 1000),
+            (1001, 1001),
+            (1011, 1011),
+            (3000, 1000),
+            (4001, 1000),
+        ] {
+            let mut rig = rig(4096).await;
+            rig.product.send(Message::text("last words")).await.unwrap();
+            let frame = CloseFrame {
+                code: code.into(),
+                reason: "bye".into(),
+            };
+            rig.product.close(Some(frame)).await.unwrap();
+            assert_eq!(
+                rig.browser.next().await.unwrap().unwrap(),
+                Message::text("last words")
+            );
+            assert_eq!(closed(&mut rig.browser).await, (expected, "bye".to_owned()));
+        }
+        // A close without a code stays one that says nothing.
+        let mut rig = rig(4096).await;
+        rig.product.close(None).await.unwrap();
+        assert_eq!(closed(&mut rig.browser).await, (1000, String::new()));
+    }
+
+    /// AT-PRXY-02-5: 1006 is never sent. A peer that vanishes is told as an
+    /// end of its own.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_vanishes_is_told_to_the_other() {
+        let mut one = rig(4096).await;
+        drop(one.product);
+        assert_eq!(closed(&mut one.browser).await.0, 1011);
+        let mut two = rig(4096).await;
+        drop(two.browser);
+        assert_eq!(closed(&mut two.product).await.0, 1001);
+    }
+
+    /// A peer that ignores the close does not hold the relay.
+    #[tokio::test(start_paused = true)]
+    async fn an_ignored_close_ends_in_bounded_time() {
+        let mut rig = rig(4096).await;
+        rig.end.take().unwrap().send(End::Revoked).unwrap();
+        let began = Instant::now();
+        rig.relay.await.unwrap();
+        assert!(began.elapsed() <= CLOSE_WAIT * 2);
+        advance(Duration::ZERO).await;
+    }
+
+    #[test]
+    fn a_reason_shows_no_token_and_fits_a_close_frame() {
+        assert_eq!(clean_reason("kernel\r\n died\u{7}"), "kernel died");
+        assert_eq!(clean_reason("bad token=abc"), "");
+        assert_eq!(clean_reason("see abcdefghijklmnopqrstuvwx"), "");
+        let long = "ä ".repeat(100);
+        let clean = clean_reason(&long);
+        assert!(clean.len() <= REASON && long.starts_with(&clean));
     }
 }

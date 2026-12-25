@@ -209,3 +209,185 @@ impl ContentCookies for SqliteStore {
         Box::pin(self.access(query))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{Dir, NOW};
+    use super::*;
+    use openseat_studio_types::Handle;
+    use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
+    use openseat_studio_types::secret::Secret;
+    use std::time::Duration;
+
+    const USER: &str = "01900000-0000-7000-8000-000000000001";
+    const SIGN_IN: &str = "01900000-0000-7000-8000-000000000002";
+    const SESSION: &str = "01900000-0000-7000-8000-000000000003";
+    const HANDLE: &str = "abcdefgh234567ab";
+
+    /// A user with a sign-in session that lives for an hour, and a session.
+    async fn seeded(dir: &Dir) -> SqliteStore {
+        let store = dir.open().await.unwrap();
+        let (now, end) = (NOW.millis(), NOW.plus(Duration::from_secs(3600)).millis());
+        let spec = serde_json::json!({
+            "owner": USER, "session_type": "code-server",
+            "environment": {"kind": "preset", "name": "python"},
+            "resource_profile": "small", "backend": "host",
+            "identity_source": "host", "home": {"kind": "user"},
+        });
+        let sql = format!(
+            "INSERT INTO users (id, name, created_at, row_version) VALUES ('{USER}', 'ana', {now}, 1);
+             INSERT INTO sign_in_sessions (id, id_hash, user_id, method, created_at, auth_time,
+                 last_active_at, expires_at, groups, roles)
+             VALUES ('{SIGN_IN}', 'h', '{USER}', 'local', {now}, {now}, {now}, {end}, '[]', '[]');
+             INSERT INTO sessions (id, owner_id, spec, backend, handle, state, state_reason,
+                 generation, intent, intent_attempts, created_at, state_changed_at, row_version)
+             VALUES ('{SESSION}', '{USER}', '{spec}', 'host', '{HANDLE}', 'running',
+                 '{{\"code\":\"ready\",\"detail\":\"\"}}', 1, 'none', 0, {now}, {now}, 1);"
+        );
+        store.seed(Box::leak(sql.into_boxed_str())).await.unwrap();
+        store
+    }
+
+    fn cookie(hash: SecretHash, life: u64) -> ContentCookie {
+        ContentCookie {
+            id_hash: hash,
+            user_id: UserId::parse(USER).unwrap(),
+            session_id: SessionId::parse(SESSION).unwrap(),
+            generation: 1,
+            sign_in_session_id: SignInSessionId::parse(SIGN_IN).unwrap(),
+            created_at: NOW,
+            expires_at: NOW.plus(Duration::from_secs(life)),
+            revoked_at: None,
+            revoked_cause: None,
+        }
+    }
+
+    fn opened() -> Events {
+        vec![NewAuditEvent::new(
+            AuditKind::SessionOpened,
+            Actor::SYSTEM,
+            Outcome::Success,
+        )]
+    }
+
+    fn query(handle: &str, cookie: Option<SecretHash>) -> ContentQuery {
+        ContentQuery {
+            handle: Handle::parse(handle).unwrap(),
+            cookie,
+        }
+    }
+
+    async fn events(store: &SqliteStore) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM audit_events")
+            .fetch_one(&store.readers)
+            .await
+            .unwrap()
+    }
+
+    /// AT-PRXY-06-7: the cookie ends with the sign-in session, or before it.
+    #[tokio::test]
+    async fn a_cookie_lives_no_longer_than_its_sign_in() {
+        let dir = Dir::new();
+        let store = seeded(&dir).await;
+        for (life, left) in [(7200, 3600), (60, 60)] {
+            let hash = Secret::random().unwrap().hash();
+            let end = store
+                .create_content_cookie(cookie(hash, life), opened(), NOW)
+                .await
+                .unwrap();
+            assert_eq!(end, Some(NOW.plus(Duration::from_secs(left))));
+            let access = store
+                .content_access(query(HANDLE, Some(hash)))
+                .await
+                .unwrap();
+            assert_eq!(access.cookie.unwrap().expires_at, end.unwrap());
+            assert_eq!(access.sign_in.unwrap().id.to_string(), SIGN_IN);
+            assert_eq!(access.user.unwrap().name, "ana");
+            assert_eq!(access.session.unwrap().id.to_string(), SESSION);
+        }
+        assert_eq!(events(&store).await, 2);
+    }
+
+    /// AT-PRXY-06-4: no cookie and no event behind a sign-out.
+    #[tokio::test]
+    async fn an_ended_sign_in_gives_no_cookie() {
+        let dir = Dir::new();
+        let store = seeded(&dir).await;
+        let hash = Secret::random().unwrap().hash();
+        let late = NOW.plus(Duration::from_secs(3600));
+        let end = store
+            .create_content_cookie(cookie(hash, 9000), opened(), late)
+            .await;
+        assert_eq!(end.unwrap(), None);
+        store
+            .seed("UPDATE sign_in_sessions SET ended_at = 1, end_reason = 'sign_out'")
+            .await
+            .unwrap();
+        let end = store
+            .create_content_cookie(cookie(hash, 60), opened(), NOW)
+            .await;
+        assert_eq!(end.unwrap(), None);
+        let access = store
+            .content_access(query(HANDLE, Some(hash)))
+            .await
+            .unwrap();
+        assert!(access.cookie.is_none());
+        assert_eq!(events(&store).await, 0);
+    }
+
+    /// AT-PRXY-06-6: the row of a port host is no cookie of a session host.
+    #[tokio::test]
+    async fn what_is_not_there_is_none() {
+        let dir = Dir::new();
+        let store = seeded(&dir).await;
+        let hash = Secret::random().unwrap().hash();
+        store
+            .create_content_cookie(cookie(hash, 60), Vec::new(), NOW)
+            .await
+            .unwrap();
+        let access = store
+            .content_access(query("bbbbbbbbbbbbbbbb", Some(hash)))
+            .await
+            .unwrap();
+        assert!(access.session.is_none() && access.cookie.is_some());
+        let access = store.content_access(query(HANDLE, None)).await.unwrap();
+        assert!(access.session.is_some() && access.cookie.is_none() && access.user.is_none());
+        store
+            .seed("UPDATE content_cookies SET host_form = 'port', port = 3000")
+            .await
+            .unwrap();
+        let access = store
+            .content_access(query(HANDLE, Some(hash)))
+            .await
+            .unwrap();
+        assert!(access.cookie.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_administrator_is_known_by_the_role_of_now() {
+        let dir = Dir::new();
+        let store = seeded(&dir).await;
+        let hash = Secret::random().unwrap().hash();
+        store
+            .create_content_cookie(cookie(hash, 60), Vec::new(), NOW)
+            .await
+            .unwrap();
+        for (sql, expected) in [
+            (
+                "INSERT INTO user_roles (user_id, role) SELECT id, 'user' FROM users",
+                false,
+            ),
+            (
+                "INSERT INTO user_roles (user_id, role) SELECT id, 'administrator' FROM users",
+                true,
+            ),
+        ] {
+            store.seed(sql).await.unwrap();
+            let access = store
+                .content_access(query(HANDLE, Some(hash)))
+                .await
+                .unwrap();
+            assert_eq!(access.user.unwrap().administrator, expected);
+        }
+    }
+}

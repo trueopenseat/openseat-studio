@@ -1,0 +1,795 @@
+// Adapted from the Hub, `crates/openseat-proxy/tests/common/mod.rs` at
+// 4689afc401cec0114899cb0c1bb891bb3dc08c6b.
+
+//! A proxy behind a real HTTP server on a loopback port, a store in a file,
+//! and a product that answers on the streams of a fake agent.
+
+#![allow(dead_code)] // Each test file uses a part of it.
+
+use http_body_util::{BodyExt, Full};
+use openseat_studio_proxy::framing::Guarded;
+use openseat_studio_proxy::host::Label;
+use openseat_studio_proxy::{
+    Body, ByteStream, Channels, Opening, Parts, Peer, Proxy, Resume, Ticket, seal_refusal,
+};
+use openseat_studio_store::model::AuditFilter;
+use openseat_studio_store::{SqliteStore, Store};
+use openseat_studio_types::agent::{StreamOpen, StreamTarget};
+use openseat_studio_types::config::Config;
+use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::id::{RequestId, SessionId, SignInSessionId, UserId};
+use openseat_studio_types::launcher::BoxFuture;
+use openseat_studio_types::secret::Secret;
+use openseat_studio_types::session::Session;
+use openseat_studio_types::time::{Clock, FakeClock};
+use openseat_studio_types::{Handle, Timestamp};
+use std::io;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::net::{TcpListener, TcpStream};
+
+pub const DOMAIN: &str = "sessions.example.org";
+pub const STUDIO: &str = "studio.example.com";
+pub const NOW: Timestamp = Timestamp::from_millis(1_800_000_000_000);
+
+// ---------------------------------------------------------------------------
+// The product.
+
+/// One request as the product received it.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub head: String,
+    pub body: Vec<u8>,
+}
+
+impl Seen {
+    pub fn header(&self, name: &str) -> Option<String> {
+        let mut found = self.headers(name);
+        assert!(found.len() <= 1, "{name} was sent {} times", found.len());
+        found.pop()
+    }
+
+    pub fn headers(&self, name: &str) -> Vec<String> {
+        self.head
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim().to_owned())
+            .collect()
+    }
+
+    pub fn request_line(&self) -> &str {
+        self.head.lines().next().unwrap_or("")
+    }
+}
+
+/// How the fake agent and its product behave.
+#[derive(Clone, Debug, Default)]
+pub struct Manner {
+    /// The agent refuses each stream with this code.
+    pub refuse: Option<ErrorCode>,
+    /// The agent never answers.
+    pub hang: bool,
+    /// The whole answer of the product to any request, instead of its own.
+    pub answer: Option<Vec<u8>>,
+}
+
+/// A fake agent with a fake product. What the product does depends on the
+/// path; every other path gives `200` with `hello`, or the body sent.
+#[derive(Default)]
+pub struct Product {
+    pub seen: Mutex<Vec<Seen>>,
+    /// The streams that were asked for.
+    pub opened: Mutex<Vec<(SessionId, StreamOpen)>>,
+    /// The streams that are open now.
+    pub open: AtomicUsize,
+    pub manner: Mutex<Manner>,
+}
+
+impl Product {
+    pub fn last(&self) -> Seen {
+        self.seen.lock().unwrap().last().expect("a request").clone()
+    }
+    pub fn count(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+}
+
+pub struct Agents(pub Arc<Product>);
+
+impl Channels for Agents {
+    fn open(
+        &self,
+        session: SessionId,
+        open: StreamOpen,
+    ) -> BoxFuture<'_, Result<Box<dyn ByteStream>>> {
+        let product = Arc::clone(&self.0);
+        Box::pin(async move {
+            product.opened.lock().unwrap().push((session, open));
+            let manner = product.manner.lock().unwrap().clone();
+            if manner.hang {
+                std::future::pending::<()>().await;
+            }
+            if let Some(code) = manner.refuse {
+                return Err(Error::of(code));
+            }
+            let (ours, theirs) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(async move {
+                product.open.fetch_add(1, Ordering::SeqCst);
+                let _ = serve_product(theirs, &product, manner.answer).await;
+                product.open.fetch_sub(1, Ordering::SeqCst);
+            });
+            Ok(Box::new(ours) as Box<dyn ByteStream>)
+        })
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+async fn more(stream: &mut DuplexStream, buf: &mut Vec<u8>) -> io::Result<()> {
+    let mut chunk = [0u8; 4096];
+    match stream.read(&mut chunk).await? {
+        0 => Err(io::ErrorKind::UnexpectedEof.into()),
+        n => {
+            buf.extend_from_slice(&chunk[..n]);
+            Ok(())
+        }
+    }
+}
+
+async fn read_request(stream: &mut DuplexStream) -> io::Result<Seen> {
+    let mut buf = Vec::new();
+    let end = loop {
+        if let Some(end) = find(&buf, b"\r\n\r\n") {
+            break end + 4;
+        }
+        more(stream, &mut buf).await?;
+    };
+    let mut rest = buf.split_off(end);
+    let mut seen = Seen {
+        head: String::from_utf8_lossy(&buf).into_owned(),
+        body: Vec::new(),
+    };
+    if let Some(length) = seen.header("content-length") {
+        let length: usize = length.parse().unwrap();
+        while rest.len() < length {
+            more(stream, &mut rest).await?;
+        }
+        seen.body = rest;
+    } else if seen.header("transfer-encoding").is_some() {
+        loop {
+            while find(&rest, b"\r\n").is_none() {
+                more(stream, &mut rest).await?;
+            }
+            let line = find(&rest, b"\r\n").unwrap();
+            let size = std::str::from_utf8(&rest[..line]).unwrap().trim();
+            let size = usize::from_str_radix(size, 16).unwrap();
+            rest.drain(..line + 2);
+            while rest.len() < size + 2 {
+                more(stream, &mut rest).await?;
+            }
+            if size == 0 {
+                assert_eq!(&rest[..2], b"\r\n", "no trailer may arrive");
+                break;
+            }
+            seen.body.extend_from_slice(&rest[..size]);
+            rest.drain(..size + 2);
+        }
+    }
+    Ok(seen)
+}
+
+async fn serve_product(
+    mut stream: DuplexStream,
+    product: &Product,
+    answer: Option<Vec<u8>>,
+) -> io::Result<()> {
+    let request = read_request(&mut stream).await?;
+    product.seen.lock().unwrap().push(request.clone());
+    if let Some(answer) = answer {
+        stream.write_all(&answer).await?;
+        let mut rest = Vec::new();
+        return stream.read_to_end(&mut rest).await.map(drop);
+    }
+    if request.header("upgrade").is_some() {
+        return serve_socket(stream, &request).await;
+    }
+    let path = request.request_line().split(' ').nth(1).unwrap_or("/");
+    match path {
+        "/silent" | "/stream" => {
+            if path == "/stream" {
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst\r\n",
+                    )
+                    .await?;
+            }
+            let mut rest = Vec::new();
+            stream.read_to_end(&mut rest).await.map(drop)
+        }
+        // Sends without end and does not care who listens.
+        "/flood" => {
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .await?;
+            let chunk = format!("4000\r\n{}\r\n", "x".repeat(0x4000));
+            loop {
+                stream.write_all(chunk.as_bytes()).await?;
+            }
+        }
+        "/die-early" => Ok(()),
+        "/die-late" => {
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789")
+                .await
+        }
+        "/cookies" => {
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\
+                      Set-Cookie: app=1; Domain=sessions.example.org; Path=/; HttpOnly\r\n\
+                      Set-Cookie: plain=2\r\n\
+                      Set-Cookie: __Host-openseat_studio_content=stolen; Path=/; Secure\r\n\
+                      Cache-Control: public, max-age=60\r\n\
+                      X-OpenSeat-Studio-Request-Id: forged\r\n\
+                      Connection: close, X-Private\r\n\
+                      X-Private: secret\r\n\
+                      X-App: kept\r\n\r\nok",
+                )
+                .await
+        }
+        _ => {
+            let body = match &request.body[..] {
+                b"" => b"hello",
+                sent => sent,
+            };
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            stream.write_all(head.as_bytes()).await?;
+            stream.write_all(body).await
+        }
+    }
+}
+
+/// Echoes messages. On `/drop` the product ends without a close frame at the
+/// first message.
+async fn serve_socket(mut stream: DuplexStream, request: &Seen) -> io::Result<()> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+    let key = request.header("sec-websocket-key").unwrap();
+    let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
+    let protocol = request
+        .header("sec-websocket-protocol")
+        .and_then(|p| p.split(',').next().map(|p| p.trim().to_owned()))
+        .map_or_else(String::new, |p| format!("Sec-WebSocket-Protocol: {p}\r\n"));
+    let head = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Accept: {accept}\r\n{protocol}Set-Cookie: ws=1; Domain=example.org\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await?;
+    let dies = request.request_line().contains("/drop");
+    let mut socket = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+    while let Some(Ok(message)) = socket.next().await {
+        if dies {
+            return Ok(());
+        }
+        if message.is_text() || message.is_binary() {
+            let _ = socket.send(message).await;
+        }
+    }
+    Ok(())
+}
+
+struct NoResume;
+
+impl Resume for NoResume {
+    fn resume_for_open(&self, _: SessionId, _: RequestId) -> BoxFuture<'_, Result<()>> {
+        Box::pin(std::future::ready(Err(Error::unfinished("A resume"))))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The Studio.
+
+pub struct Studio {
+    pub proxy: Arc<Proxy>,
+    pub store: SqliteStore,
+    pub clock: Arc<FakeClock>,
+    pub product: Arc<Product>,
+    pub addr: SocketAddr,
+    dir: PathBuf,
+}
+
+impl Drop for Studio {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub struct Person {
+    pub id: UserId,
+    pub sign_in: SignInSessionId,
+}
+
+pub struct Running {
+    pub id: SessionId,
+    pub handle: Handle,
+}
+
+impl Running {
+    pub fn host(&self) -> String {
+        format!("{}.{DOMAIN}", self.handle)
+    }
+    pub fn origin(&self) -> String {
+        format!("https://{}", self.host())
+    }
+    pub fn label(&self) -> Label {
+        Label::session(self.handle.clone())
+    }
+}
+
+/// The usual Studio, on port 443 as the browser sees it.
+pub async fn studio() -> Studio {
+    studio_with("").await
+}
+
+pub async fn studio_with(content: &str) -> Studio {
+    studio_at(443, content).await
+}
+
+pub async fn studio_at(port: u16, content: &str) -> Studio {
+    let config = Config::parse(&format!(
+        "[server]\nhost = \"{STUDIO}\"\npublic_port = {port}\n[content]\ndomain = \"{DOMAIN}\"\n{content}"
+    ))
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("studio-proxy-{}", RequestId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    let store = SqliteStore::open(&dir.join("studio.db"), Duration::from_secs(5), NOW)
+        .await
+        .unwrap();
+    let clock = Arc::new(FakeClock::at(NOW));
+    let product = Arc::new(Product::default());
+    let proxy = Arc::new(Proxy::new(Parts {
+        config: Arc::new(config),
+        store: Arc::new(store.clone()),
+        clock: Arc::clone(&clock) as Arc<dyn Clock>,
+        channels: Arc::new(Agents(Arc::clone(&product))),
+        lifecycle: Arc::new(NoResume),
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(accept(listener, Arc::clone(&proxy)));
+    Studio {
+        proxy,
+        store,
+        clock,
+        product,
+        addr,
+        dir,
+    }
+}
+
+/// The part of the server that the proxy needs around it.
+async fn accept(listener: TcpListener, proxy: Arc<Proxy>) {
+    while let Ok((stream, address)) = listener.accept().await {
+        let proxy = Arc::clone(&proxy);
+        tokio::spawn(async move {
+            let (guarded, framing) = Guarded::new(stream);
+            let handler = hyper::service::service_fn(move |request: http::Request<_>| {
+                let peer = Peer {
+                    address,
+                    request_id: RequestId::new(),
+                    server_name: None,
+                    framing: framing.clone(),
+                };
+                let proxy = Arc::clone(&proxy);
+                async move {
+                    let request = request
+                        .map(|body: hyper::body::Incoming| body.map_err(Into::into).boxed_unsync());
+                    let id = peer.request_id;
+                    let answer = proxy.handle(peer, request).await;
+                    Ok::<_, std::convert::Infallible>(answer.unwrap_or_else(|e| refusal(&e, id)))
+                }
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .half_close(false)
+                .max_buf_size(1 << 20)
+                .serve_connection(hyper_util::rt::TokioIo::new(guarded), handler)
+                .with_upgrades()
+                .await;
+        });
+    }
+}
+
+fn refusal(error: &Error, id: RequestId) -> http::Response<Body> {
+    let body = serde_json::json!({"code": error.code, "request_id": id}).to_string();
+    let body = Full::new(body.into()).map_err(|never| match never {});
+    let mut response = http::Response::new(body.boxed_unsync());
+    *response.status_mut() = error.http_status().try_into().unwrap();
+    seal_refusal(response.headers_mut());
+    response
+}
+
+impl Studio {
+    pub async fn seed(&self, sql: String) {
+        self.store
+            .seed(Box::leak(sql.into_boxed_str()))
+            .await
+            .unwrap();
+    }
+
+    pub async fn person(&self, administrator: bool) -> Person {
+        let (id, sign_in) = (UserId::new(), SignInSessionId::new());
+        let (now, end) = (NOW.millis(), NOW.plus(Duration::from_secs(43_200)).millis());
+        self.seed(format!(
+            "INSERT INTO users (id, name, created_at, row_version) VALUES ('{id}', 'u-{id}', {now}, 1);
+             INSERT INTO sign_in_sessions (id, id_hash, user_id, method, created_at, auth_time,
+                 last_active_at, expires_at, groups, roles)
+             VALUES ('{sign_in}', '{sign_in}', '{id}', 'local', {now}, {now}, {now}, {end}, '[]', '[]');"
+        ))
+        .await;
+        if administrator {
+            self.seed(format!(
+                "INSERT INTO user_roles (user_id, role) VALUES ('{id}', 'administrator')"
+            ))
+            .await;
+        }
+        Person { id, sign_in }
+    }
+
+    pub async fn session(&self, owner: &Person) -> Running {
+        let (id, handle) = (SessionId::new(), Handle::random().unwrap());
+        let now = NOW.millis();
+        let spec = serde_json::json!({
+            "owner": owner.id, "session_type": "code-server",
+            "environment": {"kind": "preset", "name": "python"},
+            "resource_profile": "small", "backend": "host",
+            "identity_source": "host", "home": {"kind": "user"},
+        });
+        self.seed(format!(
+            "INSERT INTO sessions (id, owner_id, spec, backend, handle, state, state_reason,
+                 generation, intent, intent_attempts, created_at, state_changed_at, row_version)
+             VALUES ('{id}', '{}', '{spec}', 'host', '{handle}', 'running',
+                 '{{\"code\":\"ready\",\"detail\":\"\"}}', 1, 'none', 0, {now}, {now}, 1)",
+            owner.id
+        ))
+        .await;
+        Running { id, handle }
+    }
+
+    pub async fn set_state(&self, session: &Running, state: &str) {
+        self.seed(format!(
+            "UPDATE sessions SET state = '{state}' WHERE id = '{}'",
+            session.id
+        ))
+        .await;
+    }
+
+    /// A content cookie of a person for a session, as a `Cookie` value.
+    pub async fn cookie(&self, person: &Person, session: &Running) -> String {
+        let value = Secret::random().unwrap();
+        let (now, end) = (NOW.millis(), NOW.plus(Duration::from_secs(43_200)).millis());
+        self.seed(format!(
+            "INSERT INTO content_cookies (id_hash, user_id, session_id, generation, host_form,
+                 sign_in_session_id, created_at, expires_at)
+             SELECT '{}', '{}', id, generation, 'session', '{}', {now}, {end}
+             FROM sessions WHERE id = '{}'",
+            value.hash().to_hex(),
+            person.id,
+            person.sign_in,
+            session.id
+        ))
+        .await;
+        format!("__Host-openseat_studio_content={}", value.expose())
+    }
+
+    pub async fn row(&self, session: &Running) -> Session {
+        use openseat_studio_store::repo::Sessions;
+        self.store.session(session.id).await.unwrap().unwrap()
+    }
+
+    pub async fn ticket(
+        &self,
+        person: &Person,
+        session: &Running,
+        path: &str,
+        challenge: &str,
+    ) -> Result<Ticket> {
+        self.proxy
+            .ticket(Opening {
+                session: &self.row(session).await,
+                user: person.id,
+                sign_in: person.sign_in,
+                label: &session.label(),
+                path,
+                challenge,
+                source: "127.0.0.1".parse().unwrap(),
+            })
+            .await
+    }
+
+    /// The audit log as `kind outcome reason`.
+    pub async fn audit(&self) -> Vec<openseat_studio_types::audit::AuditEvent> {
+        use openseat_studio_store::model::Page;
+        let store: &dyn Store = &self.store;
+        store
+            .audit_events(
+                AuditFilter {
+                    ascending: true,
+                    ..AuditFilter::default()
+                },
+                Page {
+                    after: None,
+                    limit: 100,
+                },
+            )
+            .await
+            .unwrap()
+    }
+}
+
+/// The usual case: a person with a running session and its cookie.
+pub async fn opened() -> (Studio, Person, Running, String) {
+    let studio = studio().await;
+    let person = studio.person(false).await;
+    let session = studio.session(&person).await;
+    let cookie = studio.cookie(&person, &session).await;
+    (studio, person, session, cookie)
+}
+
+// ---------------------------------------------------------------------------
+// The client.
+
+#[derive(Debug)]
+pub struct Reply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// Whether the response ended as its framing said it would.
+    pub complete: bool,
+}
+
+impl Reply {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let found = self.headers(name);
+        assert!(found.len() <= 1, "{name} came twice: {found:?}");
+        found.first().copied()
+    }
+
+    pub fn headers(&self, name: &str) -> Vec<&str> {
+        self.headers
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
+    pub fn code(&self) -> String {
+        let json: serde_json::Value = serde_json::from_slice(&self.body)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&self.body)));
+        json["code"].as_str().unwrap().to_owned()
+    }
+
+    /// The value of a cookie that the answer sets.
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.headers("set-cookie").into_iter().find_map(|c| {
+            let (n, rest) = c.split_once('=')?;
+            (n == name).then(|| rest.split(';').next().unwrap().to_owned())
+        })
+    }
+
+    pub fn assert(&self, status: u16, code: &str) {
+        assert_eq!((self.status, self.code().as_str()), (status, code));
+        assert_eq!(self.header("location"), None);
+        assert_eq!(self.header("set-cookie"), None);
+        assert_eq!(self.header("cache-control"), Some("no-store"));
+        assert_eq!(self.header("connection"), Some("close"));
+    }
+}
+
+/// Parses everything a server sent on a connection as one response.
+pub fn parse_reply(raw: &[u8]) -> Reply {
+    let end = find(raw, b"\r\n\r\n")
+        .unwrap_or_else(|| panic!("no response head in {:?}", String::from_utf8_lossy(raw)));
+    let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .and_then(|s| s.parse().ok())
+        .expect("a status line");
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(n, v)| (n.trim().to_owned(), v.trim().to_owned()))
+        .collect();
+    let get = |name: &str| {
+        headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    };
+    let rest = &raw[end + 4..];
+    let (body, complete) = if get("transfer-encoding").is_some() {
+        let mut body = Vec::new();
+        let mut at = 0;
+        let mut complete = false;
+        while let Some(line) = find(&rest[at..], b"\r\n") {
+            let size = std::str::from_utf8(&rest[at..at + line]).unwrap().trim();
+            let size = usize::from_str_radix(size, 16).unwrap();
+            at += line + 2;
+            if size == 0 {
+                complete = true;
+                break;
+            }
+            if rest.len() < at + size {
+                body.extend_from_slice(&rest[at..]);
+                break;
+            }
+            body.extend_from_slice(&rest[at..at + size]);
+            at += size + 2;
+        }
+        (body, complete)
+    } else if let Some(length) = get("content-length") {
+        let length: usize = length.parse().unwrap();
+        (rest.to_vec(), rest.len() >= length)
+    } else {
+        (rest.to_vec(), true)
+    };
+    Reply {
+        status,
+        headers,
+        body,
+        complete,
+    }
+}
+
+/// Sends raw bytes and reads until the server closes the connection.
+pub async fn send_raw(addr: SocketAddr, request: &[u8]) -> Vec<u8> {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request).await.unwrap();
+    let mut raw = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut raw)).await;
+    raw
+}
+
+/// A request to build and send.
+#[derive(Clone)]
+pub struct Call {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+}
+
+pub fn get(host: &str, target: &str) -> Call {
+    call("GET", host, target)
+}
+
+pub fn call(method: &str, host: &str, target: &str) -> Call {
+    Call {
+        method: method.to_owned(),
+        target: target.to_owned(),
+        headers: vec![("Host".to_owned(), host.to_owned())],
+        body: None,
+    }
+}
+
+impl Call {
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// As a browser that goes to a page.
+    pub fn browser(self) -> Self {
+        self.header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+            .header("Sec-Fetch-Dest", "document")
+            .header("Sec-Fetch-Mode", "navigate")
+    }
+
+    pub fn cookie(self, value: &str) -> Self {
+        self.header("Cookie", value)
+    }
+
+    pub fn body(mut self, body: &[u8]) -> Self {
+        self.body = Some(body.to_vec());
+        self
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut out = format!("{} {} HTTP/1.1\r\n", self.method, self.target);
+        for (name, value) in &self.headers {
+            out.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if let Some(body) = &self.body {
+            out.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        if !self.headers.iter().any(|(n, _)| n == "Connection") {
+            out.push_str("Connection: close\r\n");
+        }
+        out.push_str("\r\n");
+        let mut out = out.into_bytes();
+        out.extend_from_slice(self.body.as_deref().unwrap_or_default());
+        out
+    }
+
+    pub async fn send(self, studio: &Studio) -> Reply {
+        parse_reply(&send_raw(studio.addr, &self.bytes()).await)
+    }
+}
+
+/// A WebSocket handshake of a page of the session itself.
+pub fn upgrade(session: &Running, target: &str, cookie: &str) -> Call {
+    get(&session.host(), target)
+        .cookie(cookie)
+        .header("Origin", &session.origin())
+        .header("Connection", "keep-alive, Upgrade")
+        .header("Upgrade", "websocket")
+        .header("Sec-WebSocket-Version", "13")
+        .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+}
+
+/// Sends a handshake and gives the head of the answer with the connection.
+pub async fn shake(studio: &Studio, call: Call) -> (Reply, TcpStream) {
+    let mut stream = TcpStream::connect(studio.addr).await.unwrap();
+    stream.write_all(&call.bytes()).await.unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.unwrap());
+    }
+    (parse_reply(&head), stream)
+}
+
+/// Waits until a condition holds, for up to some seconds of real time. It
+/// works with a paused clock too, and moves no clock.
+pub async fn eventually(what: &str, condition: impl Fn() -> bool) {
+    for _ in 0..5000 {
+        if condition() {
+            return;
+        }
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("did not happen in time: {what}");
+}
+
+/// A paused clock that only a test moves. By itself a paused clock jumps
+/// whenever the runtime waits for a socket or for the thread of the store.
+pub struct Hold(Option<std::sync::mpsc::Sender<()>>);
+
+impl Hold {
+    pub fn clock() -> Self {
+        tokio::time::pause();
+        let (held, wait) = std::sync::mpsc::channel::<()>();
+        // The clock does not jump while a blocking task runs.
+        tokio::task::spawn_blocking(move || wait.recv());
+        Self(Some(held))
+    }
+
+    /// Moves the clock, in steps that let every timer on the way act.
+    pub async fn pass(&self, seconds: u64) {
+        for _ in 0..seconds {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            // The store answers from a thread of its own, in real time.
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+}
+
+/// The path of the product's socket in a request for a stream.
+pub fn socket_of(open: &StreamOpen) -> String {
+    match &open.target {
+        StreamTarget::Unix { path } => path.display().to_string(),
+        other => panic!("{other:?}"),
+    }
+}
