@@ -113,6 +113,21 @@ limit in the relay:
 
 The editor connects again, sends the same message again, and is refused again.
 
+**Since then** the proxy relays a message in parts and has no limit for it.
+`through-proxy.mjs`, which the tests `an_editor_*` of the proxy start, drives
+the same editor behind the proxy itself (a debug build, on a busy host):
+
+| Case | Relay | Sockets | Largest message | Came to its end |
+| --- | --- | --- | --- | --- |
+| 200 MB printed | in parts | 2 | 14.2 MB | yes, in 171 s, and in 155 s without a proxy; an earlier run, while other work held the host, had not ended after 180 s, nor had one without a proxy |
+| 200 MB printed, the network cut once after 40 s | in parts | 2, then 2 more | 8.3 MB | yes, in 260 s |
+| a text file of 30 MB opened | in parts | 2 | 31.8 MB | yes |
+| a text file of 30 MB opened | with the limit of 16 MiB | 139 | refused each time with 1009 | no |
+
+Printing made no message above 16 MiB in these runs, so they do not show the
+fault that is described above. A large file does each time: the page sends its
+text to the host of the extensions in one message.
+
 ## What was not tried
 
 - Sessions that the Studio started, and the CPU number of the agent.

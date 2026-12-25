@@ -1,10 +1,13 @@
 //! The relay of a WebSocket: messages between two hops, each of which the
 //! proxy ends itself (WSOK-02, WSOK-03).
 //!
-//! The limits and clocks of a socket stand here. Whether a person may still
-//! hold it is asked of a future that the caller gives.
+//! A message is passed on in parts as its bytes arrive, so it has any size
+//! and is never held whole. The limits and clocks of a socket stand here.
+//! Whether a person may still hold it is asked of a future that the caller
+//! gives.
 
-use futures_util::{Sink, Stream};
+use crate::frames::{self, Event, Reader, Sort};
+use openseat_studio_types::secret::random;
 use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
 use std::io;
@@ -13,18 +16,19 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::time::{Instant, sleep_until, timeout};
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::error::{Error as WsError, ProtocolError};
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role, WebSocketConfig};
-use tokio_tungstenite::tungstenite::{Bytes, Message};
 
-/// The largest frame, the largest message, and the most that waits in one
-/// direction.
-pub(crate) const LIMIT: usize = 16 << 20;
-/// What a waiting message counts beside its payload, so that empty messages
-/// are bounded too.
+/// The most memory that waits in one direction.
+const LIMIT: usize = 16 << 20;
+/// The most that is written without a look at what is more urgent.
+const CHUNK: usize = 64 * 1024;
+/// What waiting frames cost beside their own memory.
 const OVERHEAD: usize = 64;
+/// What the next part can cost at most. With less room than this a direction
+/// stands at its bound.
+const ROOM: usize = CHUNK + OVERHEAD;
+const _: () = assert!(frames::frame_length(frames::READ) <= CHUNK);
 const STALL: Duration = Duration::from_secs(30);
 const IDLE: Duration = Duration::from_secs(30 * 60);
 const LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
@@ -39,48 +43,6 @@ pub(crate) enum End {
     Revoked,
     /// The Studio stops.
     Restart,
-}
-
-/// A stream that knows when bytes last moved.
-struct Counted<S> {
-    io: S,
-    read_at: Instant,
-    wrote_at: Instant,
-}
-
-impl<S: AsyncRead + Unpin> AsyncRead for Counted<S> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let before = buf.filled().len();
-        ready!(Pin::new(&mut self.io).poll_read(cx, buf))?;
-        if buf.filled().len() > before {
-            self.read_at = Instant::now();
-        }
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl<S: AsyncWrite + Unpin> AsyncWrite for Counted<S> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let written = ready!(Pin::new(&mut self.io).poll_write(cx, buf))?;
-        if written > 0 {
-            self.wrote_at = Instant::now();
-        }
-        Poll::Ready(Ok(written))
-    }
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.io).poll_flush(cx)
-    }
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.io).poll_shutdown(cx)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,125 +62,222 @@ enum Ended {
     Gone,
 }
 
-/// One end of the relay, with the messages that wait to be sent to it.
+/// One end of the relay, with the frames that wait to be sent to it.
 struct Hop<S> {
-    ws: WebSocketStream<Counted<S>>,
-    queue: VecDeque<Message>,
-    /// The bytes of the queue.
+    io: S,
+    /// Whether we are the client here, whose frames are masked.
+    client: bool,
+    reader: Reader,
+    /// Whole frames, in chunks of at most [`CHUNK`].
+    queue: VecDeque<Vec<u8>>,
+    /// The memory of the queue.
     waiting: usize,
-    /// The bytes of the message that is handed over and not yet sent.
-    sending: usize,
-    /// A message of the *other* hop that did not fit here. While it stands,
-    /// the other hop is not read.
-    held: Option<(Message, Instant)>,
+    /// The whole frames that are being written, and how much of them is out.
+    out: Vec<u8>,
+    sent: usize,
+    /// Whether a message has begun here whose end was not put yet.
+    begun: bool,
+    /// The payload of a ping to answer. A newer one takes the place of one
+    /// that was not answered yet, so a flood of them does not pile up.
+    pong: Option<Vec<u8>>,
+    /// The number of a ping of ours that waits to be sent.
+    ping: Option<u64>,
+    /// Since when there is no room here for more of the *other* hop. While it
+    /// stands, the other hop is not read.
+    full: Option<Instant>,
     /// The number in our last ping that no pong answered.
     asked: Option<u64>,
+    /// When bytes last moved.
+    read_at: Instant,
+    wrote_at: Instant,
     /// When reading of this hop was taken up again.
     resumed_at: Instant,
 }
 
-fn cost(message: &Message) -> usize {
-    message.len() + OVERHEAD
-}
-
 impl<S: AsyncRead + AsyncWrite + Unpin> Hop<S> {
-    async fn new(io: S, role: Role) -> Self {
+    fn new(io: S, client: bool) -> Self {
         let now = Instant::now();
-        let config = WebSocketConfig::default()
-            .read_buffer_size(16 * 1024)
-            .write_buffer_size(0)
-            .max_message_size(Some(LIMIT))
-            .max_frame_size(Some(LIMIT));
-        let io = Counted {
-            io,
-            read_at: now,
-            wrote_at: now,
-        };
         Self {
-            ws: WebSocketStream::from_raw_socket(io, role, Some(config)).await,
+            io,
+            client,
+            reader: Reader::new(!client),
             queue: VecDeque::new(),
             waiting: 0,
-            sending: 0,
-            held: None,
+            out: Vec::new(),
+            sent: 0,
+            begun: false,
+            pong: None,
+            ping: None,
+            full: None,
             asked: None,
+            read_at: now,
+            wrote_at: now,
             resumed_at: now,
         }
     }
 
-    /// Takes a message to send, or keeps it aside where the bound is met.
-    fn take(&mut self, message: Message) {
-        let cost = cost(&message);
-        let used = self.waiting + self.sending;
-        if used > 0 && used + cost > LIMIT {
-            self.held = Some((message, Instant::now()));
-        } else {
-            self.waiting += cost;
-            self.queue.push_back(message);
+    /// A new key for each frame, which nobody can foresee.
+    fn key(&self) -> io::Result<Option<[u8; 4]>> {
+        if !self.client {
+            return Ok(None);
         }
+        random().map(Some).map_err(io::Error::other)
+    }
+
+    /// The memory that waits here.
+    fn used(&self) -> usize {
+        self.waiting + self.out.capacity()
+    }
+
+    fn has_room(&self) -> bool {
+        self.used() + ROOM <= LIMIT
+    }
+
+    /// Puts a frame behind the others. Small ones share a chunk, so that many
+    /// of them cost little more than their bytes.
+    fn put(&mut self, sort: Sort, last: bool, payload: &[u8]) -> io::Result<()> {
+        let key = self.key()?;
+        let length = frames::frame_length(payload.len());
+        if self.queue.back().is_none_or(|c| c.len() + length > CHUNK) {
+            self.queue.push_back(Vec::new());
+            self.waiting += OVERHEAD;
+        }
+        let chunk = self.queue.back_mut().expect("there is one now");
+        let before = chunk.capacity();
+        if chunk.len() + length > before {
+            let wanted = (chunk.len() + length).max((before * 2).min(CHUNK));
+            chunk.reserve_exact(wanted - chunk.len());
+        }
+        frames::write(chunk, sort, last, key, payload);
+        self.waiting += chunk.capacity() - before;
+        Ok(())
+    }
+
+    /// Puts the next part of a message behind the others.
+    fn pass(&mut self, text: bool, last: bool, payload: &[u8]) -> io::Result<()> {
+        // An empty part says nothing, and a flood of them would only cost.
+        if payload.is_empty() && !last {
+            return Ok(());
+        }
+        let sort = match (self.begun, text) {
+            (true, _) => Sort::Continue,
+            (false, true) => Sort::Text,
+            (false, false) => Sort::Binary,
+        };
+        self.begun = !last;
+        self.put(sort, last, payload)
+    }
+
+    /// The next frames to write: first what a peer waits for, which may stand
+    /// between the parts of a message.
+    fn refill(&mut self) -> io::Result<bool> {
+        self.sent = 0;
+        self.out = Vec::new();
+        let control = if let Some(payload) = self.pong.take() {
+            Some((Sort::Pong, payload))
+        } else {
+            let ping = self.ping.take();
+            ping.map(|number| (Sort::Ping, number.to_be_bytes().to_vec()))
+        };
+        if let Some((sort, payload)) = control {
+            let key = self.key()?;
+            frames::write(&mut self.out, sort, true, key, &payload);
+        } else if let Some(chunk) = self.queue.pop_front() {
+            self.waiting -= chunk.capacity() + OVERHEAD;
+            self.out = chunk;
+        }
+        Ok(!self.out.is_empty())
     }
 
     /// Sends what waits, as far as the peer takes it.
-    fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+    fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         loop {
-            // It is ready once the message before is out completely, so there
-            // is never more than one outside the queue.
-            ready!(Pin::new(&mut self.ws).poll_ready(cx))?;
-            ready!(Pin::new(&mut self.ws).poll_flush(cx))?;
-            self.sending = 0;
-            let Some(message) = self.queue.pop_front() else {
-                return Poll::Ready(Ok(()));
-            };
-            self.sending = cost(&message);
-            self.waiting -= self.sending;
-            Pin::new(&mut self.ws).start_send(message)?;
+            while self.sent < self.out.len() {
+                let rest = &self.out[self.sent..];
+                let written = ready!(Pin::new(&mut self.io).poll_write(cx, rest))?;
+                if written == 0 {
+                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+                }
+                self.sent += written;
+                self.wrote_at = Instant::now();
+            }
+            if !self.refill()? {
+                return Pin::new(&mut self.io).poll_flush(cx);
+            }
+        }
+    }
+
+    /// The next thing that the peer sent.
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Event, Ended>> {
+        loop {
+            match self.reader.next() {
+                Ok(Some(event)) => return Poll::Ready(Ok(event)),
+                Ok(None) => {}
+                Err(code) => return Poll::Ready(Err(Ended::Fault(code))),
+            }
+            let mut room = ReadBuf::new(self.reader.room());
+            let read = ready!(Pin::new(&mut self.io).poll_read(cx, &mut room));
+            let count = room.filled().len();
+            if read.is_err() || count == 0 {
+                return Poll::Ready(Err(Ended::Gone));
+            }
+            self.reader.arrived(count);
+            self.read_at = Instant::now();
         }
     }
 
     /// The last sign of life. A peer that takes the bytes of a long message
     /// is alive although it has not come to our ping yet.
     fn heard_at(&self) -> Instant {
-        let io = self.ws.get_ref();
-        let mut at = io.read_at.max(self.resumed_at);
-        if self.sending > 0 {
-            at = at.max(io.wrote_at);
+        let mut at = self.read_at.max(self.resumed_at);
+        if self.sent < self.out.len() {
+            at = at.max(self.wrote_at);
         }
         at
     }
 
     /// Since when a direction stands at its bound without a byte leaving.
     fn stalled_since(&self) -> Option<Instant> {
-        self.held
-            .as_ref()
-            .map(|(_, since)| (*since).max(self.ws.get_ref().wrote_at))
+        self.full.map(|since| since.max(self.wrote_at))
     }
 
     fn ping(&mut self, number: u64) {
-        // Behind a message that does not leave, a ping would only pile up.
-        if self.sending == 0 {
-            let ping = Message::Ping(Bytes::copy_from_slice(&number.to_be_bytes()));
-            if Pin::new(&mut self.ws).start_send(ping).is_ok() {
-                self.asked = Some(number);
-            }
+        // One that has not left yet is enough.
+        if self.ping.is_none() {
+            self.ping = Some(number);
+            self.asked = Some(number);
         }
     }
 
     /// Ends the hop: what waits is delivered where `deliver` says so, then
     /// the close frame goes out and the peer has a moment to answer. Each
-    /// wait is bounded, and in the end the stream is dropped.
-    async fn finish(mut self, frame: CloseFrame, deliver: bool, broken: bool) {
+    /// wait is bounded, and in the end the stream is dropped. A message that
+    /// was under way stays without its last frame.
+    async fn finish(mut self, close: &[u8], deliver: bool, peer: Peer) {
+        self.ping = None;
         if deliver {
             match timeout(CLOSE_WAIT, poll_fn(|cx| self.poll_send(cx))).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) | Err(_) => return,
             }
+        } else {
+            // Only the frame that is partly out has to go on.
+            self.out.truncate(frames::boundary(&self.out, self.sent));
+            self.queue.clear();
+            self.waiting = 0;
+            self.pong = None;
         }
-        // Where the peer closed first, its frame is answered already and this
-        // only sends that answer.
+        if self.put(Sort::Close, true, close).is_err() {
+            return;
+        }
         let closing = async {
-            let _ = self.ws.close(Some(frame)).await;
-            let _ = poll_fn(|cx| Pin::new(&mut self.ws).poll_flush(cx)).await;
-            if !broken {
-                while let Some(Ok(_)) = poll_fn(|cx| Pin::new(&mut self.ws).poll_next(cx)).await {}
+            let sent = poll_fn(|cx| self.poll_send(cx)).await;
+            if sent.is_ok() && peer == Peer::Open {
+                while let Ok(event) = poll_fn(|cx| self.poll_next(cx)).await {
+                    if matches!(event, Event::Close(_)) {
+                        break;
+                    }
+                }
             }
         };
         if timeout(CLOSE_WAIT, closing).await.is_err() {
@@ -227,15 +286,46 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Hop<S> {
         // After a fault the bytes make no sense any more. They are read all
         // the same, because closing with unread bytes can take the close
         // frame away from the peer.
-        let io = self.ws.get_mut();
         let _ = timeout(CLOSE_WAIT, async {
-            let _ = io.shutdown().await;
-            if broken {
+            let _ = self.io.shutdown().await;
+            if peer == Peer::Broken {
                 let mut bin = [0; 4096];
-                while matches!(io.read(&mut bin).await, Ok(n) if n > 0) {}
+                while matches!(self.io.read(&mut bin).await, Ok(n) if n > 0) {}
             }
         })
         .await;
+    }
+}
+
+/// What the peer of a hop that ends did before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Peer {
+    /// It has not closed, so its answer to our close is waited for.
+    Open,
+    /// It closed first, or it is gone.
+    Closed,
+    /// Its bytes cannot be read as frames any more.
+    Broken,
+}
+
+/// The payload of a close frame.
+fn closing(code: CloseCode, reason: &str) -> Vec<u8> {
+    let mut payload = u16::from(code).to_be_bytes().to_vec();
+    payload.extend_from_slice(reason.as_bytes());
+    payload
+}
+
+/// Reads the payload of a close frame. The error is the code for a broken one.
+fn closed_with(payload: &[u8]) -> Result<Option<CloseFrame>, CloseCode> {
+    match payload {
+        [] => Ok(None),
+        [_] => Err(CloseCode::Protocol),
+        [a, b, reason @ ..] => Ok(Some(CloseFrame {
+            code: u16::from_be_bytes([*a, *b]).into(),
+            reason: std::str::from_utf8(reason)
+                .map_err(|_| CloseCode::Invalid)?
+                .into(),
+        })),
     }
 }
 
@@ -246,7 +336,8 @@ pub(crate) struct Timing {
 }
 
 struct Relay<B, P, F> {
-    /// Told of every message of the browser.
+    /// Told of every part of a message of the browser: whether it is a text,
+    /// the bytes, and whether the message ends with them.
     heard: F,
     browser: Hop<B>,
     product: Hop<P>,
@@ -261,63 +352,74 @@ enum Step {
 }
 
 /// Reads one hop and gives its messages to the other, and says whether the
-/// other one is full now. `Pending` when nothing can be done for now.
+/// other one has just become full. `Pending` when nothing can be done for now.
 fn pump<A, B>(
     from: &mut Hop<A>,
     to: &mut Hop<B>,
     active_at: &mut Instant,
-    heard: &mut impl FnMut(&Message),
+    heard: &mut impl FnMut(bool, &[u8], bool),
     cx: &mut Context<'_>,
 ) -> Poll<Result<bool, Ended>>
 where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
 {
-    if let Some((message, since)) = to.held.take() {
-        to.take(message);
-        if let Some((_, at)) = &mut to.held {
-            *at = since;
-            return Poll::Pending;
+    let mut moved = false;
+    // What one read brought goes on together, so small frames do not cost a
+    // write each. It ends at a ping, which is answered first.
+    loop {
+        if !to.has_room() {
+            // The sending side wakes this task once there is room.
+            if to.full.is_some() {
+                return Poll::Pending;
+            }
+            to.full = Some(Instant::now());
+            return Poll::Ready(Ok(true));
         }
-        from.resumed_at = Instant::now();
-        // It is in the queue now, and only another turn sends it.
-        return Poll::Ready(Ok(false));
-    }
-    let message = match ready!(Pin::new(&mut from.ws).poll_next(cx)) {
-        Some(Ok(message)) => message,
-        Some(Err(error)) => return Poll::Ready(Err(fault(&error))),
-        None => return Poll::Ready(Err(Ended::Gone)),
-    };
-    match message {
-        Message::Text(_) | Message::Binary(_) => {
-            *active_at = Instant::now();
-            heard(&message);
-            to.take(message);
+        if to.full.take().is_some() {
+            from.resumed_at = Instant::now();
         }
-        Message::Ping(_) => *active_at = Instant::now(),
-        Message::Pong(payload) => {
-            let answer = from.asked.is_some_and(|n| *payload == n.to_be_bytes());
-            if answer {
-                from.asked = None;
-            } else {
+        let event = if moved {
+            match from.reader.next().map_err(Ended::Fault)? {
+                Some(event) => event,
+                None => return Poll::Ready(Ok(false)),
+            }
+        } else {
+            ready!(from.poll_next(cx))?
+        };
+        moved = true;
+        match event {
+            Event::Part {
+                text,
+                last,
+                payload,
+            } => {
                 *active_at = Instant::now();
+                let payload = from.reader.bytes(&payload);
+                heard(text, payload, last);
+                to.pass(text, last, payload)
+                    .map_err(|_| Ended::Fault(CloseCode::Error))?;
+            }
+            Event::Ping(payload) => {
+                *active_at = Instant::now();
+                from.pong = Some(from.reader.bytes(&payload).to_vec());
+                return Poll::Ready(Ok(false));
+            }
+            Event::Pong(payload) => {
+                let answer = from
+                    .asked
+                    .is_some_and(|n| *from.reader.bytes(&payload) == n.to_be_bytes());
+                if answer {
+                    from.asked = None;
+                } else {
+                    *active_at = Instant::now();
+                }
+            }
+            Event::Close(payload) => {
+                let frame = closed_with(from.reader.bytes(&payload));
+                return Poll::Ready(Err(frame.map_or_else(Ended::Fault, Ended::Close)));
             }
         }
-        Message::Close(frame) => return Poll::Ready(Err(Ended::Close(frame))),
-        Message::Frame(_) => {}
-    }
-    Poll::Ready(Ok(to.held.is_some()))
-}
-
-fn fault(error: &WsError) -> Ended {
-    match error {
-        WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake)
-        | WsError::Io(_)
-        | WsError::ConnectionClosed
-        | WsError::AlreadyClosed => Ended::Gone,
-        WsError::Capacity(_) => Ended::Fault(CloseCode::Size),
-        WsError::Utf8(_) => Ended::Fault(CloseCode::Invalid),
-        _ => Ended::Fault(CloseCode::Protocol),
     }
 }
 
@@ -325,7 +427,7 @@ impl<B, P, F> Relay<B, P, F>
 where
     B: AsyncRead + AsyncWrite + Unpin,
     P: AsyncRead + AsyncWrite + Unpin,
-    F: FnMut(&Message),
+    F: FnMut(bool, &[u8], bool),
 {
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Step> {
         // A turn is bounded, so that a flood on one socket leaves room for
@@ -348,7 +450,7 @@ where
                 &mut self.product,
                 &mut self.browser,
                 &mut self.active_at,
-                &mut |_: &Message| (),
+                &mut |_, _, _| (),
                 cx,
             );
             let mut held = false;
@@ -377,43 +479,45 @@ where
     /// Ends both hops with one code of the proxy. Nothing that waits is
     /// delivered any more.
     async fn close(self, code: CloseCode, reason: &'static str) {
-        let frame = || CloseFrame {
-            code,
-            reason: reason.into(),
-        };
+        let close = closing(code, reason);
         tokio::join!(
-            self.browser.finish(frame(), false, false),
-            self.product.finish(frame(), false, false),
+            self.browser.finish(&close, false, Peer::Open),
+            self.product.finish(&close, false, Peer::Open),
         );
     }
 
     /// Ends both hops because one of them ended.
     async fn ended(self, side: Side, ended: Ended) {
-        let (frame, broken) = match ended {
-            Ended::Close(frame) => (passed_on(frame), false),
+        let (answer, other, peer) = match ended {
+            Ended::Close(frame) => {
+                let answer = match &frame {
+                    None => Vec::new(),
+                    Some(f) if f.code.is_allowed() => closing(f.code, &f.reason),
+                    Some(_) => closing(CloseCode::Protocol, ""),
+                };
+                let CloseFrame { code, reason } = passed_on(frame);
+                (answer, closing(code, &reason), Peer::Closed)
+            }
             Ended::Fault(code) => {
                 tracing::info!(?side, code = u16::from(code), "a peer broke the protocol");
-                let reason = "".into();
-                (CloseFrame { code, reason }, true)
+                (closing(code, ""), closing(code, ""), Peer::Broken)
             }
             Ended::Gone => {
-                let (code, reason) = match side {
-                    Side::Browser => (CloseCode::Away, "gone"),
-                    Side::Product => (CloseCode::Error, "lost"),
+                let close = match side {
+                    Side::Browser => closing(CloseCode::Away, "gone"),
+                    Side::Product => closing(CloseCode::Error, "lost"),
                 };
-                let reason = reason.into();
-                (CloseFrame { code, reason }, false)
+                (close.clone(), close, Peer::Closed)
             }
         };
-        let other = frame.clone();
         match side {
             Side::Browser => tokio::join!(
-                self.browser.finish(frame, false, broken),
-                self.product.finish(other, true, false),
+                self.browser.finish(&answer, false, peer),
+                self.product.finish(&other, true, Peer::Open),
             ),
             Side::Product => tokio::join!(
-                self.product.finish(frame, false, broken),
-                self.browser.finish(other, true, false),
+                self.product.finish(&answer, false, peer),
+                self.browser.finish(&other, true, Peer::Open),
             ),
         };
     }
@@ -454,13 +558,13 @@ fn clean_reason(reason: &str) -> String {
 
 /// Relays between a browser and a product until one of them, a clock or
 /// `guard` ends the socket. Both handshakes are over. `heard` sees each
-/// message of the browser once.
+/// part of a message of the browser once.
 pub(crate) async fn run<B, P>(
     browser: B,
     product: P,
     timing: Timing,
     guard: impl Future<Output = End>,
-    heard: impl FnMut(&Message),
+    heard: impl FnMut(bool, &[u8], bool),
 ) where
     B: AsyncRead + AsyncWrite + Unpin,
     P: AsyncRead + AsyncWrite + Unpin,
@@ -468,8 +572,8 @@ pub(crate) async fn run<B, P>(
     let began = Instant::now();
     let mut relay = Relay {
         heard,
-        browser: Hop::new(browser, Role::Server).await,
-        product: Hop::new(product, Role::Client).await,
+        browser: Hop::new(browser, false),
+        product: Hop::new(product, true),
         active_at: began,
     };
     let mut guard = std::pin::pin!(guard);
@@ -484,8 +588,8 @@ pub(crate) async fn run<B, P>(
             Some(ping_at),
             Some(began + LIFETIME),
             Some(relay.active_at + IDLE),
-            dead_at(relay.product.held.is_none(), relay.browser.heard_at()),
-            dead_at(relay.browser.held.is_none(), relay.product.heard_at()),
+            dead_at(relay.product.full.is_none(), relay.browser.heard_at()),
+            dead_at(relay.browser.full.is_none(), relay.product.heard_at()),
             relay.browser.stalled_since().map(|at| at + STALL),
             relay.product.stalled_since().map(|at| at + STALL),
         ];
@@ -520,8 +624,8 @@ pub(crate) async fn run<B, P>(
                     // never after 1000 or 1001.
                     return relay.close(CloseCode::Restart, "idle").await;
                 }
-                if past(dead_at(relay.product.held.is_none(), relay.browser.heard_at()))
-                    || past(dead_at(relay.browser.held.is_none(), relay.product.heard_at()))
+                if past(dead_at(relay.product.full.is_none(), relay.browser.heard_at()))
+                    || past(dead_at(relay.browser.full.is_none(), relay.product.heard_at()))
                 {
                     return relay.close(CloseCode::Error, "lost").await;
                 }
@@ -544,14 +648,17 @@ mod tests {
     use tokio::sync::oneshot;
     use tokio::task::JoinHandle;
     use tokio::time::{advance, sleep};
+    use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::protocol::frame::Frame;
     use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
+    use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+    use tokio_tungstenite::tungstenite::{Bytes, Message};
 
-    type Peer = WebSocketStream<DuplexStream>;
+    type Client = WebSocketStream<DuplexStream>;
 
     struct Rig {
-        browser: Peer,
-        product: Peer,
+        browser: Client,
+        product: Client,
         end: Option<oneshot::Sender<End>>,
         relay: JoinHandle<()>,
     }
@@ -569,7 +676,7 @@ mod tests {
                 Err(_) => std::future::pending().await,
             }
         };
-        let relay = tokio::spawn(run(near, far, Timing { ping: PING }, guard, |_| ()));
+        let relay = tokio::spawn(run(near, far, Timing { ping: PING }, guard, |_, _, _| ()));
         let config = WebSocketConfig::default()
             .max_message_size(None)
             .max_frame_size(None);
@@ -582,7 +689,7 @@ mod tests {
     }
 
     /// Reads until the close frame, and gives its code and reason.
-    async fn closed(peer: &mut Peer) -> (u16, String) {
+    async fn closed(peer: &mut Client) -> (u16, String) {
         while let Some(message) = peer.next().await {
             if let Message::Close(frame) = message.expect("a close frame, not an error") {
                 let frame = frame.expect("a close frame with a code");
@@ -665,7 +772,7 @@ mod tests {
     async fn a_quiet_socket_is_pinged_and_ends_after_thirty_minutes() {
         let mut rig = rig(4096).await;
         let began = Instant::now();
-        async fn pings(peer: &mut Peer) -> (u32, (u16, String)) {
+        async fn pings(peer: &mut Client) -> (u32, (u16, String)) {
             let (mut seen, mut last) = (0, Instant::now());
             loop {
                 match peer.next().await.unwrap().unwrap() {
@@ -725,37 +832,240 @@ mod tests {
         assert_eq!(began.elapsed().as_secs(), LIFETIME.as_secs());
     }
 
-    /// AT-PRXY-02-5: too much, sent in fragments.
+    /// A frame as it stands on the wire, masked where it is one of a browser.
+    fn frame(sort: Sort, last: bool, masked: bool, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        frames::write(
+            &mut out,
+            sort,
+            last,
+            masked.then_some([7, 1, 200, 9]),
+            payload,
+        );
+        out
+    }
+
+    /// What the relay sends to one peer, as far as it has come.
+    struct Wire {
+        reader: Reader,
+        /// The parts of messages: whether it is a text, whether the message
+        /// ends, and the bytes.
+        parts: Vec<(bool, bool, Vec<u8>)>,
+        /// The bytes in all of them.
+        got: usize,
+        pongs: Vec<Vec<u8>>,
+        close: Option<u16>,
+    }
+
+    impl Wire {
+        fn of(masked: bool) -> Self {
+            Self {
+                reader: Reader::new(masked),
+                parts: Vec::new(),
+                got: 0,
+                pongs: Vec::new(),
+                close: None,
+            }
+        }
+
+        /// Reads until the condition holds. It fails where the relay ends the
+        /// stream before.
+        async fn until(&mut self, io: &mut DuplexStream, done: impl Fn(&Self) -> bool) {
+            while !done(self) {
+                let n = io.read(self.reader.room()).await.unwrap();
+                assert_ne!(n, 0, "the stream ended");
+                self.reader.arrived(n);
+                while let Some(event) = self.reader.next().unwrap() {
+                    match event {
+                        Event::Part {
+                            text,
+                            last,
+                            payload,
+                        } => {
+                            let bytes = self.reader.bytes(&payload).to_vec();
+                            self.got += bytes.len();
+                            self.parts.push((text, last, bytes));
+                        }
+                        Event::Pong(payload) => {
+                            self.pongs.push(self.reader.bytes(&payload).to_vec());
+                        }
+                        Event::Ping(_) => {}
+                        Event::Close(payload) => {
+                            let frame = closed_with(self.reader.bytes(&payload)).unwrap();
+                            self.close = Some(frame.map_or(1005, |f| f.code.into()));
+                        }
+                    }
+                }
+            }
+        }
+
+        fn bytes(&self) -> Vec<u8> {
+            self.parts.iter().flat_map(|(_, _, b)| b.clone()).collect()
+        }
+
+        fn has_whole(&self) -> bool {
+            self.parts.iter().any(|(_, last, _)| *last)
+        }
+    }
+
+    /// AT-PRXY-02-5: the beginning of a message arrives while its end is not
+    /// sent, a ping between is answered at once, and the end arrives later.
+    /// A character that is cut in two is no fault.
     #[tokio::test(start_paused = true)]
-    async fn a_message_over_the_limit_closes_both_hops() {
-        let Rig {
-            mut browser,
-            mut product,
-            relay,
-            ..
-        } = rig(1 << 20).await;
-        let send = async {
-            let part = vec![0; LIMIT / 2];
-            for (kind, part) in [
-                (Data::Binary, part.clone()),
-                (Data::Continue, part),
-                (Data::Continue, vec![0]),
-            ] {
-                // The relay may have ended the hop by the last of them.
-                let _ = browser.send(data(kind, false, part)).await;
+    async fn a_message_passes_before_it_ends() {
+        for up in [true, false] {
+            let mut rig = rig(4096).await;
+            let (from, to) = match up {
+                true => (rig.browser.get_mut(), rig.product.get_mut()),
+                false => (rig.product.get_mut(), rig.browser.get_mut()),
+            };
+            let (mut there, mut back) = (Wire::of(up), Wire::of(!up));
+            // One frame of ten bytes, of which six come, and a character in
+            // the middle of which it is cut.
+            let whole = frame(Sort::Text, false, up, "abcde\u{20ac}xy".as_bytes());
+            let cut = whole.len() - 4;
+            from.write_all(&whole[..cut]).await.unwrap();
+            there.until(to, |w| w.got == 6).await;
+            assert_eq!(there.bytes(), b"abcde\xe2");
+            from.write_all(&whole[cut..]).await.unwrap();
+            for _ in 0..3 {
+                let empty = frame(Sort::Continue, false, up, b"");
+                from.write_all(&empty).await.unwrap();
             }
-            closed(&mut browser).await
-        };
-        let (b, p) = tokio::join!(send, async {
-            // Not a part of the message, only the close.
-            match product.next().await.unwrap().unwrap() {
-                Message::Close(Some(frame)) => u16::from(frame.code),
-                other => panic!("{other:?}"),
+            from.write_all(&frame(Sort::Ping, true, up, b"alive"))
+                .await
+                .unwrap();
+            back.until(from, |w| !w.pongs.is_empty()).await;
+            assert_eq!(back.pongs, [b"alive"]);
+            there.until(to, |w| w.got == 10).await;
+            assert!(!there.has_whole());
+            assert!(
+                there
+                    .parts
+                    .iter()
+                    .all(|(text, _, b)| *text && !b.is_empty())
+            );
+            // The end alone, without a byte.
+            from.write_all(&frame(Sort::Continue, true, up, b""))
+                .await
+                .unwrap();
+            there.until(to, Wire::has_whole).await;
+            assert_eq!(there.bytes(), "abcde\u{20ac}xy".as_bytes());
+            assert!(there.pongs.is_empty());
+        }
+    }
+
+    /// A message of very many frames, down to one byte and none.
+    #[tokio::test(start_paused = true)]
+    async fn many_tiny_frames_make_one_message() {
+        const COUNT: usize = 100_000;
+        let mut rig = rig(4096).await;
+        let mut bytes = frame(Sort::Binary, false, true, b"");
+        for n in 0..COUNT {
+            bytes.extend(frame(Sort::Continue, false, true, &[n as u8]));
+            bytes.extend(frame(Sort::Continue, false, true, b""));
+        }
+        bytes.extend(frame(Sort::Continue, true, true, b""));
+        let near = rig.browser.get_mut();
+        let send = async { near.write_all(&bytes).await.unwrap() };
+        let ((), got) = tokio::join!(send, rig.product.next());
+        let wanted: Vec<u8> = (0..COUNT).map(|n| n as u8).collect();
+        assert!(got.unwrap().unwrap() == Message::binary(wanted));
+    }
+
+    /// AT-PRXY-02-5: a ping is answered while a large message comes in and
+    /// while one goes out, and before what waits there.
+    #[tokio::test(start_paused = true)]
+    async fn a_ping_is_answered_before_what_waits() {
+        let mut rig = rig(4096).await;
+        // The product sends eight MiB, of which the browser takes nothing.
+        for n in 0..500 {
+            let sort = if n == 0 { Sort::Binary } else { Sort::Continue };
+            let part = frame(sort, false, false, &[3; 16_000]);
+            rig.product.get_mut().write_all(&part).await.unwrap();
+        }
+        let browser = rig.browser.get_mut();
+        browser
+            .write_all(&frame(Sort::Ping, true, true, b"now"))
+            .await
+            .unwrap();
+        // The relay sees the ping.
+        sleep(Duration::from_millis(1)).await;
+        let mut seen = Wire::of(false);
+        seen.until(browser, |w| !w.pongs.is_empty()).await;
+        assert_eq!(seen.pongs, [b"now"]);
+        let before = seen.got;
+        assert!(
+            before <= CHUNK + 4096,
+            "{before} bytes came before the pong"
+        );
+        seen.until(browser, |w| w.got == 500 * 16_000).await;
+        assert!(seen.bytes().iter().all(|b| *b == 3));
+    }
+
+    /// AT-PRXY-02-5: a message that is cut off, by the end of its sender, by
+    /// a close, by a fault or by the access, never gets a last frame.
+    #[tokio::test(start_paused = true)]
+    async fn half_a_message_never_ends() {
+        for up in [true, false] {
+            for how in ["gone", "close", "text", "revoked"] {
+                let mut rig = rig(4096).await;
+                let (mut from, to) = match up {
+                    true => (rig.browser, rig.product.get_mut()),
+                    false => (rig.product, rig.browser.get_mut()),
+                };
+                let io = from.get_mut();
+                let bytes = frame(Sort::Text, false, up, "good \u{e4}".as_bytes());
+                io.write_all(&bytes).await.unwrap();
+                let mut seen = Wire::of(up);
+                seen.until(to, |w| w.got == 7).await;
+                let code = match how {
+                    "gone" => {
+                        drop(from);
+                        if up { 1001 } else { 1011 }
+                    }
+                    "close" => {
+                        let close = closing(CloseCode::Size, "mine");
+                        let bytes = frame(Sort::Close, true, up, &close);
+                        io.write_all(&bytes).await.unwrap();
+                        // The only 1009 is one of a peer.
+                        1009
+                    }
+                    "text" => {
+                        let bytes = frame(Sort::Continue, true, up, b"more\xff");
+                        io.write_all(&bytes).await.unwrap();
+                        1007
+                    }
+                    _ => {
+                        rig.end.take().unwrap().send(End::Revoked).unwrap();
+                        1008
+                    }
+                };
+                seen.until(to, |w| w.close.is_some()).await;
+                assert_eq!(seen.close, Some(code), "{how}");
+                assert!(!seen.has_whole(), "{how}");
+                assert_eq!(seen.bytes(), "good \u{e4}".as_bytes(), "{how}");
             }
-        });
-        assert_eq!((b.0, p), (1009, 1009));
-        drop((browser, product));
-        relay.await.unwrap();
+        }
+    }
+
+    /// The bound of a direction holds for the memory, not only for the bytes
+    /// that a peer sends: tiny frames cost no more of it.
+    #[test]
+    fn what_waits_is_bounded_in_memory() {
+        for size in [1, 100, 5000, frames::READ] {
+            let mut hop = Hop::new(tokio::io::empty(), true);
+            let mut payload = 0;
+            while hop.has_room() {
+                hop.pass(false, false, &vec![1; size]).unwrap();
+                payload += size;
+            }
+            let held: usize = hop.queue.iter().map(|c| c.capacity() + OVERHEAD).sum();
+            assert_eq!(held, hop.used());
+            assert!(held <= LIMIT && held > LIMIT - 2 * ROOM, "{size}: {held}");
+            // A frame of one byte has a head of six.
+            assert!(payload >= LIMIT / 8, "{size}: {payload}");
+        }
     }
 
     /// AT-PRXY-02-5: what breaks the protocol, byte by byte.
@@ -770,6 +1080,11 @@ mod tests {
             (&[0x81, 0x01, b'a'], 1002),
             // A continuation of nothing.
             (&[0x80, 0x80, 0, 0, 0, 0], 1002),
+            // A length with the highest bit.
+            (&[0x82, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0], 1002),
+            // Close frames with half a code, and with a broken reason.
+            (&[0x88, 0x81, 0, 0, 0, 0, 3], 1002),
+            (&[0x88, 0x83, 0, 0, 0, 0, 3, 0xe8, 0xff], 1007),
         ] {
             let mut rig = rig(4096).await;
             rig.browser.get_mut().write_all(bytes).await.unwrap();

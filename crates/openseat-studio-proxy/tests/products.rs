@@ -4,11 +4,14 @@
 //! ```text
 //! STUDIO_TTYD=... STUDIO_CODE_SERVER=... cargo test --test products -- --ignored
 //! ```
+//!
+//! The last one also needs Node.js with Playwright and its Chromium.
 
 mod common;
 
 use common::*;
 use futures_util::{SinkExt, StreamExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -24,7 +27,14 @@ struct Program {
 
 impl Drop for Program {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        // The editor is several processes, which outlive the first one where
+        // only that is killed. They end in order at a SIGTERM; the group takes
+        // what is left.
+        let group = format!("-{}", self.child.id());
+        for signal in ["-TERM", "-KILL"] {
+            let _ = Command::new("kill").args([signal, "--", &group]).status();
+            std::thread::sleep(Duration::from_secs(1));
+        }
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -44,6 +54,7 @@ async fn start(
     let child = Command::new(program)
         .args(args(socket.to_str().unwrap(), &dir))
         .env("HOME", &dir)
+        .process_group(0)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -152,4 +163,59 @@ async fn an_editor_works() {
     tokio::time::timeout(Duration::from_secs(20), answer)
         .await
         .unwrap();
+}
+
+/// AT-PRXY-02-5: the page of the editor in a browser, whose terminal prints
+/// 200 MB (X-08).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs code-server, named by STUDIO_CODE_SERVER, and a browser"]
+async fn an_editor_prints_much() {
+    drive_an_editor(["200", "0", "0"]).await;
+}
+
+/// The page sends the text of a file of 30 MB in one message, and the editor
+/// works on. With a limit of 16 MiB its socket ended here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs code-server, named by STUDIO_CODE_SERVER, and a browser"]
+async fn an_editor_sends_a_message_of_thirty_megabytes() {
+    drive_an_editor(["1", "0", "30"]).await;
+}
+
+/// `through-proxy.mjs` with its last three arguments.
+async fn drive_an_editor(case: [&str; 3]) {
+    let (studio, _, session, cookie) = opened().await;
+    let editor = start(&studio, "STUDIO_CODE_SERVER", |socket, dir| {
+        let settings = dir.join("data/User");
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::create_dir(dir.join("work")).unwrap();
+        std::fs::write(
+            settings.join("settings.json"),
+            r#"{"security.workspace.trust.enabled":false,"workbench.editorLargeFileConfirmation":500}"#,
+        )
+        .unwrap();
+        let args = ["--auth", "none", "--disable-telemetry"];
+        let mut args = args.map(str::to_owned).to_vec();
+        args.extend(["--socket".into(), socket.to_owned()]);
+        for (name, place) in [("--user-data-dir", "data"), ("--config", "c.yaml")] {
+            args.extend([name.into(), dir.join(place).display().to_string()]);
+        }
+        args.push(dir.join("work").display().to_string());
+        args
+    })
+    .await;
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../experiments/X-08/through-proxy.mjs"
+    );
+    let status = tokio::process::Command::new("node")
+        .arg(script)
+        .arg(studio.addr.to_string())
+        .arg(session.host())
+        .arg(editor.dir.join("work"))
+        .args(case)
+        .env("STUDIO_COOKIE", &cookie)
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success());
 }

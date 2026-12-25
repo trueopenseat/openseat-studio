@@ -10,6 +10,7 @@
 mod activity;
 mod admission;
 mod forward;
+mod frames;
 pub mod framing;
 pub mod host;
 pub mod ladder;

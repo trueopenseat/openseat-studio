@@ -1,6 +1,6 @@
 //! The path of one request on a session host, step by step (REQP-01).
 
-use crate::activity::Kind;
+use crate::activity::{Kind, Watch};
 use crate::admission::{Core, Grant, Verdict, within};
 use crate::host::{ContentHost, Label, content_host};
 use crate::open::{self, HANDOFF_LIFE};
@@ -32,7 +32,6 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::{Instant, timeout, timeout_at};
-use tokio_tungstenite::tungstenite::Message;
 
 /// How long an agent may take to open a stream, and an upgrade altogether.
 const OPEN: Duration = Duration::from_secs(10);
@@ -312,8 +311,9 @@ async fn socket(
         // It fails where the browser has gone, and then nothing is left open.
         if let Ok(browser) = browser.await {
             let of = grant.clone();
-            let typed = |message: &Message| {
-                if socket.is_input(message) {
+            let mut watch = Watch::new(socket);
+            let typed = |text: bool, part: &[u8], last: bool| {
+                if watch.part(text, part, last) {
                     core.user_input(&of);
                 }
             };
