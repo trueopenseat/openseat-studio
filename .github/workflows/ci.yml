@@ -118,7 +118,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q debhelper libpam0g-dev
+          sudo apt-get install -y -q build-essential debhelper libpam0g-dev
           rustup target add "$(uname -m)-unknown-linux-musl"
       # The release profile is for a release. The second build has nothing to
       # compile.
