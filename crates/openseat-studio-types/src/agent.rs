@@ -623,6 +623,47 @@ pub struct BootstrapFile {
 /// The word in place of a launch token that turns an agent into a canary.
 pub const CANARY_TOKEN: &str = "canary";
 
+/// What a canary writes for the helper (AGNT-06). It judges nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CanaryReport {
+    /// The user of the agent.
+    pub uid: u32,
+    /// Its group.
+    pub gid: u32,
+    /// Its further groups.
+    pub groups: Vec<u32>,
+    /// The value of the variable, where it is set.
+    pub xdg_runtime_dir: Option<String>,
+    /// A UDP socket to an address outside.
+    pub connect: CanaryAttempt,
+    /// A question to the resolvers of the host.
+    pub resolve: CanaryAttempt,
+    /// The child that takes more memory than it may.
+    pub memory: CanaryMemory,
+}
+
+/// How an attempt of the canary went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum CanaryAttempt {
+    Failed,
+    Succeeded,
+}
+
+/// What became of the child that takes memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanaryMemory {
+    /// A signal ended it.
+    Killed,
+    /// It had not finished when its time was over.
+    Held,
+    /// It wrote every byte.
+    Exceeded,
+}
+
 impl From<&BootstrapMaterial> for BootstrapFile {
     fn from(m: &BootstrapMaterial) -> Self {
         let socket = m.server_address.starts_with('/');

@@ -28,6 +28,13 @@ pub const PAMD_SOCKET: &str = "/run/openseat-studio-pamd/pamd.sock";
 pub const SESSION_RUNTIME_ROOT: &str = "/run/openseat-studio/s";
 /// The bootstrap file inside the runtime directory of a session.
 pub const BOOTSTRAP_FILE: &str = "bootstrap.json";
+/// The variable that names the bootstrap file to the agent. Its value is a
+/// path and never a secret, and the product does not get it.
+pub const BOOTSTRAP_ENV: &str = "OPENSEAT_STUDIO_AGENT_BOOTSTRAP";
+/// The variable that names the runtime directory of the generation.
+pub const RUNTIME_DIR_ENV: &str = "OPENSEAT_STUDIO_RUNTIME_DIR";
+/// What a canary saw, inside its runtime directory.
+pub const CANARY_FILE: &str = "canary.json";
 /// The file with the secret between the agent and the product.
 pub const BRIDGE_SECRET_FILE: &str = "bridge.secret";
 /// The socket of the product inside the runtime directory.
