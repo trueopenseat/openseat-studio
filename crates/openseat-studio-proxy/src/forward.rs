@@ -163,7 +163,7 @@ fn guard(core: Arc<Core>, grant: Grant, framing: FramingWatch, product: &Connect
         let Some(place) = core.live.enter(grant.parties, false) else {
             return;
         };
-        if core.watch(grant, place, Duration::ZERO).await == End::Revoked {
+        if core.watch(grant, &place, Duration::ZERO).await == End::Revoked {
             product.abort();
             framing.abort();
         }

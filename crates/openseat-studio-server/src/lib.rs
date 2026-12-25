@@ -17,6 +17,7 @@ pub mod web;
 use openseat_studio_auth::{Auth, identity::Accounts};
 use openseat_studio_launch::Backends;
 use openseat_studio_proxy::Proxy;
+use openseat_studio_proxy::ladder::Ladder;
 use openseat_studio_store::Store;
 use openseat_studio_types::config::Config;
 use openseat_studio_types::time::Clock;
@@ -89,7 +90,7 @@ impl App {
             store: store.clone(),
             clock: clock.clone(),
             channels: agents.clone(),
-            lifecycle: lifecycle.clone(),
+            ladder: Ladder::of(&config),
         }));
         let auth = Auth::new(config.clone(), store.clone(), clock.clone());
         Self {

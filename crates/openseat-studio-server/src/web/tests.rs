@@ -149,8 +149,9 @@ async fn app(port: u16) -> (App, Arc<FakeClock>, Arc<Dir>) {
     let now = Timestamp::parse(NOW).unwrap();
     let time = Arc::new(FakeClock::at(now));
     let clock: Arc<dyn Clock> = time.clone();
+    // The level `full` would need the Public Suffix List of the host.
     let config = format!(
-        "[server]\nhost = \"studio.example.org\"\npublic_port = {port}\n[[backends]]\nname = \"host\"\nkind = \"systemd\"\ndefault = true\n[content]\ndomain = \"sessions.example.net\"\n"
+        "[server]\nhost = \"studio.example.org\"\npublic_port = {port}\n[[backends]]\nname = \"host\"\nkind = \"systemd\"\ndefault = true\n[content]\ndomain = \"sessions.example.net\"\nlevel = \"subdomain\"\n"
     );
     let config = Arc::new(Config::parse(&config).unwrap());
     let file = dir.join("studio.db");

@@ -100,8 +100,8 @@ pub struct Parts {
     pub clock: Arc<dyn Clock>,
     /// The agents.
     pub channels: Arc<dyn Channels>,
-    /// The lifecycle.
-    pub lifecycle: Arc<dyn Resume>,
+    /// What this installation can serve.
+    pub ladder: ladder::Ladder,
 }
 
 /// An opening that the Studio host has authorized.

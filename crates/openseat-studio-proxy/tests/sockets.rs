@@ -9,6 +9,7 @@ use openseat_studio_proxy::Changed;
 use openseat_studio_types::error::ErrorCode;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -21,7 +22,8 @@ async fn connect(studio: &Studio, call: Call) -> WebSocketStream<TcpStream> {
 }
 
 async fn echo(socket: &mut WebSocketStream<TcpStream>, message: Message) {
-    socket.send(message.clone()).await.unwrap();
+    // Where the proxy has closed, its frame says why.
+    let _ = socket.send(message.clone()).await;
     assert_eq!(next(socket).await, message);
 }
 
@@ -55,6 +57,8 @@ async fn a_socket_has_two_handshakes_and_whole_messages() {
     .header("Sec-WebSocket-Extensions", "permessage-deflate")
     .header("X-OpenSeat-Studio-User", "root")
     .header("X-Forwarded-For", "192.0.2.1")
+    .header("X-Forwarded-Host", "evil.test")
+    .header("X_Forwarded_Host", "evil.test")
     .header("Forwarded", "for=192.0.2.1");
     let (reply, stream) = shake(&studio, call).await;
     assert_eq!(reply.status, 101);
@@ -86,6 +90,8 @@ async fn a_socket_has_two_handshakes_and_whole_messages() {
         "x-openseat-studio-user",
         "forwarded",
         "x-forwarded-for",
+        "x-forwarded-host",
+        "x_forwarded_host",
     ] {
         assert_eq!(seen.header(gone), None, "{gone}");
     }
@@ -127,6 +133,15 @@ async fn the_origin_of_an_upgrade_is_compared_exactly() {
         vec![("Origin", &*sibling), site("same-site")],
         vec![("Origin", &*own), site("same-site")],
         vec![("Origin", &*own), site("cross-site")],
+        // What code-server would believe more than the `Host`.
+        vec![
+            ("Origin", "https://evil.test"),
+            ("X-Forwarded-Host", "evil.test"),
+        ],
+        vec![
+            ("Origin", "https://evil.test"),
+            ("Forwarded", "host=evil.test"),
+        ],
     ] {
         let mut call = get(&session.host(), "/ws")
             .cookie(&cookie)
@@ -152,7 +167,20 @@ async fn a_handshake_that_the_product_fails_opens_nothing() {
     let ask = || {
         let call = upgrade(&session, "/ws", &cookie).header("Sec-WebSocket-Protocol", "a");
         let addr = studio.addr;
-        async move { parse_reply(&send_raw(addr, &call.bytes()).await) }
+        async move {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream.write_all(&call.bytes()).await.unwrap();
+            let mut raw = Vec::new();
+            loop {
+                assert_ne!(stream.read_buf(&mut raw).await.unwrap(), 0);
+                if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let reply = parse_reply(&raw);
+                    if reply.complete {
+                        return reply;
+                    }
+                }
+            }
+        }
     };
     let answer = |text: String| studio.product.manner.lock().unwrap().answer = Some(text.into());
     answer(
@@ -212,7 +240,12 @@ async fn a_malformed_upgrade_is_refused() {
         reply.assert(400, "request.invalid");
     }
     // Another protocol is not switched to; the request is a plain one.
-    let reply = with("13", KEY, "h2c").send(&studio).await;
+    let reply = get(&session.host(), "/")
+        .cookie(&cookie)
+        .header("Upgrade", "h2c")
+        .header("Connection", "Upgrade, close")
+        .send(&studio)
+        .await;
     assert_eq!(reply.status, 200);
     assert_eq!(studio.product.last().header("upgrade"), None);
 }
@@ -249,8 +282,8 @@ async fn a_socket_is_judged_again_at_every_interval() {
     let (studio, person, session, cookie) = opened().await;
     let mut socket = connect(&studio, upgrade(&session, "/", &cookie)).await;
     let clock = Hold::clock();
-    for _ in 0..3 {
-        clock.pass(50).await;
+    for _ in 0..8 {
+        clock.pass(20).await;
         echo(&mut socket, Message::text("held")).await;
     }
     studio
@@ -259,8 +292,8 @@ async fn a_socket_is_judged_again_at_every_interval() {
             person.id
         ))
         .await;
-    clock.pass(61).await;
-    assert_eq!(code(&next(&mut socket).await), 1008);
+    let (end, ()) = tokio::join!(next(&mut socket), clock.pass(61));
+    assert_eq!(code(&end), 1008);
 }
 
 #[tokio::test]

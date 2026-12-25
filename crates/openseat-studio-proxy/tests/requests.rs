@@ -536,35 +536,43 @@ async fn read_until(stream: &mut TcpStream, end: &[u8]) -> Vec<u8> {
 
 /// AT-PRXY-02-4 and AT-PRXY-06-1: a long answer has no deadline, and a right
 /// that has to stand.
+async fn ends_with_the_access(path: &str) {
+    let (studio, person, session, cookie) = opened().await;
+    let clock = Hold::clock();
+    let mut stream = TcpStream::connect(studio.addr).await.unwrap();
+    let request = get(&session.host(), path).cookie(&cookie).bytes();
+    stream.write_all(&request).await.unwrap();
+    read_until(&mut stream, b"\r\n\r\n").await;
+    let open = || studio.product.open.load(Ordering::SeqCst) == 1;
+    // Past every deadline of the admission, and past two judgements.
+    clock.pass(150).await;
+    assert!(open(), "{path}");
+    studio
+        .seed(format!(
+            "UPDATE sign_in_sessions SET ended_at = 1, end_reason = 'sign_out' WHERE id = '{}'",
+            person.sign_in
+        ))
+        .await;
+    studio.proxy.access_changed(Changed::SignIn(person.sign_in));
+    eventually("the stream of the product ends", || !open()).await;
+    // Nobody read the flood, and its connection ends all the same.
+    let mut raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+    let _ = stream.read_to_end(&mut raw).await;
+    assert!(
+        !raw.ends_with(b"\r\n0\r\n\r\n"),
+        "{path}: it looks complete"
+    );
+}
+
 #[tokio::test]
 async fn a_long_answer_ends_with_the_access() {
-    for path in ["/stream", "/flood"] {
-        let (studio, person, session, cookie) = opened().await;
-        let clock = Hold::clock();
-        let mut stream = TcpStream::connect(studio.addr).await.unwrap();
-        let request = get(&session.host(), path).cookie(&cookie).bytes();
-        stream.write_all(&request).await.unwrap();
-        read_until(&mut stream, b"\r\n\r\n").await;
-        let open = || studio.product.open.load(Ordering::SeqCst) == 1;
-        // Past every deadline of the admission, and past two judgements.
-        clock.pass(150).await;
-        assert!(open(), "{path}");
-        studio
-            .seed(format!(
-                "UPDATE sign_in_sessions SET ended_at = 1, end_reason = 'sign_out' WHERE id = '{}'",
-                person.sign_in
-            ))
-            .await;
-        studio.proxy.access_changed(Changed::SignIn(person.sign_in));
-        eventually("the stream of the product ends", || !open()).await;
-        // Nobody read the flood, and its connection ends all the same.
-        let mut raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
-        let _ = stream.read_to_end(&mut raw).await;
-        assert!(
-            !raw.ends_with(b"\r\n0\r\n\r\n"),
-            "{path}: it looks complete"
-        );
-    }
+    ends_with_the_access("/stream").await;
+}
+
+/// Nobody reads this one, so its end cannot wait for a write.
+#[tokio::test]
+async fn an_answer_that_nobody_reads_ends_too() {
+    ends_with_the_access("/flood").await;
 }
 
 /// A browser that leaves takes the stream with it.

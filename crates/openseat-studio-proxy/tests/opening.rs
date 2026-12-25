@@ -339,3 +339,20 @@ async fn a_page_of_an_unknown_session_leads_to_the_open_page_too() {
         .unwrap_err();
     assert_eq!(error.code.as_str(), "proxy.session_not_running");
 }
+
+/// OPEN-05: a level that the facts do not support opens nothing.
+#[tokio::test]
+async fn an_unsupported_level_makes_no_handoff() {
+    let studio = studio_at(
+        443,
+        "tls_cert = \"/nonexistent/cert.pem\"\ntls_key_file = \"/nonexistent/key.pem\"\n",
+    )
+    .await;
+    let person = studio.person(false).await;
+    let session = studio.session(&person).await;
+    let begun = begin(&studio, &session, "/", "a=1").await;
+    let refused = studio
+        .ticket(&person, &session, "/", &begun.challenge)
+        .await;
+    assert_eq!(refused.unwrap_err().code.as_str(), "proxy.ladder_refused");
+}

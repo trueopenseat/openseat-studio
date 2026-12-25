@@ -285,7 +285,7 @@ async fn socket(
         let (product, _connection) = *product;
         // It fails where the browser has gone, and then nothing is left open.
         if let Ok(browser) = browser.await {
-            let guard = core.watch(grant, place, core.first_recheck());
+            let guard = core.watch(grant, &place, core.first_recheck());
             relay::run(TokioIo::new(browser), TokioIo::new(product), timing, guard).await;
         }
     });
@@ -398,6 +398,7 @@ pub(crate) async fn ticket(core: &Core, opening: Opening<'_>) -> Result<Ticket> 
         return Err(Error::of(ErrorCode::ProxySessionNotRunning));
     }
     let now = core.now();
+    core.parts.ladder.admit(now)?;
     if core.completions.loops(label, path, challenge, now) {
         return Ok(Ticket::NotCompleting);
     }

@@ -9,8 +9,9 @@
 use http_body_util::{BodyExt, Full};
 use openseat_studio_proxy::framing::Guarded;
 use openseat_studio_proxy::host::Label;
+use openseat_studio_proxy::ladder::{Ladder, SuffixList};
 use openseat_studio_proxy::{
-    Body, ByteStream, Channels, Opening, Parts, Peer, Proxy, Resume, Ticket, seal_refusal,
+    Body, ByteStream, Channels, Opening, Parts, Peer, Proxy, Ticket, seal_refusal,
 };
 use openseat_studio_store::model::AuditFilter;
 use openseat_studio_store::{SqliteStore, Store};
@@ -75,6 +76,8 @@ pub struct Manner {
     pub refuse: Option<ErrorCode>,
     /// The agent never answers.
     pub hang: bool,
+    /// The socket of a real product, which then answers.
+    pub socket: Option<PathBuf>,
     /// The whole answer of the product to any request, instead of its own.
     pub answer: Option<Vec<u8>>,
 }
@@ -117,6 +120,10 @@ impl Channels for Agents {
             }
             if let Some(code) = manner.refuse {
                 return Err(Error::of(code));
+            }
+            if let Some(socket) = manner.socket {
+                let stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+                return Ok(Box::new(stream) as Box<dyn ByteStream>);
             }
             let (ours, theirs) = tokio::io::duplex(64 * 1024);
             tokio::spawn(async move {
@@ -287,14 +294,6 @@ async fn serve_socket(mut stream: DuplexStream, request: &Seen) -> io::Result<()
     Ok(())
 }
 
-struct NoResume;
-
-impl Resume for NoResume {
-    fn resume_for_open(&self, _: SessionId, _: RequestId) -> BoxFuture<'_, Result<()>> {
-        Box::pin(std::future::ready(Err(Error::unfinished("A resume"))))
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The Studio.
 
@@ -349,6 +348,8 @@ pub async fn studio_at(port: u16, content: &str) -> Studio {
         "[server]\nhost = \"{STUDIO}\"\npublic_port = {port}\n[content]\ndomain = \"{DOMAIN}\"\n{content}"
     ))
     .unwrap();
+    let suffixes = SuffixList::parse("com\norg\n");
+    let ladder = Ladder::with(&config, suffixes.as_ref());
     let dir = std::env::temp_dir().join(format!("studio-proxy-{}", RequestId::new()));
     std::fs::create_dir(&dir).unwrap();
     let store = SqliteStore::open(&dir.join("studio.db"), Duration::from_secs(5), NOW)
@@ -361,7 +362,7 @@ pub async fn studio_at(port: u16, content: &str) -> Studio {
         store: Arc::new(store.clone()),
         clock: Arc::clone(&clock) as Arc<dyn Clock>,
         channels: Arc::new(Agents(Arc::clone(&product))),
-        lifecycle: Arc::new(NoResume),
+        ladder,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

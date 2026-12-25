@@ -231,8 +231,10 @@ impl Core {
     }
 
     /// Judges a live connection until it must end: first after `wait`, then
-    /// at every interval, when its right expires, and whenever it is rung.
-    pub(crate) async fn watch(&self, grant: Grant, place: Place, mut wait: Duration) -> End {
+    /// at every interval, when its right expires, and whenever it is rung. The
+    /// place stays with the caller, who gives it up when the connection is
+    /// closed: a stopping Studio waits for that.
+    pub(crate) async fn watch(&self, grant: Grant, place: &Place, mut wait: Duration) -> End {
         let interval = self.parts.config.content.websocket_recheck_interval.std();
         loop {
             let left = grant.expires_at.since(self.now());
