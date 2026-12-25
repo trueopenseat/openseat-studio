@@ -94,6 +94,26 @@ async fn tls_is_chosen_by_name() {
 }
 
 #[tokio::test]
+async fn a_trusted_proxy_may_send_the_studio_host_over_any_connection() {
+    let studio = Studio::start(|config| {
+        common::with_tls(config);
+        config.server.trusted_proxies = vec!["127.0.0.1".parse().unwrap()];
+    })
+    .await;
+    let session = "abcdefghijklmnop.sessions.example.net";
+    let (_, answer) = studio
+        .tls(session, &get("studio.example.org", HEALTHY, ""))
+        .await;
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    // For a session host the names have to agree, whoever sends it.
+    let (_, answer) = studio
+        .tls("studio.example.org", &get(session, "/", ""))
+        .await;
+    assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+    studio.stop().await;
+}
+
+#[tokio::test]
 async fn an_address_in_use_is_a_refused_start() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = taken.local_addr().unwrap();

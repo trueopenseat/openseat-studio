@@ -263,7 +263,6 @@ fn certified(section: &str, files: &Tls) -> Result<Arc<CertifiedKey>> {
 struct Forwarded {
     address: IpAddr,
     https: bool,
-    host: Option<String>,
     /// Whether the peer is a trusted proxy.
     trusted: bool,
 }
@@ -280,7 +279,6 @@ fn client_of(headers: &HeaderMap, peer: SocketAddr, tls: bool, trusted: &[IpAddr
         return Forwarded {
             address: peer,
             https: tls,
-            host: None,
             trusted: false,
         };
     }
@@ -310,8 +308,46 @@ fn client_of(headers: &HeaderMap, peer: SocketAddr, tls: bool, trusted: &[IpAddr
     Forwarded {
         address,
         https: first("x-forwarded-proto").map_or(tls, |p| p.eq_ignore_ascii_case("https")),
-        host: first("x-forwarded-host"),
         trusted: true,
+    }
+}
+
+/// The host that a request is for, or `None` where nothing says it clearly.
+///
+/// `Host` decides. A trusted proxy that puts the name of its upstream there
+/// can name the Studio host in `X-Forwarded-Host`. That header is not proof
+/// of anything else: a page of a session can set it on a request to its own
+/// host, and many proxies pass it on as it came. So it never moves a request
+/// away from a host that is `served`, and it never names a session host.
+fn asked_host(
+    headers: &HeaderMap,
+    trusted: bool,
+    studio: &str,
+    served: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+        return None;
+    };
+    let host = normalize_host(host.to_str().ok()?)?;
+    if !trusted {
+        return Some(host);
+    }
+    // Each proxy on the way may have added one. They have to agree, because
+    // the first can be from the sender.
+    let mut told: Option<String> = None;
+    for value in headers.get_all("x-forwarded-host") {
+        for name in value.to_str().ok()?.split(',') {
+            let name = normalize_host(name)?;
+            if told.as_ref().is_some_and(|told| *told != name) {
+                return None;
+            }
+            told = Some(name);
+        }
+    }
+    match told {
+        Some(told) if told != host => (told == studio && !served(&host)).then_some(told),
+        _ => Some(host),
     }
 }
 
@@ -342,13 +378,10 @@ impl Site {
         let page = web::wants_page(request.headers());
         let trusted = &self.app.config.server.trusted_proxies;
         let client = client_of(request.headers(), conn.peer, conn.tls, trusted);
-        let mut hosts = request.headers().get_all(header::HOST).iter();
-        let (named, second) = (hosts.next(), hosts.next());
-        let host = match (&client.host, named, second) {
-            (Some(host), _, None) => normalize_host(host),
-            (None, Some(host), None) => host.to_str().ok().and_then(normalize_host),
-            _ => None,
-        };
+        let studio = self.app.config.server.host.as_str();
+        let host = asked_host(request.headers(), client.trusted, studio, |host| {
+            host == studio || self.app.proxy.serves(host)
+        });
         let span = tracing::info_span!("request", %request_id);
         let answer = async {
             // After a violation nothing on the connection can be trusted.
@@ -357,8 +390,10 @@ impl Site {
             }
             check_headers(request.headers())
                 .map_err(|v| Error::new(ErrorCode::RequestInvalid, v.message()))?;
-            // A connection made for one name serves that name only. The
-            // connections of a trusted proxy carry many.
+            // A connection made for one name serves that name only, so that
+            // no browser uses it for another. A trusted proxy may send all
+            // it has over one connection and has made this check itself. The
+            // proxy of the session hosts makes it again, for everybody.
             if let Some(name) = &conn.server_name
                 && !client.trusted
                 && host.as_ref() != Some(name)
@@ -756,7 +791,53 @@ mod tests {
             &["10.0.0.2"],
         );
         assert_eq!(c.address.to_string(), "10.0.0.1");
-        assert!(!c.https && c.host.is_none());
+        assert!(!c.https);
+    }
+
+    #[test]
+    fn a_forwarded_host_moves_no_request_between_hosts() {
+        const STUDIO: &str = "studio.example.org";
+        const SESSION: &str = "abc.sessions.example.net";
+        const INNER: &str = "10.0.0.9:8490";
+        let asked = |trusted: bool, host: &str, told: &[&str]| {
+            let mut headers = HeaderMap::new();
+            headers.append(header::HOST, host.parse().unwrap());
+            for told in told {
+                headers.append("x-forwarded-host", told.parse().unwrap());
+            }
+            asked_host(&headers, trusted, STUDIO, |h| h == STUDIO || h == SESSION)
+        };
+        for (host, told, expected) in [
+            (STUDIO, &[][..], Some(STUDIO)),
+            (STUDIO, &["Studio.example.org:443"], Some(STUDIO)),
+            // A chain of proxies that all keep the host.
+            (
+                SESSION,
+                &["abc.sessions.example.net, abc.sessions.example.net"],
+                Some(SESSION),
+            ),
+            // A proxy that names its upstream in `Host`.
+            (INNER, &[STUDIO], Some(STUDIO)),
+            (INNER, &[STUDIO, STUDIO], Some(STUDIO)),
+            // The page of a session, or somebody who wants to look like one.
+            (SESSION, &[STUDIO], None),
+            (STUDIO, &[SESSION], None),
+            // A session host is named by `Host` only.
+            (INNER, &[SESSION], None),
+            // The header of the sender, and that of a proxy behind it.
+            (INNER, &["studio.example.org, other.example.org"], None),
+            (SESSION, &[STUDIO, SESSION], None),
+            (STUDIO, &["not a name"], None),
+            (STUDIO, &[""], None),
+        ] {
+            assert_eq!(
+                asked(true, host, told).as_deref(),
+                expected,
+                "{host} {told:?}"
+            );
+        }
+        // From a stranger the header is not read.
+        assert_eq!(asked(false, SESSION, &[STUDIO]).as_deref(), Some(SESSION));
     }
 
     #[test]
