@@ -49,7 +49,15 @@ mkdir -p /etc/systemd/resolved.conf.d
 printf '[Resolve]\nDNS=127.0.0.1:5353\nDomains=~example.com ~example.org\n' \
     >/etc/systemd/resolved.conf.d/studio-e2e.conf
 systemctl restart systemd-resolved.service
-has "the name" 127.0.0.1 "$(getent ahostsv4 any.content.example.org)"
+# dnsmasq may not listen yet, and resolved remembers a server that was away.
+for _ in $(seq 30); do
+    found=$(getent ahostsv4 any.content.example.org || true)
+    [ -z "$found" ] || break
+    sleep 1
+    resolvectl flush-caches
+    resolvectl reset-server-features
+done
+has "the name" 127.0.0.1 "$found"
 
 step "certificates of an authority for this test"
 mkdir -p $tls
