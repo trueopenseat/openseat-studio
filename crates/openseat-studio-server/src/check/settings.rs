@@ -650,6 +650,12 @@ async fn installed(config: &Config, around: &Surroundings) -> Probe {
             "run the command again; if it stays so, run the version command of the product by hand";
         return with_lines(Probe::not_run(ID, Area::SessionTypes, "", fix), unanswered);
     }
+    if config.session_types.is_empty() {
+        notes.push(
+            "session types: session_types.enabled is empty, so nobody can start a session"
+                .to_owned(),
+        );
+    }
     if !notes.is_empty() {
         return with_lines(Probe::warning(ID, Area::SessionTypes, ""), notes);
     }

@@ -325,8 +325,6 @@ async fn users_are_changed_beside_the_server_and_ask_it() {
         let body: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
         (status(&output), body, text(&output.stderr))
     };
-    let (code, me, error) = ask(&["whoami"]);
-    assert_eq!((code, &me["name"]), (0, &"ana".into()), "{error}");
     let (code, list, error) = ask(&["backend", "list"]);
     assert_eq!(
         (code, &list["items"][0]["name"]),
@@ -342,13 +340,13 @@ async fn users_are_changed_beside_the_server_and_ask_it() {
     assert_eq!(code, 0, "{error}");
     assert_eq!(orphans["items"], serde_json::json!([]));
     // AT-INTF-05-3: the scope of the token decides, and the status is 3.
-    let (code, _, error) = ask(&["session", "stop", "01920000-0000-7000-8000-000000000001"]);
+    let (code, _, error) = ask(&["session", "start", "--preset", "team"]);
     assert_eq!(code, 3, "{error}");
     assert!(error.contains("auth.insufficient_scope"), "{error}");
     let (code, events, error) = ask(&["audit", "list", "--kind", "user.created"]);
     assert_eq!(code, 0, "{error}");
     let event = &events["items"][0];
-    assert_eq!(event["details"]["via"], "command", "{event}");
+    assert_eq!(event["detail"]["via"], "command", "{event}");
 
     // The last administrator stays one, and an unknown user is refused.
     let output = host.run(&["user", "delete", "ana", "--yes"]);

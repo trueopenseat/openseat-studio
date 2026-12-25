@@ -159,7 +159,7 @@ fn config_text(dir: &Path, server: &str, content: &str, more: &str) -> Config {
         "[server]\nhost = \"studio.example.com\"\nlisten = \"127.0.0.1:0\"\n\
          data_dir = \"{dir}/data\"\nkeys_dir = \"{dir}/keys\"\n{server}\n\
          [store]\npath = \"{dir}/data/studio.db\"\n[content]\n{content}\n\
-         [[backends]]\nname = \"local\"\nkind = \"systemd\"\ndefault = true\n\
+         [session_types]\nenabled = [\"terminal\"]\n[[backends]]\nname = \"local\"\nkind = \"systemd\"\ndefault = true\n\
          canary_user_a = \"studio-a\"\ncanary_user_b = \"studio-b\"\n{more}"
     );
     Config::parse(&text).unwrap()
