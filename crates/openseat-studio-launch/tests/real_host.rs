@@ -21,6 +21,7 @@ use openseat_studio_types::id::{InstallationId, RequestId};
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::launcher::ObjectStatus;
 use openseat_studio_types::names;
+use openseat_studio_types::secret::is_base64url;
 use openseat_studio_types::time::{Clock, SystemClock, Timestamp};
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -368,7 +369,9 @@ async fn at_lnch_03_7_no_secret_is_in_sight_of_another_account() {
     );
     let seen = String::from_utf8_lossy(&seen.stdout);
     assert!(seen.contains(&unit) && seen.contains(names::AGENT_PROGRAM));
-    let secret = token.rsplit('_').next().unwrap();
+    // The random part, whole: it can have a `_` of its own.
+    let secret = &token[token.len() - 43..];
+    assert!(is_base64url(secret, 43));
     assert!(!seen.contains(secret), "the token is in sight");
     let limit = Instant::now() + Duration::from_secs(60);
     launcher.delete(object, limit).await.unwrap();
