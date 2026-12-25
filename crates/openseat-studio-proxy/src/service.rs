@@ -6,7 +6,8 @@ use crate::host::{ContentHost, Label, content_host};
 use crate::open::{self, HANDOFF_LIFE};
 use crate::relay::{self, Timing};
 use crate::rewrite::{
-    request_headers, request_id_value, response_headers, strip_hop_by_hop, studio_cookies,
+    keep_inside, request_headers, request_id_value, response_headers, strip_hop_by_hop,
+    studio_cookies,
 };
 use crate::upgrade::{self, Answered, Offer};
 use crate::{Body, ByteStream, Opening, Peer, Ticket, forward, framing, origin};
@@ -165,6 +166,7 @@ pub(crate) async fn handle(
     if offer.is_none() && kind.is_input(&parts.method, parts.uri.path()) {
         core.user_input(&grant);
     }
+    let (path, session_type) = (parts.uri.path().to_owned(), grant.session_type.clone());
     let request = Request::from_parts(parts, body);
     match offer {
         None => {
@@ -182,6 +184,7 @@ pub(crate) async fn handle(
                     }
                 })?;
             response_headers(response.headers_mut(), request_id);
+            keep_inside(response.headers_mut(), &session_type, &path);
             Ok(response)
         }
         Some(offer) => socket(core, &peer, grant, request, &offer, arrived + OPEN).await,

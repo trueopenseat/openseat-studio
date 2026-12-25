@@ -72,13 +72,35 @@ fn processes(dir: &Path) -> Vec<(PathBuf, String)> {
 /// The rows of the kernel's tables for the TCP listeners and the abstract
 /// sockets of these processes.
 fn open_listeners(dir: &Path) -> Vec<String> {
-    let sockets: Vec<String> = processes(dir)
+    let found = processes(dir).into_iter().map(|(p, _)| p).collect();
+    let sockets = listeners_of(found);
+    sockets.expect("a socket")
+}
+
+/// The processes that have this home in their environment.
+fn at_home(home: &Path) -> Vec<PathBuf> {
+    let home = format!("HOME={}", home.display());
+    let entries = std::fs::read_dir("/proc").unwrap();
+    entries
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let all = std::fs::read(p.join("environ")).unwrap_or_default();
+            all.split(|b| *b == 0).any(|v| v == home.as_bytes())
+        })
+        .collect()
+}
+
+/// `None` where the processes have no socket at all.
+fn listeners_of(processes: Vec<PathBuf>) -> Option<Vec<String>> {
+    let sockets: Vec<String> = processes
         .iter()
-        .flat_map(|(p, _)| std::fs::read_dir(p.join("fd")).into_iter().flatten())
+        .flat_map(|p| std::fs::read_dir(p.join("fd")).into_iter().flatten())
         .filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
         .filter_map(|l| Some(l.to_str()?.strip_prefix("socket:[")?.replace(']', "")))
         .collect();
-    assert!(!sockets.is_empty());
+    if sockets.is_empty() {
+        return None;
+    }
     let rows = |table: &str| std::fs::read_to_string(table).unwrap_or_default();
     let tcp = rows("/proc/net/tcp") + &rows("/proc/net/tcp6");
     let tcp = tcp.lines().filter(|row| {
@@ -91,7 +113,7 @@ fn open_listeners(dir: &Path) -> Vec<String> {
         fields.get(7).is_some_and(|name| name.starts_with('@'))
             && sockets.iter().any(|s| fields.get(6) == Some(&s.as_str()))
     });
-    tcp.chain(unix).map(String::from).collect()
+    Some(tcp.chain(unix).map(String::from).collect())
 }
 
 /// AT-TYPE-01-1 and AT-PRXY-04-1, the part of the agent:
@@ -386,6 +408,52 @@ async fn pluto_on_its_port_with_its_secret() {
         other.read_to_string(&mut answer).await.unwrap();
         assert!(answer.starts_with("HTTP/1.1 403"), "{path}: {answer}");
     }
+
+    // The process of a notebook has a listener too, which runs code for
+    // whoever has its secret. Without it another account gets no answer and
+    // is thrown out, and the notebook goes on.
+    let socket = host.product_socket();
+    let made = ask(&channel, &socket, "POST", "/new", "h", "").await;
+    assert!(made.starts_with("HTTP/1.1 200"), "{made}");
+    let own = format!(":{port:04X} ");
+    let others = || -> Vec<String> {
+        let all = listeners_of(at_home(&host.home)).unwrap();
+        all.into_iter().filter(|l| !l.contains(&own)).collect()
+    };
+    until("the listener of the notebook", || !others().is_empty()).await;
+    let runner = others();
+    assert_eq!(runner.len(), 1, "{runner:?}");
+    assert!(runner[0].contains(" 0100007F:"), "{runner:?}");
+    if is_root() {
+        for greeting in [
+            "",
+            "wrong",
+            "wrong secret 16b",
+            "wrong secret 16b1.13.5          ",
+        ] {
+            let answer = tried_by_another(&runner[0], greeting);
+            assert_eq!(answer, "closed 0", "{greeting:?}");
+        }
+        // The runner says why, in the output of the product.
+        let log = StreamTarget::Log {
+            source: LogRing::Runtime,
+            tail_bytes: 1 << 20,
+            follow: true,
+        };
+        let mut lines = channel.open(log).await.unwrap();
+        read_until(&mut lines, "Invalid connection credentials").await;
+    }
+    // The same listener of the same socket: the process went on. The rest of a
+    // row, such as the length of its queue, may change.
+    let identity = |rows: &[String]| -> Vec<(String, String)> {
+        let fields = |row: &String| {
+            let all: Vec<&str> = row.split_whitespace().collect();
+            (all[1].to_owned(), all[9].to_owned())
+        };
+        rows.iter().map(fields).collect()
+    };
+    let now = others();
+    assert_eq!(identity(&now), identity(&runner), "{now:?} {runner:?}");
     no_secret_is_seen(&host, &channel, &host.dir).await;
     channel.stop().await;
     channel.ended().await;
@@ -412,6 +480,30 @@ fn others_at(listener: &str) -> std::process::Child {
     std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut line).unwrap();
     assert_eq!(line, "held\n");
     child
+}
+
+/// Another account sends a greeting to a port of loopback and no more. Gives
+/// whether it was thrown out, and how many bytes it got.
+fn tried_by_another(listener: &str, greeting: &str) -> String {
+    let (_, port) = listener.split_once(" 0100007F:").unwrap();
+    let port = u16::from_str_radix(&port[..4], 16).unwrap();
+    let script = "import os,socket,sys\nos.setgid(65533);os.setuid(65533)\n\
+        s=socket.create_connection(('127.0.0.1',int(sys.argv[1])),20)\n\
+        s.sendall(sys.argv[2].encode())\n\
+        if len(sys.argv[2])<16: s.shutdown(socket.SHUT_WR)\n\
+        got=0\ntry:\n\
+        \x20while True:\n\
+        \x20 b=s.recv(4096)\n\
+        \x20 if not b: break\n\
+        \x20 got+=len(b)\n\
+        except ConnectionResetError: pass\nprint('closed',got)";
+    let run = std::process::Command::new("python3")
+        .args(["-c", script, &port.to_string(), greeting])
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{errors}");
+    String::from_utf8(run.stdout).unwrap().trim().to_owned()
 }
 
 async fn ask(

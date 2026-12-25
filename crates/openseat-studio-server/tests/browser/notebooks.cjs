@@ -95,7 +95,11 @@ run([new URL(origin).hostname, `*.${content}`], async (browser, out, step) => {
     // The secret of the bridge has this form.
     if (/[?&#](token|secret)=|[0-9a-f]{64}/.test(address)) secrets.add(address);
   };
-  context.on('request', (request) => seen(request.url()));
+  // One that the policy of the page stopped was never sent.
+  context.on('requestfinished', (request) => seen(request.url()));
+  context.on('requestfailed', (request) => {
+    if (request.failure()?.errorText !== 'csp') seen(request.url());
+  });
   const watch = (page) => page.on('websocket', (socket) => {
     seen(socket.url());
     socket.on('framesent', () => { frames.sent += 1; });
@@ -161,6 +165,31 @@ run([new URL(origin).hostname, `*.${content}`], async (browser, out, step) => {
       }
     });
 
+    if (type === 'jupyterlab') {
+      await step(`${type}: typing in a terminal`, async () => {
+        const typed = [];
+        notebook.on('websocket', (socket) => {
+          if (socket.url().includes('/terminals/websocket/')) {
+            socket.on('framesent', ({ payload }) => typed.push(JSON.parse(String(payload))[0]));
+          }
+        });
+        await notebook.locator('.jp-Notebook').first().click();
+        await notebook.keyboard.press('Control+Shift+L');
+        await notebook.locator('.jp-LauncherCard', { hasText: 'Terminal' }).first().click();
+        await notebook.locator('.jp-Terminal .xterm-screen').waitFor();
+        await notebook.waitForTimeout(2000);
+        await notebook.locator('.jp-Terminal .xterm-helper-textarea').first().focus();
+        await notebook.keyboard.type('echo typed > typed.txt');
+        await notebook.keyboard.press('Enter');
+        await file('typed.txt', 'typed\n');
+        // The page remembers which tab is in front.
+        await notebook.getByRole('tab', { name: 'Untitled.ipynb' }).first().click();
+        await notebook.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/lab/api/workspaces/'));
+        // The two forms that the proxy tells apart.
+        assert.ok(typed.includes('stdin') && typed.includes('set_size'), [...new Set(typed)].join());
+      });
+    }
+
     await step(`${type}: nobody else`, async () => {
       const address = new URL(notebook.url());
       for (const place of [address.href, `${address.origin}/api/contents`, session]) {
@@ -201,10 +230,6 @@ run([new URL(origin).hostname, `*.${content}`], async (browser, out, step) => {
       await main.locator('[data-state=stopped]').first().waitFor();
     });
   }
-  // The pages of Pluto ask these for a collection of notebooks, for the list of
-  // releases and for a script. The product has no setting for it.
-  const asked = types.includes('pluto')
-    ? ['api.github.com', 'cdn.jsdelivr.net', 'featured.plutojl.org', 'plutojl.org'] : [];
-  assert.deepEqual([...elsewhere].filter((h) => !asked.includes(h)), [], 'other hosts');
+  assert.deepEqual([...elsewhere], [], 'other hosts');
   assert.deepEqual([...secrets], [], 'secrets in addresses');
 });

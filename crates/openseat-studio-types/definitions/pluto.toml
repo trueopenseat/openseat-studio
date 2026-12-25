@@ -11,7 +11,9 @@ licence_row = "LIC-07"
 # The package is the one of the host and not one in the home of the person.
 # A line for people holds the address with the secret, so only warnings are
 # written. The product would update the list of packages at each start; now it
-# does so when the first notebook is opened.
+# does so when the first notebook is opened, and not at all where the list of
+# the host is younger than seven days. The process of the first
+# notebook in a home asks once of its own.
 command = [
     "julia", "--startup-file=no", "-e", '''
 own = joinpath(homedir(), "")
@@ -30,10 +32,11 @@ options = Pluto.Configuration.from_flat_kwargs(;
     dismiss_update_notification = true, enable_ai_editor_features = false,
     workspace_use_distributed_stdlib = true)
 updated = Pkg.UPDATED_REGISTRY_THIS_SESSION
+recent = Pluto.PkgCompat.check_registry_age()
 updated[] = true
 server = Pluto.run!(Pluto.ServerSession(; secret, options))
 wait(server.initial_registry_update_task)
-updated[] = false
+updated[] = recent
 wait(server)
 ''', "{port}", "{runtime_dir}/bridge.secret",
 ]

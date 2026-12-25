@@ -26,11 +26,14 @@ pub(crate) enum Socket {
     Ttyd,
     /// The channels of a Jupyter kernel.
     Kernel,
+    /// A terminal of Jupyter.
+    JupyterTerminal,
     Nothing,
     Everything,
 }
 
 const EXECUTE: &str = "execute_request";
+const STDIN: &str = "stdin";
 
 impl Kind {
     pub(crate) fn of(session_type: &str) -> Self {
@@ -62,11 +65,15 @@ impl Kind {
             Self::CodeServer => Socket::Binary,
             Self::Terminal => Socket::Ttyd,
             Self::Jupyter => {
-                let id = path
+                let one = |id: &str| !id.is_empty() && !id.contains('/');
+                let kernel = path
                     .strip_prefix("/api/kernels/")
                     .and_then(|rest| rest.strip_suffix("/channels"));
-                if id.is_some_and(|id| !id.is_empty() && !id.contains('/')) {
+                let terminal = path.strip_prefix("/terminals/websocket/");
+                if kernel.is_some_and(one) {
                     Socket::Kernel
+                } else if terminal.is_some_and(one) {
+                    Socket::JupyterTerminal
                 } else {
                     Socket::Nothing
                 }
@@ -86,6 +93,7 @@ impl Socket {
             Self::Binary => message.is_binary(),
             Self::Ttyd => bytes(message).first() == Some(&b'0'),
             Self::Kernel => kernel_message(message).is_none_or(|kind| kind == EXECUTE),
+            Self::JupyterTerminal => terminal_message(message).is_none_or(|kind| kind == STDIN),
             Self::Nothing => false,
             Self::Everything => true,
         }
@@ -98,6 +106,13 @@ fn bytes(message: &Message) -> &[u8] {
         Message::Binary(data) => data,
         _ => &[],
     }
+}
+
+/// The first member of a message to a terminal of Jupyter, such as
+/// `["stdin", "ls"]` or `["set_size", 24, 80]`. `None` where it cannot be read.
+fn terminal_message(message: &Message) -> Option<String> {
+    let whole: Vec<serde_json::Value> = serde_json::from_slice(bytes(message)).ok()?;
+    Some(whole.first()?.as_str()?.to_owned())
 }
 
 /// The type of a message to a kernel. `None` where it cannot be read.
@@ -165,6 +180,23 @@ mod tests {
         for kind in ["code-server", "terminal", "pluto"] {
             assert!(!counts(kind, "/", Message::Ping(b"0".to_vec().into())));
             assert!(!counts(kind, "/", Message::Pong(b"0".to_vec().into())));
+        }
+    }
+
+    #[test]
+    fn typing_in_a_terminal_of_jupyter_counts() {
+        let counts = |path, text: &str| Kind::Jupyter.socket(path).is_input(&Message::text(text));
+        let terminal = "/terminals/websocket/1";
+        for input in [r#"["stdin", "l"]"#, "", "no JSON", "[]", "[7]", "{}"] {
+            assert!(counts(terminal, input), "{input}");
+        }
+        assert!(!counts(terminal, r#"["set_size", 24, 80, 600, 900]"#));
+        for other in [
+            "/terminals/websocket/",
+            "/terminals/websocket/1/2",
+            "/terminals/1",
+        ] {
+            assert!(!counts(other, r#"["stdin", "l"]"#), "{other}");
         }
     }
 

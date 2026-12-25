@@ -335,6 +335,19 @@ pub(crate) fn response_headers(headers: &mut HeaderMap, request: RequestId) {
     headers.insert(REQUEST_ID, request_id_value(request));
 }
 
+/// Keeps the start page of Pluto from asking other hosts for its releases and
+/// for a collection of notebooks, for which the product has no setting. That
+/// page runs no notebook. The page that does has no such limit, so what a
+/// person loads in a notebook of their own works.
+pub(crate) fn keep_inside(headers: &mut HeaderMap, session_type: &str, path: &str) {
+    if session_type == "pluto" && matches!(path, "/" | "/index.html") {
+        headers.append(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("connect-src 'self'"),
+        );
+    }
+}
+
 /// What a refusal on a session host needs, whoever writes its body: nobody
 /// keeps it, and its connection is not used again (REQP-03, REQP-04).
 pub fn seal_refusal(headers: &mut HeaderMap) {
@@ -636,6 +649,21 @@ mod tests {
                 REQUEST_ID.as_str()
             ]
         );
+    }
+
+    #[test]
+    fn only_the_start_page_of_pluto_is_kept_inside() {
+        let policies = |session_type, path| {
+            let mut map = HeaderMap::new();
+            keep_inside(&mut map, session_type, path);
+            map.len()
+        };
+        assert_eq!(policies("pluto", "/"), 1);
+        assert_eq!(policies("pluto", "/index.html"), 1);
+        assert_eq!(policies("pluto", "/edit"), 0);
+        for other in ["jupyterlab", "jupyter-notebook", "code-server", "terminal"] {
+            assert_eq!(policies(other, "/"), 0, "{other}");
+        }
     }
 
     #[test]
