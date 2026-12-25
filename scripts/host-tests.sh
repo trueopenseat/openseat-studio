@@ -34,8 +34,9 @@ inner() {
   mkdir -p /run/openseat-studio /var/lib/openseat-studio-helper "$(dirname "$agent")"
   export OPENSEAT_STUDIO_TEST_ACCOUNT=$account
   echo "== as root"
-  "$program" --ignored ${filter:+"$filter"} --skip alone_
-  echo "== one at a time, since they change the host"
+  # One at a time: they share the directory of the account.
+  "$program" --ignored ${filter:+"$filter"} --test-threads=1 --skip alone_
+  echo "== those that change the host"
   case ${filter:-alone_} in
     alone_*) "$program" --ignored "${filter:-alone_}" --test-threads=1 ;;
   esac
@@ -48,7 +49,7 @@ inner() {
     -p NoNewPrivileges=yes -p PrivateNetwork=yes -p RestrictAddressFamilies=AF_UNIX \
     -p ProtectSystem=strict -p PrivateTmp=yes -p IPAddressDeny=any \
     -p ReadWritePaths="/run/openseat-studio /var/lib/openseat-studio-helper -/home" \
-    "$program" --ignored ${filter:+"$filter"} --skip alone_ --skip at_lnch_07_4_
+    "$program" --ignored ${filter:+"$filter"} --test-threads=1 --skip alone_ --skip at_lnch_07_4_
 }
 
 build() {

@@ -6,7 +6,7 @@
 //! with [`QUERY`]; its exit status is the answer.
 
 use super::bus::{Phase, Refusal};
-use super::host::{Host, Query, blocking, processes};
+use super::host::{Host, Query, RUN_ROOT, blocking, clear_aside, processes, set_aside};
 use super::{UnitSpec, evidence};
 use crate::files;
 use openseat_studio_types::agent::{
@@ -93,6 +93,8 @@ pub async fn attempt(
     b: &PosixIdentity,
     deadline: Instant,
 ) -> Result<Attempts> {
+    a.check()?;
+    b.check()?;
     if a.uid == b.uid {
         return Err(Error::new(
             ErrorCode::ConfigBadValue,
@@ -214,7 +216,9 @@ impl Canary<'_> {
         gone?;
         let mut dirs = self.scratch.to_vec();
         dirs.push(self.spec.runtime_dir.clone());
-        blocking(move || dirs.iter().try_for_each(|d| files::remove_runtime_dir(d))).await
+        blocking(move || dirs.iter().try_for_each(|d| set_aside(d))).await?;
+        clear_aside(RUN_ROOT.into(), &self.host.removing).await;
+        Ok(())
     }
 
     fn query_name(&self, n: u32) -> String {

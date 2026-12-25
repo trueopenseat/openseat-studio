@@ -7,8 +7,10 @@ use openseat_studio_types::catalogue::ResourceProfile;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::helper::Resources;
 use openseat_studio_types::id::{InstallationId, SessionId};
+use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::launcher::NetworkRule;
 use openseat_studio_types::names;
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::Path;
 use zbus::zvariant::Value;
@@ -123,8 +125,9 @@ pub fn session(spec: &UnitSpec) -> Vec<Property> {
     ];
     let mut properties: Vec<Property> = vec![
         ("Description", identifier(spec).into()),
-        // By name, so that systemd takes the groups of the account over.
-        ("User", name.clone().into()),
+        // By number: systemd reads a name of digits as the number of another
+        // account. HOME and the like are stated above for the same account.
+        ("User", who.uid.to_string().into()),
         ("Group", who.gid.to_string().into()),
         (
             "SupplementaryGroups",
@@ -240,6 +243,35 @@ pub fn check_properties(unit: &Unit, spec: &UnitSpec) -> Result<()> {
     Ok(())
 }
 
+/// Compares the main process with the account: systemd looks the number up
+/// again, and adds the groups that it finds. `None` where the process has
+/// ended.
+pub fn check_process(status: &Path, who: &PosixIdentity) -> Result<Option<()>> {
+    let Ok(text) = std::fs::read_to_string(status) else {
+        return Ok(None);
+    };
+    let ids = |name: &str| -> BTreeSet<u32> {
+        let line = text.lines().find_map(|l| l.strip_prefix(name));
+        let words = line.unwrap_or_default().split_whitespace();
+        // What is no number is no id of the account either.
+        words.map(|w| w.parse().unwrap_or(0)).collect()
+    };
+    let mut groups: BTreeSet<u32> = who.groups.iter().copied().collect();
+    let mut found = ids("Groups:");
+    groups.insert(who.gid);
+    found.insert(who.gid);
+    let is = |name: &str, id: u32| ids(name) == BTreeSet::from([id]);
+    if is("Uid:", who.uid) && is("Gid:", who.gid) && found == groups {
+        return Ok(Some(()));
+    }
+    tracing::error!(uid = who.uid, "a unit runs as another account");
+    Err(Error::new(
+        ErrorCode::LauncherStartFailed,
+        "The session did not get the ids of the account, so it was not started.",
+    )
+    .with("readback", "ids"))
+}
+
 /// Compares the files of the control group with the request: what the kernel
 /// enforces. `None` where the group is gone, because the unit has ended.
 ///
@@ -346,7 +378,7 @@ pub mod tests {
         let spec = spec();
         let unit = unit(&session(&spec));
         assert_eq!(unit.program(), names::AGENT_PROGRAM);
-        assert_eq!(unit.text("User"), "ana");
+        assert_eq!(unit.text("User"), "1000");
         assert_eq!(unit.texts("SupplementaryGroups"), ["1000", "2001"]);
         assert_eq!(unit.text("Type"), "exec");
         assert_eq!(unit.text("KillMode"), "control-group");
@@ -458,6 +490,46 @@ pub mod tests {
     }
 
     /// NT-LNCH-04a, on the files of the kernel.
+    /// An account can be called `1234` and have another number; systemd
+    /// would take the name for the number.
+    #[test]
+    fn a_unit_runs_as_the_number_and_never_as_a_name() {
+        let mut spec = spec();
+        spec.identity.name = "1234".into();
+        spec.identity.uid = 50001;
+        let unit = unit(&session(&spec));
+        assert_eq!(unit.text("User"), "50001");
+        assert_eq!(unit.text("Group"), spec.identity.gid.to_string());
+        assert!(spec.identity.check().is_err());
+    }
+
+    #[test]
+    fn a_process_with_an_id_that_is_not_of_the_account_is_found() {
+        let who = spec().identity;
+        let path = std::env::temp_dir().join(format!("studio-status-{}", std::process::id()));
+        let judge = |uid: &str, gid: &str, groups: &str| {
+            let text = format!("Name:\tx\nUid:\t{uid}\nGid:\t{gid}\nGroups:\t{groups} \n");
+            std::fs::write(&path, text).unwrap();
+            check_process(&path, &who)
+        };
+        let (uid, gid) = ("1000\t1000\t1000\t1000", "1000\t1000\t1000\t1000");
+        assert!(judge(uid, gid, "1000 2001").unwrap().is_some());
+        assert!(judge(uid, gid, "2001").unwrap().is_some());
+        for (uid, gid, groups) in [
+            ("1234\t1234\t1234\t1234", gid, "1000 2001"),
+            ("1000\t0\t1000\t1000", gid, "1000 2001"),
+            (uid, "0\t0\t0\t0", "1000 2001"),
+            (uid, gid, "1000 2001 27"),
+            (uid, gid, "1000"),
+            ("", gid, "1000 2001"),
+        ] {
+            let error = judge(uid, gid, groups).unwrap_err();
+            assert_eq!(error.code, ErrorCode::LauncherStartFailed);
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(check_process(&path, &who).unwrap().is_none());
+    }
+
     #[test]
     fn nt_lnch_04a_a_weaker_file_or_a_missing_controller_is_a_mismatch() {
         let resources = spec().resources;

@@ -338,6 +338,23 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    /// A directory that goes with this value.
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("studio-{}", RequestId::new()));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// What a scripted helper was asked.
     type Asked = Arc<Mutex<Vec<Operation>>>;
 
@@ -345,11 +362,15 @@ mod tests {
     fn helper(
         script: impl Fn(&Operation) -> Result<Value> + Send + Sync + 'static,
     ) -> (Arc<dyn DynLauncher>, Asked) {
-        let path = std::env::temp_dir().join(format!("studio-{}.sock", RequestId::new()));
+        let dir = ScratchDir::new();
+        let path = dir.0.join("helper.sock");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let evidence_file = dir.0.join("evidence.json");
         let asked = Asked::default();
         let seen = asked.clone();
         tokio::spawn(async move {
+            // It goes with the runtime of the test.
+            let _dir = dir;
             while let Ok((mut stream, _)) = listener.accept().await {
                 let len = stream.read_u32().await.unwrap();
                 let mut body = vec![0; len as usize];
@@ -381,8 +402,7 @@ mod tests {
             kind: BackendKind::Systemd,
             entries: entries.into(),
         };
-        launcher.evidence_file =
-            std::env::temp_dir().join(format!("studio-{}.json", RequestId::new()));
+        launcher.evidence_file = evidence_file;
         let text = serde_json::to_vec(&evidence).unwrap();
         std::fs::write(&launcher.evidence_file, text).unwrap();
         (Arc::new(launcher), asked)

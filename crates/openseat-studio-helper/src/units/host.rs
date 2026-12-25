@@ -2,22 +2,24 @@
 //! (SYSD-01, SYSD-02 fallback A, SYSD-05, SYSD-06).
 
 use super::bus::{Answer, Bus, Phase, Property, Refusal, Unit, setup_failure};
-use super::{UnitSpec, journal, template};
+use super::remove::Left;
+use super::{UnitSpec, journal, remove, template};
 use crate::files;
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::helper::{Ended, Lines, fact};
-use openseat_studio_types::id::InstallationId;
+use openseat_studio_types::id::{InstallationId, RequestId};
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::launcher::{
     ListedObject, Listing, LogQuery, ObjectRef, ObjectStatus, deadline_passed,
 };
 use openseat_studio_types::names;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
@@ -35,6 +37,8 @@ pub struct Host {
     /// How many starts of each account hold its runtime directory without
     /// a unit that shows it. The lock is held while directories change.
     starting: Mutex<BTreeMap<u32, usize>>,
+    /// Held by the one removal that runs.
+    pub removing: Arc<Mutex<()>>,
 }
 
 /// A file operation, away from the threads that serve.
@@ -120,6 +124,9 @@ impl Host {
     }
 
     pub async fn start(&self, spec: &UnitSpec, deadline: Instant) -> Result<ObjectRef> {
+        // The account was judged before; nothing starts here for one that
+        // was not.
+        spec.identity.check()?;
         self.supported().await?;
         if let Some(object) = self.find(spec).await? {
             return Ok(object);
@@ -160,6 +167,10 @@ impl Host {
         }
         let running = self.executed(unit, limit).await?;
         template::check_properties(&running, spec)?;
+        if let Some(pid) = running.main_pid() {
+            let status = PathBuf::from(format!("/proc/{pid}/status"));
+            template::check_process(&status, &spec.identity)?;
+        }
         if let Some(group) = group_of(&running) {
             template::check_group(&group, &spec.resources)?;
         }
@@ -466,22 +477,71 @@ impl Host {
                 Err(_) => return,
             }
         }
-        let swept = blocking(move || {
-            for dir in user_dirs(Path::new("/run/openseat-studio")) {
+        // Only a new name under the lock: a person can keep a removal busy,
+        // and every start waits for this lock.
+        let aside = blocking(move || {
+            for dir in user_dirs(Path::new(RUN_ROOT)) {
                 if !used.iter().any(|u| Path::new(u) == dir) {
-                    files::remove_runtime_dir(&dir)?;
+                    // One that a person keeps in use, by a mount on it, is
+                    // no reason to keep those of others.
+                    let _ = set_aside(&dir);
                 }
             }
             Ok(())
         });
-        if let Err(e) = swept.await {
-            tracing::warn!(
-                code = e.code.as_str(),
-                "a runtime directory was not removed"
-            );
-        }
+        let _ = aside.await;
         drop(starting);
+        let removing = self.removing.clone();
+        tokio::spawn(async move { clear_aside(RUN_ROOT.into(), &removing).await });
     }
+}
+
+/// The directory of root alone in which everything here lies.
+pub const RUN_ROOT: &str = "/run/openseat-studio";
+const ASIDE: &str = "aside-";
+/// The time for the removal of one directory. What is left stays aside for
+/// the next removal and is in nobody's way.
+const REMOVAL: Duration = Duration::from_secs(5);
+
+/// Takes a directory below the root away from its owner, at once.
+pub fn set_aside(dir: &Path) -> Result<()> {
+    let name = format!("{ASIDE}{}", RequestId::new());
+    match remove::set_aside(dir, &Path::new(RUN_ROOT).join(name)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            tracing::error!(error = %e, "a directory cannot be set aside");
+            Err(Error::of(ErrorCode::InternalUnexpected))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Removes what was set aside. One removal runs at a time, so that a person
+/// who keeps one busy takes no more than one thread.
+pub async fn clear_aside(root: PathBuf, removing: &Mutex<()>) {
+    let Ok(_turn) = removing.try_lock() else {
+        return;
+    };
+    let cleared = blocking(move || {
+        let mut tried = BTreeSet::new();
+        // Again for what was set aside in the meantime.
+        while let Some(dir) = aside_in(&root).find(|d| !tried.contains(d)) {
+            match remove::remove(&dir, Instant::now() + REMOVAL) {
+                Ok(Left::Nothing) => {}
+                Ok(left) => tracing::warn!(?left, "a directory is still used by its owner"),
+                Err(e) => tracing::error!(error = %e, "a directory was not removed"),
+            }
+            tried.insert(dir);
+        }
+        Ok(())
+    });
+    let _ = cleared.await;
+}
+
+fn aside_in(root: &Path) -> impl Iterator<Item = PathBuf> {
+    let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
+    entries
+        .filter(|e| e.file_name().to_string_lossy().starts_with(ASIDE))
+        .map(|e| e.path())
 }
 
 /// The glob of session units. Never a wider one: it would take in the units
@@ -534,7 +594,7 @@ impl Query<'_> {
         let groups: Vec<String> = who.groups.iter().map(u32::to_string).collect();
         vec![
             ("Description", self.name.clone().into()),
-            ("User", who.name.clone().into()),
+            ("User", who.uid.to_string().into()),
             ("Group", who.gid.to_string().into()),
             ("SupplementaryGroups", groups.into()),
             ("ExecStart", template::command(&self.argv)),
@@ -596,6 +656,27 @@ mod tests {
         let mut found = user_dirs(&root);
         found.sort();
         assert_eq!(found, [dir, link]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A person fills the directory that is being removed, without an end.
+    /// The removal gives up in time, and one that follows does not wait.
+    #[tokio::test]
+    async fn a_removal_that_is_kept_busy_holds_nobody() {
+        let root = std::env::temp_dir().join(format!("studio-aside-{}", std::process::id()));
+        let busy = root.join(format!("{ASIDE}a"));
+        std::fs::create_dir_all(busy.join("inner")).unwrap();
+        std::fs::create_dir(root.join("user-1000")).unwrap();
+        let removing = Arc::new(Mutex::new(()));
+        let turn = removing.lock().await;
+        let begun = Instant::now();
+        clear_aside(root.clone(), &removing).await;
+        assert!(begun.elapsed() < Duration::from_secs(1));
+        assert!(busy.exists());
+        drop(turn);
+        clear_aside(root.clone(), &removing).await;
+        assert!(!busy.exists());
+        assert!(root.join("user-1000").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

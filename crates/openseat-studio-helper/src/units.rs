@@ -12,6 +12,7 @@ mod evidence;
 mod facts;
 mod host;
 mod journal;
+mod remove;
 mod template;
 
 pub use canary::{QUERY, query};

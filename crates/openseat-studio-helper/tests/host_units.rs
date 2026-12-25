@@ -47,6 +47,14 @@ fn account() -> PosixIdentity {
     }
 }
 
+/// The directory of the account, which goes with its last session.
+fn user_dir(identity: &PosixIdentity) -> PathBuf {
+    let dir = names::user_runtime_dir(identity.uid);
+    std::fs::create_dir_all(&dir).unwrap();
+    own(&dir, identity, 0o700);
+    dir
+}
+
 /// One launch of the stand-in. What is left of it goes with this value.
 struct Case {
     units: Systemd,
@@ -75,9 +83,7 @@ impl Case {
             Err(e) => panic!("{e}"),
         }
         let identity = account();
-        let user_dir = names::user_runtime_dir(identity.uid);
-        std::fs::create_dir_all(&user_dir).unwrap();
-        own(&user_dir, &identity, 0o700);
+        user_dir(&identity);
         let object = Handle::random().unwrap().object_name(1);
         let runtime_dir = names::session_runtime_dir(&object);
         std::fs::create_dir_all(&runtime_dir).unwrap();
@@ -281,6 +287,7 @@ async fn a_failed_start_leaves_no_unit() {
     assert!(error.message.contains("did not start"), "{}", error.message);
     assert_eq!(case.show("LoadState"), "not-found");
     // The time is over before the program can run.
+    user_dir(&case.spec.identity);
     case.spec.identity.home = account().home;
     let late = Instant::now() + Duration::from_secs(1);
     let error = case.units.start(case.spec.clone(), late).await.unwrap_err();
@@ -521,6 +528,7 @@ async fn alone_at_lnch_07_2_a_limit_that_does_not_hold_fails_the_start() {
     let controllers = facts[fact::CONTROLLERS].as_array().unwrap();
     assert!(!controllers.iter().any(|c| c == "cpu"), "{controllers:?}");
     // The other limits hold.
+    user_dir(&case.spec.identity);
     case.spec.resources.cpu = None;
     case.start().await;
 }
@@ -568,4 +576,74 @@ async fn alone_at_lnch_03_1_the_variants() {
     case.start().await;
     assert_eq!(case.written("reached").await, "no\nyes\nyes\n");
     drop(denied);
+}
+
+/// A person keeps the directory of the account full while the last session
+/// goes: nobody else waits for its removal, and it is gone when they stop.
+#[tokio::test]
+#[ignore = "needs root, systemd and a test account: scripts/host-tests.sh"]
+async fn alone_a_directory_that_is_kept_full_holds_nobody() {
+    struct Filler(String);
+    impl Drop for Filler {
+        fn drop(&mut self) {
+            out("systemctl", &["kill", "-s", "KILL", &self.0]);
+            out("systemctl", &["reset-failed", &self.0]);
+        }
+    }
+    let case = Case::new("exec sleep 1000\n");
+    let who = case.spec.identity.clone();
+    let dir = user_dir(&who);
+    let object = case.start().await;
+    // Not in the unit of the session, as a job of cron would be.
+    let filler = Filler(format!("studio-filler-{}", SessionId::new()));
+    let script = "cd \"$1\" && mkdir in && cd in && echo > ../ready\n\
+                  while :; do mkdir -p a/b/$((n++)) 2>/dev/null; : > f$n; done";
+    let user = format!("User={}", who.uid);
+    let at = dir.display().to_string();
+    out(
+        "systemd-run",
+        &[
+            "--quiet", "--unit", &filler.0, "-p", &user, "bash", "-c", script, "bash", &at,
+        ],
+    );
+    until("the directory fills", || dir.join("ready").exists()).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    case.units.delete(object, soon()).await.unwrap();
+    assert!(!dir.exists(), "it is taken away at once");
+    // The same helper goes on, for this account and for all others.
+    let next = Case {
+        units: case.units.clone(),
+        spec: Case::new("exec sleep 1000\n").spec.clone(),
+    };
+    std::fs::create_dir_all(&next.spec.runtime_dir).unwrap();
+    std::fs::write(next.spec.runtime_dir.join("act"), "exec sleep 1000\n").unwrap();
+    own(&next.spec.runtime_dir, &who, 0o700);
+    let begun = Instant::now();
+    let object = next.start().await;
+    next.units.delete(object, soon()).await.unwrap();
+    let took = begun.elapsed();
+    assert!(took < Duration::from_secs(20), "it took {took:?}");
+    drop(filler);
+    let aside = || {
+        let entries = std::fs::read_dir("/run/openseat-studio").unwrap().flatten();
+        entries
+            .filter(|e| e.file_name().to_string_lossy().starts_with("aside-"))
+            .count()
+    };
+    // What a removal left is taken by the next one.
+    let mut last = Instant::now();
+    let end = last + Duration::from_secs(60);
+    while aside() > 0 {
+        assert!(Instant::now() < end, "it stays");
+        if last.elapsed() > Duration::from_secs(6) {
+            last = Instant::now();
+            let nobody = ObjectRef {
+                backend: "host".into(),
+                name: next.spec.object.clone(),
+                nonce: "0".repeat(32),
+            };
+            next.units.delete(nobody, soon()).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
