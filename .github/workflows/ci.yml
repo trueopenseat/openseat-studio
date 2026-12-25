@@ -128,7 +128,9 @@ jobs:
           scripts/build-deb.sh --profile dev --suffix +test1 --out "$RUNNER_TEMP/new"
       - name: Install, upgrade, remove and purge
         run: sudo tests/e2e/packages.sh "$RUNNER_TEMP/old" "$RUNNER_TEMP/new"
-      - name: The PAM broker
+      - name: The server
         run: |
-          sudo apt-get install -y -q --no-install-recommends "$RUNNER_TEMP"/new/openseat-studio_*.deb
-          sudo tests/e2e/broker.sh
+          sudo apt-get install -y -q --no-install-recommends "$RUNNER_TEMP"/old/openseat-studio_*.deb
+          sudo tests/e2e/server.sh "$RUNNER_TEMP/new"
+      - name: The PAM broker
+        run: sudo tests/e2e/broker.sh

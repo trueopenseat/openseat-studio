@@ -111,7 +111,9 @@ done
 for unit in helper pamd; do
     is "$unit" "yes AF_UNIX" "$(prop openseat-studio-$unit.service PrivateNetwork) \
 $(prop openseat-studio-$unit.service RestrictAddressFamilies)"
-    is "$unit: addresses" "::/0 0.0.0.0/0" "$(prop openseat-studio-$unit.service IPAddressDeny)"
+    # systemd gives the two in any order.
+    is "$unit: addresses" "0.0.0.0/0 ::/0" \
+        "$(prop openseat-studio-$unit.service IPAddressDeny | tr ' ' '\n' | LC_ALL=C sort | xargs)"
 done
 pamd=openseat-studio-pamd.service
 is "capabilities of the broker" "[][]" "[$(prop $pamd CapabilityBoundingSet)][$(prop $pamd AmbientCapabilities)]"
