@@ -38,6 +38,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
+uuid.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 # A test reads the audit log as `check` does, beside the store.
 sqlx.workspace = true

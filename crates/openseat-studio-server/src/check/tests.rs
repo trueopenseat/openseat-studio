@@ -1,0 +1,783 @@
+//! The probes against a host that a test has made: a directory, a helper that
+//! answers what the test says, and a fake backend.
+
+use super::*;
+use crate::catalogue::products::Products;
+use openseat_studio_launch::fake::FakeHost;
+use openseat_studio_launch::{Established, ProbeOutcome, ProbeReason, ProbeResult, Protection};
+use openseat_studio_types::helper::{HostFacts, Operation, Pong, Request, encode_reply};
+use openseat_studio_types::launcher::BoxFuture;
+use openseat_studio_types::time::FakeClock;
+use openseat_studio_types::time::Timestamp;
+use serde_json::{Value, json};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::Path;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const LIST: &str = "com\norg\nexample-listed.org\n";
+const OPEN_CONTENT: &str = "domain = \"content.example.org\"\n";
+/// The probe that waits for the dry pass of the lifecycle.
+const UNFINISHED: &str = "CHK-LIFE-05";
+
+/// The names that the name service of the test knows.
+struct Names;
+
+impl Lookup for Names {
+    fn lookup(&self, name: String) -> BoxFuture<'_, Result<LookupAnswer>> {
+        Box::pin(async move {
+            Ok(match name.as_str() {
+                "ana" | "bob" => LookupAnswer::Found(account(&name, 1001)),
+                "silent" => LookupAnswer::Failed,
+                _ => LookupAnswer::NotFound,
+            })
+        })
+    }
+}
+
+fn account(name: &str, uid: u32) -> PosixIdentity {
+    PosixIdentity {
+        uid,
+        gid: rustix::process::getegid().as_raw(),
+        groups: Vec::new(),
+        name: name.to_owned(),
+        home: format!("/home/{name}").into(),
+        shell: "/bin/bash".into(),
+    }
+}
+
+struct Host {
+    dir: PathBuf,
+    fake: FakeHost,
+    around: Surroundings,
+}
+
+fn facts() -> Value {
+    json!({
+        "systemd_version": "255.4", "transient_properties": [], "branch": "no_pam_session",
+        "controllers": ["cpu", "io", "memory", "pids"],
+        "home_roots": [{"path": "/home", "state": "read_only"}],
+        "create_missing_home": false, "allow_home_removal": false,
+        "agent_version": env!("CARGO_PKG_VERSION"), "agent_file": "1:2",
+        "min_uid": 1000, "max_uid": 59999, "pamd_min_uid": 1000, "pamd_max_uid": 59999,
+        "canary_user_a": {"uid": 2001, "gid": 2001, "name": "studio-a"},
+        "canary_user_b": {"uid": 2002, "gid": 2002, "name": "studio-b"},
+    })
+}
+
+/// A helper that gives these facts.
+fn helper(socket: &Path, facts: Value) {
+    let listener = tokio::net::UnixListener::bind(socket).unwrap();
+    std::fs::set_permissions(socket, PermissionsExt::from_mode(0o600)).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let len = stream.read_u32().await.unwrap();
+            let mut body = vec![0; len as usize];
+            stream.read_exact(&mut body).await.unwrap();
+            let request = Request::decode(&body).unwrap();
+            let id = Some(request.id);
+            let reply = if let Operation::CheckHost(_) = request.operation {
+                let facts = serde_json::from_value(facts.clone()).unwrap();
+                encode_reply(id, &Ok(HostFacts { facts }))
+            } else {
+                let helper_version = "1".to_owned();
+                encode_reply(id, &Ok(Pong { helper_version }))
+            };
+            stream.write_all(&reply.unwrap()).await.unwrap();
+        }
+    });
+}
+
+impl Host {
+    async fn new() -> Self {
+        Self::with(facts()).await
+    }
+
+    async fn with(facts: Value) -> Self {
+        let dir = std::env::temp_dir().join(format!("studio-check-{}", uuid::Uuid::new_v4()));
+        let make = |name: &str, mode: u32| {
+            let path = dir.join(name);
+            std::fs::DirBuilder::new().mode(mode).create(&path).unwrap();
+            std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        };
+        std::fs::create_dir(&dir).unwrap();
+        make("data", 0o700);
+        make("keys", 0o700);
+        make("helper", 0o750);
+        let socket = dir.join("helper/helper.sock");
+        helper(&socket, facts);
+        let now = Timestamp::parse("2026-06-01T00:00:00.000Z").unwrap();
+        let fake = FakeHost::new(Arc::new(FakeClock::at(now)));
+        let uid = rustix::process::geteuid().as_raw();
+        let config = Arc::new(config_in(&dir, OPEN_CONTENT, ""));
+        let mut backends = Backends::default();
+        backends.insert(
+            "local",
+            Arc::new(fake.launcher("local", InstallationId::new())),
+        );
+        let catalogue = Catalogue::over(config, dir.join("types"), Products::of_this_host());
+        catalogue.assume_installed();
+        let around = Surroundings {
+            helper: HelperClient::new(socket.clone()),
+            helper_socket: socket,
+            helper_owner: uid,
+            wrong_peer: None,
+            server: Some(account(PRODUCT, uid)),
+            backends,
+            catalogue,
+            suffixes: SuffixList::parse(LIST),
+            lookup: Arc::new(Names),
+            clock: fake.clock(),
+            store: Ok(None),
+            uid,
+        };
+        Self { dir, fake, around }
+    }
+
+    fn config(&self, content: &str, more: &str) -> Arc<Config> {
+        Arc::new(config_in(&self.dir, content, more))
+    }
+
+    async fn report(&self, content: &str, more: &str) -> Report {
+        examine(&self.config(content, more), &self.around, false).await
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn config_in(dir: &Path, content: &str, more: &str) -> Config {
+    config_text(dir, "", content, more)
+}
+
+fn config_text(dir: &Path, server: &str, content: &str, more: &str) -> Config {
+    let dir = dir.display();
+    let text = format!(
+        "[server]\nhost = \"studio.example.com\"\nlisten = \"127.0.0.1:0\"\n\
+         data_dir = \"{dir}/data\"\nkeys_dir = \"{dir}/keys\"\n{server}\n\
+         [store]\npath = \"{dir}/data/studio.db\"\n[content]\n{content}\n\
+         [[backends]]\nname = \"local\"\nkind = \"systemd\"\ndefault = true\n\
+         canary_user_a = \"studio-a\"\ncanary_user_b = \"studio-b\"\n{more}"
+    );
+    Config::parse(&text).unwrap()
+}
+
+impl Report {
+    fn probe(&self, id: &str) -> &Probe {
+        let mut found = self.probes.iter().filter(|p| p.id == id);
+        let probe = found.next().unwrap_or_else(|| panic!("no result of {id}"));
+        assert!(found.next().is_none(), "two results of {id}");
+        probe
+    }
+
+    fn message(&self, id: &str) -> String {
+        self.probe(id).lines.join("; ")
+    }
+
+    fn outcome(&self, id: &str) -> ProbeOutcome {
+        self.probe(id).outcome
+    }
+
+    /// The ids of what is not good, without the one that is not written yet.
+    fn to_fix(&self) -> Vec<&str> {
+        let bad = self.probes.iter().filter(|p| p.counts_as_problem());
+        bad.map(|p| p.id.as_str())
+            .filter(|i| *i != UNFINISHED)
+            .collect()
+    }
+}
+
+/// AT-ADMN-04-2, AT-DEPL-06-1: a good host has nothing to fix, also before the
+/// first start, and what was not run is named.
+#[tokio::test]
+async fn a_good_host_has_nothing_to_fix() {
+    let host = Host::new().await;
+    let report = host.report(OPEN_CONTENT, "").await;
+    let text = report.text();
+    assert_eq!(report.to_fix(), [""; 0], "{text}");
+    assert!(text.starts_with("configuration: valid\n"), "{text}");
+    for line in [
+        "content level: full, content.example.org separate from studio.example.com",
+        "not applicable: CHK-ORIG-03",
+        "external probes not run: CHK-LIFE-03, CHK-LIFE-04, CHK-ORIG-02 (add --probe-external to run them)",
+        "store sqlite: will be created at first start",
+        "backend local (systemd, default)",
+        "backend local: 9 tested, 0 derived, no baseline protection missing",
+        "backend access: open to users and administrators",
+        "agent route: not checked (CHK-LIFE-03 needs --probe-external)",
+        "websocket intervals: ping 25s, recheck 60s",
+        "host systemd: version 255.4",
+        "directory ",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert_eq!(
+        report.probe("CHK-ORIG-03").reason,
+        Some(ProbeReason::NotApplicable)
+    );
+    // It made nothing.
+    assert_eq!(std::fs::read_dir(host.dir.join("data")).unwrap().count(), 0);
+    assert!(!host.fake.operations().contains(&"check"));
+}
+
+/// AT-LNCH-08-1: every backend with nine protections, and the same ids in both
+/// forms.
+#[tokio::test]
+async fn both_forms_tell_the_same_about_a_backend() {
+    let host = Host::new().await;
+    let result = |id: &str, outcome, text: &str| ProbeResult {
+        chk: id.to_owned(),
+        outcome,
+        reason: None,
+        text: text.to_owned(),
+        fix: String::new(),
+    };
+    host.fake.check_gives(vec![
+        result(
+            "CHK-LIFE-04",
+            ProbeOutcome::Ok,
+            "backend local: canary created and removed",
+        ),
+        result(
+            "CHK-LIFE-03",
+            ProbeOutcome::Ok,
+            "backend local: agent 0.1.0, route ok",
+        ),
+    ]);
+    // The level `path` asks no DNS.
+    let content = "level = \"path\"\nallow_insecure_same_origin = true\n";
+    let report = examine(&host.config(content, ""), &host.around, true).await;
+    let (text, json) = (report.text(), serde_json::to_value(&report).unwrap());
+    assert_eq!(report.to_fix(), [""; 0], "{text}");
+    assert_eq!(json["external_not_run"], json!([]));
+    let backend = &json["backends"][0];
+    assert_eq!(
+        (&backend["name"], &backend["kind"], &backend["default"]),
+        (&json!("local"), &json!("systemd"), &json!(true))
+    );
+    assert_eq!(
+        backend["agent_route"],
+        "backend local: agent 0.1.0, route ok"
+    );
+    let protections = backend["protections"].as_array().unwrap();
+    assert_eq!(protections.len(), 9);
+    for (row, name) in protections.iter().zip(Protection::ALL) {
+        assert_eq!(row["name"], name.as_str());
+        assert_eq!(row["state"], "tested");
+        assert_eq!(row["evidence"], "fake attempt");
+        assert!(text.contains(&format!("{:<24}tested     fake attempt", name.as_str())));
+    }
+    for n in 1..=6 {
+        let id = format!("CHK-LIFE-0{n}");
+        let message = report.message(&id);
+        assert!(text.contains(&message), "{id}: {text}");
+        let probes = json["probes"].as_array().unwrap();
+        let probe = probes.iter().find(|p| p["id"] == id.as_str()).unwrap();
+        assert_eq!(probe["message"], message);
+        assert_eq!(probe.get("backend").is_some(), n != 6, "{id}");
+    }
+}
+
+/// AT-LNCH-08-2: what only the canary shows is a problem without the canary.
+#[tokio::test]
+async fn a_protection_that_is_not_shown_is_no_pass() {
+    let host = Host::new().await;
+    host.fake.claim(
+        Protection::PeerIsolation,
+        Established::Missing,
+        "",
+        "not shown: only the canary can show it",
+    );
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.to_fix(), ["CHK-LIFE-02"]);
+    assert!(!report.is_ready());
+    let probe = report.probe("CHK-LIFE-02");
+    assert_eq!(probe.reason, Some(ProbeReason::NotRun));
+    let fix = probe.fix.as_deref().unwrap();
+    for word in ["peer_isolation", "--probe-external", "CHK-LIFE-04"] {
+        assert!(fix.contains(word), "{fix}");
+    }
+    assert!(report.external_not_run.contains(&"CHK-LIFE-04"));
+    let json = serde_json::to_value(&report).unwrap();
+    let rows = json["backends"][0]["protections"].as_array().unwrap();
+    let row = rows.iter().find(|r| r["name"] == "peer_isolation").unwrap();
+    assert_eq!(row["state"], Value::Null);
+    assert!(
+        report
+            .text()
+            .contains("peer_isolation          not shown  ")
+    );
+
+    // One that does not hold is worse, and an optional one is a remark.
+    host.fake.claim(
+        Protection::FsIsolation,
+        Established::Missing,
+        "",
+        "the attempt succeeded",
+    );
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.outcome("CHK-LIFE-02"), ProbeOutcome::Problem);
+    let host = Host::new().await;
+    host.fake.claim(
+        Protection::NetworkPolicy,
+        Established::Partial,
+        "",
+        "only deny-all",
+    );
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.outcome("CHK-LIFE-02"), ProbeOutcome::Warning);
+    assert_eq!(report.to_fix(), [""; 0]);
+}
+
+/// A backend that gives no answer or half of one is never reported as good.
+#[tokio::test]
+async fn silence_of_a_backend_is_a_problem() {
+    use openseat_studio_types::error::ErrorCode;
+    let host = Host::new().await;
+    let report = examine(&host.config(OPEN_CONTENT, ""), &host.around, true).await;
+    assert_eq!(report.outcome("CHK-LIFE-04"), ProbeOutcome::NotAttempted);
+    assert!(report.to_fix().contains(&"CHK-LIFE-03"));
+    host.fake
+        .fail("capabilities", ErrorCode::LauncherUnavailable, None);
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.to_fix(), ["CHK-LIFE-01", "CHK-LIFE-02"]);
+    assert!(report.text().contains("protections: unknown"));
+}
+
+/// AT-PRXY-05-1, AT-PRXY-05-4: every level by its name with what it costs, and
+/// a claim that does not hold is a problem.
+#[tokio::test]
+async fn each_level_is_named_with_what_it_costs() {
+    let host = Host::new().await;
+    let level = |level: &str, domain: &str| format!("domain = \"{domain}\"\nlevel = \"{level}\"\n");
+    let own = "sessions.example.com";
+    for (content, outcome, words) in [
+        (
+            level("subdomain", own),
+            ProbeOutcome::Warning,
+            &["level: subdomain", "same site", "__Host-"][..],
+        ),
+        (
+            level("per-name", own),
+            ProbeOutcome::Warning,
+            &[
+                "level: per-name",
+                "Certificate Transparency",
+                "DNS record",
+                "one site",
+            ],
+        ),
+        (
+            "level = \"path\"\nallow_insecure_same_origin = true\n".into(),
+            ProbeOutcome::Warning,
+            &["level: path", "no origin isolation at all"],
+        ),
+        (
+            level("full", own),
+            ProbeOutcome::Problem,
+            &["level: full is claimed", "proxy.ladder_refused"],
+        ),
+    ] {
+        let report = host.report(&content, "").await;
+        assert_eq!(report.outcome("CHK-ORIG-01"), outcome, "{content}");
+        let message = report.message("CHK-ORIG-01");
+        for word in words {
+            assert!(message.contains(word), "{word}: {message}");
+        }
+        if outcome == ProbeOutcome::Problem {
+            let fix = report.probe("CHK-ORIG-01").fix.as_deref().unwrap();
+            assert!(fix.contains("separate registrable domain"));
+            assert!(fix.contains("\"subdomain\""));
+        } else {
+            assert!(!message.contains("full"), "{message}");
+            assert_eq!(report.to_fix(), [""; 0]);
+        }
+    }
+}
+
+/// AT-PRXY-05-6: a listing is told and decides nothing. Without the list
+/// nothing is claimed.
+#[tokio::test]
+async fn the_public_suffix_list_is_reported() {
+    let mut host = Host::new().await;
+    let content = "domain = \"example-listed.org\"\n";
+    let report = host.report(content, "").await;
+    assert_eq!(report.outcome("CHK-ORIG-01"), ProbeOutcome::Ok);
+    let message = report.message("CHK-ORIG-01");
+    assert!(message.contains("the Public Suffix List has example-listed.org"));
+    host.around.suffixes = SuffixList::parse("com\norg\n");
+    let report = host.report(content, "").await;
+    assert_eq!(report.outcome("CHK-ORIG-01"), ProbeOutcome::Ok);
+    assert!(!report.message("CHK-ORIG-01").contains("Public Suffix"));
+    host.around.suffixes = None;
+    let report = host.report(content, "").await;
+    assert_eq!(report.to_fix(), ["CHK-ORIG-01"]);
+    let fix = report.probe("CHK-ORIG-01").fix.as_deref();
+    assert_eq!(fix, Some("install the package publicsuffix"));
+}
+
+/// AT-PRXY-05-3, AT-PRXY-05-7: a setting that is not safe is told first and
+/// does not make `check` fail.
+#[tokio::test]
+async fn what_is_not_safe_stands_first() {
+    let host = Host::new().await;
+    let same_origin = "warning: content.allow_insecure_same_origin is true: session content is served same-origin on the Studio host with no origin isolation, for development only";
+    let cookies = "warning: server.allow_insecure_cookies is true: cookies are set over plain HTTP, for development only";
+    let path = "level = \"path\"\nallow_insecure_same_origin = true\n";
+    let insecure = "allow_insecure_cookies = true\n";
+    let config = Arc::new(config_text(&host.dir, insecure, path, ""));
+    let report = examine(&config, &host.around, false).await;
+    let text = report.text();
+    let lines: Vec<&str> = text.lines().take(2).collect();
+    assert_eq!(lines, [same_origin, cookies]);
+    assert_eq!(report.to_fix(), [""; 0]);
+
+    let config = Arc::new(config_text(&host.dir, insecure, OPEN_CONTENT, ""));
+    let report = examine(&config, &host.around, false).await;
+    assert_eq!(report.text().lines().next(), Some(cookies));
+    assert_eq!(report.to_fix(), [""; 0]);
+}
+
+/// Writes a certificate and its key, and gives the two keys of a section.
+fn pair(dir: &Path, names: &[&str], from: (i32, u8, u8), to: (i32, u8, u8)) -> String {
+    let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+    let mut params = rcgen::CertificateParams::new(names).unwrap();
+    params.not_before = rcgen::date_time_ymd(from.0, from.1, from.2);
+    params.not_after = rcgen::date_time_ymd(to.0, to.1, to.2);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let id = uuid::Uuid::new_v4();
+    let (cert, file) = (dir.join(format!("{id}.pem")), dir.join(format!("{id}.key")));
+    std::fs::write(&cert, params.self_signed(&key).unwrap().pem()).unwrap();
+    std::fs::write(&file, key.serialize_pem()).unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+    format!("tls_cert = {cert:?}\ntls_key_file = {file:?}\n")
+}
+
+/// AT-PRXY-05-5, and the same for the certificate of the Studio host.
+#[tokio::test]
+async fn a_certificate_is_judged_by_its_names_and_dates() {
+    use ProbeOutcome::{Ok as Good, Problem, Warning};
+    let host = Host::new().await;
+    let old = (2026, 1, 1);
+    for (names, to, outcome, word) in [
+        (["*.content.example.org"], (2027, 1, 1), Good, "2027-01-01"),
+        (
+            ["*.content.example.org"],
+            (2026, 6, 20),
+            Warning,
+            "2026-06-20",
+        ),
+        (["*.content.example.org"], (2026, 5, 1), Problem, "expired"),
+        (["content.example.org"], (2027, 1, 1), Problem, "*.content"),
+    ] {
+        let content = format!("{OPEN_CONTENT}{}", pair(&host.dir, &names, old, to));
+        let report = host.report(&content, "").await;
+        assert_eq!(report.outcome("CHK-ORIG-03"), outcome, "{names:?} {to:?}");
+        assert!(report.message("CHK-ORIG-03").contains(word));
+        // The level stays named, and no other one is taken.
+        assert!(report.message("CHK-ORIG-01").contains("level: full"));
+    }
+
+    let good = pair(&host.dir, &["studio.example.com"], old, (2027, 1, 1));
+    let port = "public_port = 443\n";
+    for (server, outcome, word) in [
+        (good.clone(), Warning, "server.public_port is 8490"),
+        (
+            pair(&host.dir, &["other.example.com"], old, (2027, 1, 1)),
+            Problem,
+            "studio.example.com",
+        ),
+        (
+            pair(&host.dir, &["studio.example.com"], old, (2026, 5, 1)),
+            Problem,
+            "expired",
+        ),
+    ] {
+        let config = Arc::new(config_text(&host.dir, &server, OPEN_CONTENT, ""));
+        let report = examine(&config, &host.around, false).await;
+        assert_eq!(report.outcome("CHK-CFG-05"), outcome);
+        assert!(report.message("CHK-CFG-05").contains(word), "{word}");
+    }
+
+    // The key of another certificate.
+    let other = pair(&host.dir, &["studio.example.com"], old, (2027, 1, 1));
+    let (cert, key) = (good.lines().next().unwrap(), other.lines().nth(1).unwrap());
+    let server = format!("{port}{cert}\n{key}\n");
+    let config = Arc::new(config_text(&host.dir, &server, OPEN_CONTENT, ""));
+    let report = examine(&config, &host.around, false).await;
+    assert_eq!(report.to_fix(), ["CHK-CFG-05"]);
+    assert!(report.message("CHK-CFG-05").contains("does not belong"));
+}
+
+/// AT-ADMN-04-3: a secret that others can read is told by its key, never with
+/// its content.
+#[tokio::test]
+async fn a_secret_that_others_can_read_is_a_problem() {
+    let host = Host::new().await;
+    let server = pair(
+        &host.dir,
+        &["studio.example.com"],
+        (2026, 1, 1),
+        (2027, 1, 1),
+    );
+    let file = std::fs::read_dir(&host.dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "key"))
+        .unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap();
+    let config = Arc::new(config_text(&host.dir, &server, OPEN_CONTENT, ""));
+    let report = examine(&config, &host.around, false).await;
+    assert_eq!(report.to_fix(), ["CHK-CFG-02"]);
+    let text = report.text() + &serde_json::to_string(&report).unwrap();
+    assert!(text.contains("PROBLEM: CHK-CFG-02 secret server.tls_key_file"));
+    assert!(text.contains("config.secret_file_mode"));
+    let secret = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains(secret.lines().nth(1).unwrap()));
+    std::fs::remove_file(&file).unwrap();
+    let report = examine(&config, &host.around, false).await;
+    assert!(
+        report
+            .message("CHK-CFG-02")
+            .contains("config.secret_file_missing")
+    );
+}
+
+/// CFG-09: the address of the running Studio is good, that of another program
+/// is not.
+#[tokio::test]
+async fn an_address_in_use_is_told_apart() {
+    let host = Host::new().await;
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap();
+    let mut config = config_in(&host.dir, OPEN_CONTENT, "");
+    config.server.listen = address;
+    let config = Arc::new(config);
+    let check = || examine(&config, &host.around, false);
+
+    let report = check().await;
+    assert_eq!(report.to_fix(), ["CHK-CFG-04"]);
+    assert!(
+        report
+            .message("CHK-CFG-04")
+            .contains("listener.address_in_use")
+    );
+
+    // A file that a server has left behind says nothing.
+    let lock = host.dir.join("data/serve.lock");
+    std::fs::write(&lock, format!("{address}\n")).unwrap();
+    assert_eq!(check().await.to_fix(), ["CHK-CFG-04"]);
+
+    let file = std::fs::File::open(&lock).unwrap();
+    file.try_lock().unwrap();
+    // AT-ADMN-04-4: two at once, and neither is in the way of the server.
+    let (one, two) = tokio::join!(check(), check());
+    for report in [one, two] {
+        let expected = format!("{address}: held by the running Studio");
+        assert_eq!(report.message("CHK-CFG-04"), expected);
+        assert_eq!(report.to_fix(), [""; 0]);
+    }
+    // The lock is held, but for another address.
+    std::fs::write(&lock, "127.0.0.1:1\n").unwrap();
+    assert_eq!(check().await.to_fix(), ["CHK-CFG-04"]);
+
+    let mut foreign = config_in(&host.dir, OPEN_CONTENT, "");
+    foreign.server.listen = "192.0.2.77:8490".parse().unwrap();
+    let report = examine(&Arc::new(foreign), &host.around, false).await;
+    assert!(report.message("CHK-CFG-04").contains("config.bad_value"));
+}
+
+/// CFG-09: the store of a running server is read and not touched.
+#[tokio::test]
+async fn a_store_is_read_beside_its_server() {
+    let mut host = Host::new().await;
+    let config = host.config(OPEN_CONTENT, "");
+    let wait = std::time::Duration::from_secs(1);
+    let server = SqliteStore::open(&config.store.path, wait, host.around.clock.now())
+        .await
+        .unwrap();
+    let files = || {
+        let list = std::fs::read_dir(host.dir.join("data")).unwrap();
+        let mut names: Vec<_> = list.map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = files();
+    let opened = open_store(&config).await.unwrap().unwrap();
+    host.around.store = Ok(Some(Arc::new(opened.clone())));
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.to_fix(), [""; 0], "{}", report.text());
+    assert_eq!(
+        report.message("CHK-CFG-07"),
+        "store sqlite: reachable and writable"
+    );
+    let message = report.message("CHK-OPS-01");
+    assert!(message.contains("no pending migrations"), "{message}");
+    opened.close().await;
+    let files = || {
+        let list = std::fs::read_dir(host.dir.join("data")).unwrap();
+        let mut names: Vec<_> = list.map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(files(), before);
+    server.close().await;
+
+    // A file that is no database.
+    std::fs::write(&config.store.path, "no database at all").unwrap();
+    host.around.store = open_store(&config).await.map(|_| None);
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.outcome("CHK-CFG-07"), ProbeOutcome::Problem);
+    assert_eq!(report.outcome("CHK-OPS-01"), ProbeOutcome::NotAttempted);
+}
+
+#[tokio::test]
+async fn a_directory_is_private_to_the_server() {
+    let host = Host::new().await;
+    std::fs::set_permissions(host.dir.join("keys"), PermissionsExt::from_mode(0o750)).unwrap();
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.to_fix(), ["CHK-CFG-06"]);
+    let message = report.message("CHK-CFG-06");
+    assert!(message.contains("keys") && !message.contains("/data"));
+    std::fs::remove_dir(host.dir.join("keys")).unwrap();
+    let report = host.report(OPEN_CONTENT, "").await;
+    let message = report.message("CHK-CFG-06");
+    assert!(message.contains("keys: will be created at first start"));
+}
+
+#[tokio::test]
+async fn the_accounts_of_a_mapping_have_to_be_there() {
+    let host = Host::new().await;
+    let entry = |subject: &str, account: &str| {
+        format!(
+            "[[identity.mapping]]\nmethod = \"local\"\nsubject = \"{subject}\"\naccount = \"{account}\"\n"
+        )
+    };
+    for (entries, outcome, word) in [
+        (entry("a", "ana"), ProbeOutcome::Ok, "1 entries ok"),
+        (
+            entry("a", "ana") + &entry("b", "ana"),
+            ProbeOutcome::Warning,
+            "a and b",
+        ),
+        (
+            entry("a", "ana") + &entry("b", "gone"),
+            ProbeOutcome::Problem,
+            "identity.no_account",
+        ),
+        (
+            entry("a", "silent"),
+            ProbeOutcome::NotAttempted,
+            "identity.directory_unavailable",
+        ),
+    ] {
+        let report = host.report(OPEN_CONTENT, &entries).await;
+        assert_eq!(report.outcome("CHK-SIGN-11"), outcome, "{word}");
+        assert!(report.message("CHK-SIGN-11").contains(word), "{word}");
+    }
+}
+
+/// Every fact of the helper that is not good, and every one that is not there,
+/// ends the probe that reads it, and no other.
+#[tokio::test]
+async fn each_fact_of_the_host_has_its_probe() {
+    use ProbeOutcome::{NotAttempted, Problem, Warning};
+    let roots = |state: &str| json!([{"path": "/home", "state": state}]);
+    for (fact, value, id, outcome) in [
+        ("systemd_version", json!("254.9"), "CHK-HOST-02", Problem),
+        ("systemd_version", json!("255.3"), "CHK-HOST-02", Problem),
+        (
+            "transient_properties",
+            Value::Null,
+            "CHK-HOST-02",
+            NotAttempted,
+        ),
+        (
+            "transient_properties",
+            json!(["X="]),
+            "CHK-HOST-02",
+            Problem,
+        ),
+        ("branch", Value::Null, "CHK-HOST-03", NotAttempted),
+        (
+            "controllers",
+            json!(["cpu", "pids"]),
+            "CHK-HOST-04",
+            Problem,
+        ),
+        ("controllers", Value::Null, "CHK-HOST-04", NotAttempted),
+        ("home_roots", roots("missing"), "CHK-HOST-10", Problem),
+        (
+            "home_roots",
+            roots("of a later release"),
+            "CHK-HOST-10",
+            Problem,
+        ),
+        ("allow_home_removal", json!(true), "CHK-HOST-10", Problem),
+        ("agent_file", Value::Null, "CHK-HOST-12", Problem),
+        ("agent_version", Value::Null, "CHK-HOST-12", NotAttempted),
+        ("agent_version", json!("0.0.1"), "CHK-HOST-12", Warning),
+        ("agent_version", json!("99.0.0"), "CHK-HOST-12", Problem),
+        ("min_uid", json!(0), "CHK-HOST-13", Problem),
+        ("max_uid", json!(2000), "CHK-HOST-13", Warning),
+        (
+            "canary_user_b",
+            json!({"refused": "identity.no_account", "detail": ""}),
+            "CHK-HOST-14",
+            Problem,
+        ),
+        (
+            "canary_user_b",
+            json!({"uid": 2001, "gid": 1, "name": "x"}),
+            "CHK-HOST-14",
+            Problem,
+        ),
+    ] {
+        let mut facts = facts();
+        facts[fact] = value;
+        let host = Host::with(facts).await;
+        let report = host.report(OPEN_CONTENT, "").await;
+        assert_eq!(report.outcome(id), outcome, "{fact} {id}");
+        let expected = if outcome == Warning { vec![] } else { vec![id] };
+        assert_eq!(report.to_fix(), expected, "{fact}");
+    }
+    let mut facts = facts();
+    facts.as_object_mut().unwrap().remove("pamd_min_uid");
+    let host = Host::with(facts).await;
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.to_fix(), ["CHK-HOST-13"]);
+}
+
+/// HOST-04: only the server can ask the helper, and no other caller is told
+/// that all is well.
+#[tokio::test]
+async fn another_account_learns_that_it_may_not_ask() {
+    let mut host = Host::new().await;
+    host.around.server = Some(account(PRODUCT, 4_000_000));
+    let report = host.report(OPEN_CONTENT, "").await;
+    let bad = report.to_fix();
+    assert_eq!(bad.len(), 8, "{bad:?}");
+    assert!(bad.iter().all(|id| id.starts_with("CHK-HOST-")));
+    let fix = report.probe("CHK-HOST-02").fix.as_deref().unwrap();
+    assert!(fix.contains("root") && fix.contains(PRODUCT));
+}
+
+#[tokio::test]
+async fn the_socket_of_the_helper_is_private() {
+    let mut host = Host::new().await;
+    host.around.wrong_peer = Some(WrongPeer::Answered);
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.to_fix(), ["CHK-HOST-01"]);
+    host.around.wrong_peer = Some(WrongPeer::Refused);
+    assert_eq!(host.report(OPEN_CONTENT, "").await.to_fix(), [""; 0]);
+    let socket = host.around.helper_socket.clone();
+    std::fs::set_permissions(&socket, PermissionsExt::from_mode(0o666)).unwrap();
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.to_fix(), ["CHK-HOST-01"]);
+    std::fs::remove_file(&socket).unwrap();
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.to_fix().len(), 8);
+}

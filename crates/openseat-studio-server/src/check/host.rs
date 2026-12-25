@@ -1,0 +1,541 @@
+//! What the root helper tells about this host: CHK-HOST (HOST-04). The probes
+//! of containers have no backend to be about in this version.
+
+use super::Surroundings;
+use super::report::{Area, Probe, with_code};
+use super::settings::number;
+use openseat_studio_store::Store;
+use openseat_studio_store::model::{Page, SessionFilter};
+use openseat_studio_types::config::{Backend, Config};
+use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::helper::{CheckHost, HostFacts, Ping, fact};
+use openseat_studio_types::names::{AGENT_PROGRAM, PRODUCT};
+use openseat_studio_types::session::{Session, SessionState};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// The oldest systemd that has what a session unit needs.
+const SYSTEMD: (u64, u64, u64) = (255, 4, 0);
+const CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
+/// Every probe that reads the facts of `check_host`, but the one of the canary
+/// accounts, which is asked for each backend.
+const OF_FACTS: [&str; 6] = [
+    "CHK-HOST-02",
+    "CHK-HOST-03",
+    "CHK-HOST-04",
+    "CHK-HOST-10",
+    "CHK-HOST-12",
+    "CHK-HOST-13",
+];
+const CANARY: &str = "CHK-HOST-14";
+
+pub(super) async fn probes(config: &Config, around: &Surroundings, out: &mut Vec<Probe>) {
+    let is_server = around.server.as_ref().is_some_and(|s| s.uid == around.uid);
+    if !is_server {
+        let ids = ["CHK-HOST-01"].into_iter().chain(OF_FACTS).chain([CANARY]);
+        out.extend(ids.map(|id| {
+            Probe::not_run(
+                id,
+                Area::Host,
+                "the helper answers the account of the server and nobody else",
+                format!("run check as root or as the account {PRODUCT}"),
+            )
+        }));
+        return;
+    }
+    let ping = around.helper.call(
+        Ping {},
+        Instant::now() + Duration::from_secs(2),
+        ErrorCode::LauncherUnavailable,
+    );
+    out.push(helper(ping.await.err(), around));
+
+    for (index, backend) in config.backends.iter().enumerate() {
+        let (a, b) = backend.canary_users.clone().unzip();
+        let call = CheckHost {
+            backend: backend.name.clone(),
+            canary_user_a: a,
+            canary_user_b: b,
+        };
+        let facts = around
+            .helper
+            .call(
+                call,
+                Instant::now() + Duration::from_secs(10),
+                ErrorCode::LauncherUnavailable,
+            )
+            .await;
+        // The host is the same for every backend.
+        if index == 0 {
+            match &facts {
+                Ok(facts) => out.extend(of_facts(facts)),
+                Err(error) => out.extend(OF_FACTS.map(|id| no_answer(id, error))),
+            }
+        }
+        out.push(match facts {
+            Ok(facts) => canary(backend, &facts, around).await,
+            Err(error) => no_answer(CANARY, &error),
+        });
+    }
+}
+
+fn no_answer(id: &str, error: &Error) -> Probe {
+    Probe::not_run(
+        id,
+        Area::Host,
+        format!("the host helper gave no facts: {}", with_code(error)),
+        "start openseat-studio-helper.socket and run the command again",
+    )
+}
+
+fn helper(failure: Option<Error>, around: &Surroundings) -> Probe {
+    const ID: &str = "CHK-HOST-01";
+    const FIX: &str = "start openseat-studio-helper.socket; the socket has the mode 0600 and the owner openseat-studio, and its directory the mode 0750, the owner root and the group openseat-studio";
+    if let Some(error) = failure {
+        return Probe::refused(ID, Area::Host, &error, FIX);
+    }
+    let gid = around.server.as_ref().map_or(0, |s| s.gid);
+    let wrong = |what: &str| {
+        Probe::problem(
+            ID,
+            Area::Host,
+            format!("host helper: {what} ({})", ErrorCode::LauncherUnavailable),
+            FIX,
+        )
+    };
+    let is = |path: &Path, uid: u32, group: Option<u32>, mode: u32| {
+        std::fs::metadata(path).is_ok_and(|m| {
+            m.uid() == uid && group.is_none_or(|g| m.gid() == g) && m.mode() & 0o777 == mode
+        })
+    };
+    if !is(&around.helper_socket, around.uid, None, 0o600) {
+        return wrong("its socket has another owner or mode");
+    }
+    let directory = around.helper_socket.parent().unwrap_or(Path::new("/"));
+    if !is(directory, around.helper_owner, Some(gid), 0o750) {
+        return wrong("the directory of its socket has another owner or mode");
+    }
+    let line = match around.wrong_peer {
+        Some(WrongPeer::Refused) => "host helper: reachable, and it refused root",
+        Some(WrongPeer::Answered) => {
+            return Probe::problem(
+                ID,
+                Area::Host,
+                format!(
+                    "host helper: it answered a caller that is not the server ({})",
+                    ErrorCode::AccessDenied
+                ),
+                "install the package openseat-studio again, and restart openseat-studio-helper.socket",
+            );
+        }
+        None => "host helper: reachable; wrong-peer refusal not tried: run check as root",
+    };
+    Probe::ok(ID, Area::Host, line)
+}
+
+/// How the helper treated a caller that is not the server. Only root can try.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrongPeer {
+    /// As it should.
+    Refused,
+    /// It answered, which it must not.
+    Answered,
+}
+
+/// A fact that could not be read is null or not there.
+fn known<'f>(facts: &'f HostFacts, name: &str) -> Option<&'f Value> {
+    facts.facts.get(name).filter(|v| !v.is_null())
+}
+
+fn texts(value: &Value) -> Vec<&str> {
+    let list = value.as_array().map(Vec::as_slice).unwrap_or_default();
+    list.iter().filter_map(Value::as_str).collect()
+}
+
+fn of_facts(facts: &HostFacts) -> Vec<Probe> {
+    vec![
+        systemd(facts),
+        pam_file(facts),
+        controllers(facts),
+        homes(facts),
+        agent(facts),
+        uid_ranges(facts),
+    ]
+}
+
+fn not_known(id: &str, what: &str) -> Probe {
+    Probe::not_run(
+        id,
+        Area::Host,
+        format!("the host helper could not read {what}"),
+        "look at the log of openseat-studio-helper, and run the command again",
+    )
+}
+
+fn systemd(facts: &HostFacts) -> Probe {
+    const ID: &str = "CHK-HOST-02";
+    let Some(version) = known(facts, fact::SYSTEMD_VERSION).and_then(Value::as_str) else {
+        return not_known(ID, "the version of systemd");
+    };
+    if number(version) < SYSTEMD {
+        return Probe::problem(
+            ID,
+            Area::Host,
+            format!(
+                "host systemd: version {version}, and 255.4 is the oldest that will do ({})",
+                ErrorCode::LauncherUnavailable
+            ),
+            "upgrade systemd to 255.4 or later from the distribution",
+        );
+    }
+    // A list of the properties that this systemd lacks.
+    let Some(lacking) = known(facts, "transient_properties") else {
+        return not_known(ID, "which properties a transient unit can have");
+    };
+    let lacking = texts(lacking);
+    if lacking.is_empty() {
+        Probe::ok(ID, Area::Host, format!("host systemd: version {version}"))
+    } else {
+        Probe::problem(
+            ID,
+            Area::Host,
+            format!(
+                "host systemd: version {version} lacks {} ({})",
+                lacking.join(", "),
+                ErrorCode::LauncherUnavailable
+            ),
+            "upgrade systemd to 255.4 or later from the distribution",
+        )
+    }
+}
+
+fn pam_file(facts: &HostFacts) -> Probe {
+    const ID: &str = "CHK-HOST-03";
+    // Without a PAM session nothing reads the file, and nobody is sent to
+    // repair it.
+    match known(facts, fact::BRANCH).and_then(Value::as_str) {
+        Some("no_pam_session") => Probe::ok(
+            ID,
+            Area::Host,
+            "host PAM session file: not needed, sessions open no PAM session on this host",
+        ),
+        Some(other) => not_known(ID, &format!("the PAM session file for the branch {other}")),
+        None => not_known(ID, "how sessions are started"),
+    }
+}
+
+fn controllers(facts: &HostFacts) -> Probe {
+    const ID: &str = "CHK-HOST-04";
+    let Some(found) = known(facts, fact::CONTROLLERS) else {
+        return not_known(ID, "the controllers of the control groups");
+    };
+    let found = texts(found);
+    let missing: Vec<&str> = CONTROLLERS
+        .into_iter()
+        .filter(|c| !found.contains(c))
+        .collect();
+    if missing.is_empty() {
+        return Probe::ok(
+            ID,
+            Area::Host,
+            "host controllers: cpu, memory, pids delegated",
+        );
+    }
+    Probe::problem(
+        ID,
+        Area::Host,
+        format!(
+            "host controllers: {} not delegated to the units of sessions ({})",
+            missing.join(", "),
+            ErrorCode::LauncherProtectionMissing
+        ),
+        "delegate the cpu, memory and pids controllers to openseat-studio.slice, and remove a DisableControllers= above it",
+    )
+}
+
+fn homes(facts: &HostFacts) -> Probe {
+    const ID: &str = "CHK-HOST-10";
+    let flag = |name: &str| known(facts, name).and_then(Value::as_bool);
+    let (Some(roots), Some(create), Some(remove)) = (
+        known(facts, "home_roots").and_then(Value::as_array),
+        flag("create_missing_home"),
+        flag("allow_home_removal"),
+    ) else {
+        return not_known(ID, "the home roots of its policy");
+    };
+    let mut missing = Vec::new();
+    let mut fixed = Vec::new();
+    for root in roots {
+        let path = root["path"].as_str().unwrap_or("?");
+        match root["state"].as_str() {
+            Some("writable") => {}
+            // It is written only where homes are made or removed.
+            Some("read_only") if !create && !remove => {}
+            Some("read_only") => fixed.push(path),
+            Some("missing") => missing.push(format!("{path} is missing")),
+            Some("not_safe") => {
+                missing.push(format!("{path} can be changed by others than root"));
+            }
+            _ => missing.push(format!("{path} cannot be used")),
+        }
+    }
+    let on = |flag: bool| if flag { "on" } else { "off" };
+    let state = format!(
+        "create_missing_home {}, allow_home_removal {}",
+        on(create),
+        on(remove)
+    );
+    if !missing.is_empty() {
+        return Probe::problem(
+            ID,
+            Area::Host,
+            format!(
+                "host homes: {}; {state} ({})",
+                missing.join(", "),
+                ErrorCode::IdentityHomeMissing
+            ),
+            "make each home root as a directory of root, or correct home_roots in /etc/openseat-studio/helper.toml",
+        );
+    }
+    if !fixed.is_empty() {
+        return Probe::problem(
+            ID,
+            Area::Host,
+            format!(
+                "host homes: the helper may not write to {}; {state} ({})",
+                fixed.join(", "),
+                ErrorCode::IdentityHomeMissing
+            ),
+            "add each of them to ReadWritePaths= of openseat-studio-helper.service in a drop-in, and restart the unit",
+        );
+    }
+    if create {
+        // The operator sees that this host makes homes by itself.
+        return Probe::warning(
+            ID,
+            Area::Host,
+            format!(
+                "host homes: {state}: the helper makes a home for an account that has none; set create_missing_home = false in /etc/openseat-studio/helper.toml where that is not meant"
+            ),
+        );
+    }
+    Probe::ok(
+        ID,
+        Area::Host,
+        format!("host homes: roots as configured, {state}"),
+    )
+}
+
+fn agent(facts: &HostFacts) -> Probe {
+    const ID: &str = "CHK-HOST-12";
+    const OWN: &str = env!("CARGO_PKG_VERSION");
+    let fix = format!(
+        "install the package {PRODUCT}, so that {AGENT_PROGRAM} has the version of the server"
+    );
+    // The fact is there and null where the program is not.
+    if facts.facts.get("agent_file").is_some_and(Value::is_null) {
+        return Probe::problem(
+            ID,
+            Area::Host,
+            format!(
+                "host agent: {AGENT_PROGRAM} is missing ({})",
+                ErrorCode::AgentVersionUnsupported
+            ),
+            fix,
+        );
+    }
+    let Some(version) = known(facts, fact::AGENT_VERSION).and_then(Value::as_str) else {
+        return Probe::not_run(
+            ID,
+            Area::Host,
+            "host agent: its version is not known, because no package has installed it",
+            fix,
+        );
+    };
+    match number(version).cmp(&number(OWN)) {
+        std::cmp::Ordering::Equal => {
+            Probe::ok(ID, Area::Host, format!("host agent: version {version}"))
+        }
+        std::cmp::Ordering::Less => Probe::warning(
+            ID,
+            Area::Host,
+            format!("host agent: version {version} is older than this program, {OWN}; {fix}"),
+        ),
+        std::cmp::Ordering::Greater => Probe::problem(
+            ID,
+            Area::Host,
+            format!(
+                "host agent: version {version} is newer than this program, {OWN} ({})",
+                ErrorCode::AgentVersionUnsupported
+            ),
+            fix,
+        ),
+    }
+}
+
+fn uid_ranges(facts: &HostFacts) -> Probe {
+    const ID: &str = "CHK-HOST-13";
+    let uid = |name: &str| known(facts, name).and_then(Value::as_u64);
+    // A policy that cannot be read leaves its names out. One that is not there
+    // gives null.
+    let (Some(min), Some(max)) = (uid("min_uid"), uid("max_uid")) else {
+        return not_known(ID, "the uid range of /etc/openseat-studio/helper.toml");
+    };
+    if min == 0 || min >= max {
+        return Probe::problem(
+            ID,
+            Area::Host,
+            format!(
+                "host uid ranges: the helper has {min} to {max} ({})",
+                ErrorCode::ConfigBadValue
+            ),
+            "correct min_uid and max_uid in /etc/openseat-studio/helper.toml",
+        );
+    }
+    if !facts.facts.contains_key("pamd_min_uid") {
+        return not_known(ID, "the uid range of /etc/openseat-studio/pamd.toml");
+    }
+    match (uid("pamd_min_uid"), uid("pamd_max_uid")) {
+        (Some(a), Some(b)) if (a, b) == (min, max) => Probe::ok(
+            ID,
+            Area::Host,
+            "host uid ranges: helper and PAM broker agree",
+        ),
+        (Some(a), Some(b)) => Probe::warning(
+            ID,
+            Area::Host,
+            format!(
+                "host uid ranges: the helper has {min} to {max} and the PAM broker {a} to {b}; set the same min_uid and max_uid in /etc/openseat-studio/helper.toml and /etc/openseat-studio/pamd.toml where the difference is not meant"
+            ),
+        ),
+        _ => Probe::ok(
+            ID,
+            Area::Host,
+            format!("host uid ranges: the helper has {min} to {max}, and there is no PAM broker"),
+        ),
+    }
+}
+
+/// The accounts of the canary: two that a session could have, and that no
+/// session has.
+async fn canary(backend: &Backend, facts: &HostFacts, around: &Surroundings) -> Probe {
+    let name = &backend.name;
+    let keys = "backends[].canary_user_a and backends[].canary_user_b";
+    if backend.canary_users.is_none() {
+        return Probe::not_run(
+            CANARY,
+            Area::Host,
+            format!("host canary accounts: none configured for the backend {name}"),
+            format!("name two accounts that no person has in {keys}"),
+        );
+    }
+    let mut uids = Vec::new();
+    for key in ["canary_user_a", "canary_user_b"] {
+        let Some(answer) = known(facts, key) else {
+            return not_known(CANARY, "the canary accounts");
+        };
+        if let Some(uid) = answer["uid"].as_u64() {
+            uids.push(uid);
+            continue;
+        }
+        let why = answer["refused"].as_str().unwrap_or("no reason given");
+        return Probe::problem(
+            CANARY,
+            Area::Host,
+            format!(
+                "host canary accounts: the account of backends[].{key} of the backend {name} is refused ({why})"
+            ),
+            format!("set {keys} to two accounts that resolve and that a session could have"),
+        );
+    }
+    if uids.first() == uids.get(1) {
+        return Probe::problem(
+            CANARY,
+            Area::Host,
+            format!(
+                "host canary accounts: the two of the backend {name} have one uid ({})",
+                ErrorCode::ConfigBadValue
+            ),
+            format!("set {keys} to two accounts with different uids"),
+        );
+    }
+    let live = match &around.store {
+        Ok(Some(store)) => live_uids(store.as_ref(), name).await,
+        Ok(None) => Ok(BTreeSet::new()),
+        Err(error) => Err(error.clone()),
+    };
+    match live {
+        Ok(live) if uids.iter().any(|u| live.contains(u)) => Probe::problem(
+            CANARY,
+            Area::Host,
+            format!(
+                "host canary accounts: one of the backend {name} has a session that is neither stopped nor deleted ({})",
+                ErrorCode::LauncherProtectionMissing
+            ),
+            format!("end that session, and set {keys} to accounts that no person has"),
+        ),
+        Ok(_) => Probe::ok(
+            CANARY,
+            Area::Host,
+            "host canary accounts: configured as a pair",
+        ),
+        Err(error) => Probe::not_run(
+            CANARY,
+            Area::Host,
+            format!(
+                "host canary accounts: the sessions cannot be read: {}",
+                with_code(&error)
+            ),
+            "see CHK-CFG-07",
+        ),
+    }
+}
+
+/// The live sessions of a backend.
+pub(super) async fn live_sessions(
+    store: &dyn Store,
+    backend: Option<&str>,
+) -> Result<Vec<Session>> {
+    const PAGE: u32 = 200;
+    let filter = SessionFilter {
+        owner: None,
+        states: SessionState::ALL
+            .iter()
+            .copied()
+            .filter(|s| s.counts_towards_cap())
+            .collect(),
+        backend: backend.map(str::to_owned),
+        session_type: None,
+    };
+    let mut all: Vec<Session> = Vec::new();
+    loop {
+        let page = Page {
+            after: all.last().map(|s| s.id),
+            limit: PAGE,
+        };
+        let next = store.sessions(filter.clone(), page).await?;
+        let last = next.len() < PAGE as usize;
+        all.extend(next);
+        if last {
+            return Ok(all);
+        }
+    }
+}
+
+/// The uids that the live sessions of a backend have.
+async fn live_uids(store: &dyn Store, backend: &str) -> Result<BTreeSet<u64>> {
+    let owners: BTreeSet<_> = live_sessions(store, Some(backend))
+        .await?
+        .iter()
+        .map(|s| s.spec.owner)
+        .collect();
+    let mut uids = BTreeSet::new();
+    for owner in owners {
+        let pin = store.pin(owner, backend.to_owned()).await?;
+        uids.extend(pin.map(|p| u64::from(p.account.uid)));
+    }
+    Ok(uids)
+}

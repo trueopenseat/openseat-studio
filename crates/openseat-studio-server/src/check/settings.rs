@@ -1,0 +1,809 @@
+//! The probes of the file itself, of the host around it, of the sign-in, of
+//! the session types and of the operation: CHK-CFG, CHK-SIGN, CHK-STYP and
+//! CHK-OPS.
+
+use super::Surroundings;
+use super::report::{Area, Probe, with_code};
+use crate::catalogue::products::Installed;
+use openseat_studio_proxy::ladder::Certificate;
+use openseat_studio_types::config::{Config, Tls, check_secret_file};
+use openseat_studio_types::error::{Error, ErrorCode};
+use openseat_studio_types::identity::LookupAnswer;
+use openseat_studio_types::time::Timestamp;
+use rustix::fs::Access;
+use rustls::pki_types::PrivateKeyDer;
+use rustls::pki_types::pem::PemObject;
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::time::Duration;
+
+/// A certificate that ends sooner is worth a warning.
+const SOON: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// The shortest time that audit events may be kept.
+const SHORTEST_AUDIT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+pub(super) async fn probes(config: &Config, around: &Surroundings, out: &mut Vec<Probe>) {
+    out.push(secrets(config, around.uid));
+    out.push(unsafe_settings(config));
+    out.push(listener(config));
+    out.push(tls(config, around.clock.now()));
+    out.push(directories(config, around.uid));
+    out.push(store(config, around).await);
+    out.push(Probe::ok(
+        "CHK-CFG-08",
+        Area::Telemetry,
+        "telemetry: no collector configured",
+    ));
+    sign_in(config, out);
+    out.push(mapping(config, around).await);
+    out.push(first_administrator());
+    out.push(definitions(around));
+    out.push(installed(config, around).await);
+    out.push(Probe::ok(
+        "CHK-STYP-03",
+        Area::SessionTypes,
+        format!(
+            "presets: {} presets and {} profiles resolve",
+            config.presets.len(),
+            config.profiles.len()
+        ),
+    ));
+    out.push(Probe::ok(
+        "CHK-STYP-05",
+        Area::SessionTypes,
+        "idle policy: off",
+    ));
+    out.push(schema(around).await);
+    out.push(retention(config));
+}
+
+fn secrets(config: &Config, uid: u32) -> Probe {
+    const ID: &str = "CHK-CFG-02";
+    let mut good = Vec::new();
+    let mut wrong = Vec::new();
+    for (key, file) in config.secret_files() {
+        match check_secret_file(key, file, uid) {
+            Ok(()) => good.push(format!("secret {key}: ok")),
+            Err(error) => wrong.push(format!("secret {key}: {}", with_code(&error))),
+        }
+    }
+    let mut probe = Probe::ok(ID, Area::Secrets, "no secret file configured");
+    if !wrong.is_empty() {
+        probe = Probe::problem(
+            ID,
+            Area::Secrets,
+            "",
+            "make each file, give it to the account of the server and set its mode to 0600",
+        );
+        probe.lines = wrong;
+    } else if !good.is_empty() {
+        probe.lines = good;
+    }
+    probe
+}
+
+fn unsafe_settings(config: &Config) -> Probe {
+    const ID: &str = "CHK-CFG-03";
+    // The setting of [content] is told by a probe of its own.
+    let on: Vec<String> = config
+        .warnings()
+        .into_iter()
+        .filter(|w| w.starts_with("server."))
+        .map(str::to_owned)
+        .collect();
+    if on.is_empty() {
+        return Probe::ok(ID, Area::Settings, "unsafe settings: none");
+    }
+    let mut probe = Probe::warning(ID, Area::Settings, "");
+    probe.lines = on;
+    probe
+}
+
+/// What stands at an address.
+enum Port {
+    Free,
+    Taken,
+    /// This host does not have the address.
+    Foreign,
+    Unknown(std::io::Error),
+}
+
+fn listener(config: &Config) -> Probe {
+    const ID: &str = "CHK-CFG-04";
+    let address = config.server.listen;
+    let held = || held_address(&config.server.data_dir) == Some(address);
+    let state = match TcpListener::bind(address) {
+        Ok(_) => Port::Free,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Port::Taken,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => Port::Foreign,
+        // `check` has not the right of the unit to bind a low port. The
+        // kernel tells what listens there.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => match is_listened(address) {
+            Some(true) => Port::Taken,
+            Some(false) => Port::Free,
+            None => Port::Unknown(e),
+        },
+        Err(e) => Port::Unknown(e),
+    };
+    match state {
+        Port::Free => Probe::ok(ID, Area::Listener, format!("{address}: free")),
+        Port::Taken if held() => Probe::ok(
+            ID,
+            Area::Listener,
+            format!("{address}: held by the running Studio"),
+        ),
+        Port::Taken => Probe::problem(
+            ID,
+            Area::Listener,
+            format!(
+                "{address}: another program listens there ({})",
+                ErrorCode::ListenerAddressInUse
+            ),
+            "stop that program, or give server.listen another address",
+        ),
+        Port::Foreign => Probe::problem(
+            ID,
+            Area::Listener,
+            format!(
+                "{address}: this host does not have the address ({})",
+                ErrorCode::ConfigBadValue
+            ),
+            "give server.listen an address of this host, or 0.0.0.0 for all of them",
+        ),
+        Port::Unknown(error) => Probe::not_run(
+            ID,
+            Area::Listener,
+            format!("{address}: {error}"),
+            "run the command as the account of the server",
+        ),
+    }
+}
+
+/// The address that a running server has written into its lock file. The lock
+/// is looked up and never taken, so a server that starts now is not in its way
+/// (CFG-09).
+fn held_address(data_dir: &Path) -> Option<SocketAddr> {
+    let file = data_dir.join("serve.lock");
+    let inode = std::fs::metadata(&file).ok()?.ino();
+    let locks = std::fs::read_to_string("/proc/locks").ok()?;
+    if !holds_lock(&locks, inode) {
+        return None;
+    }
+    std::fs::read_to_string(&file).ok()?.trim().parse().ok()
+}
+
+/// Whether a line of `/proc/locks` is a lock on the inode. The device in it is
+/// not the one that `stat` gives on every file system, so it is not compared.
+fn holds_lock(locks: &str, inode: u64) -> bool {
+    locks.lines().any(|line| {
+        let mut words = line.split_whitespace().skip(1);
+        words.next() == Some("FLOCK")
+            && words
+                .nth(3)
+                .and_then(|place| place.rsplit(':').next())
+                .is_some_and(|i| i.parse() == Ok(inode))
+    })
+}
+
+fn is_listened(address: SocketAddr) -> Option<bool> {
+    let v4 = std::fs::read_to_string("/proc/net/tcp").ok()?;
+    // A host without IPv6 has no such file.
+    let v6 = std::fs::read_to_string("/proc/net/tcp6").unwrap_or_default();
+    Some(
+        v4.lines()
+            .chain(v6.lines())
+            .filter_map(listening)
+            .any(|other| covers(other, address)),
+    )
+}
+
+/// The address of a line of `/proc/net/tcp` or `tcp6` that is a listener.
+fn listening(line: &str) -> Option<SocketAddr> {
+    const LISTEN: &str = "0A";
+    let mut words = line.split_whitespace().skip(1);
+    let (address, port) = words.next()?.split_once(':')?;
+    if words.nth(1)? != LISTEN {
+        return None;
+    }
+    // Each 32 bits are printed as a number of this host's byte order.
+    let mut bytes = Vec::new();
+    for at in (0..address.len()).step_by(8) {
+        let word = u32::from_str_radix(address.get(at..at + 8)?, 16).ok()?;
+        bytes.extend(word.to_ne_bytes());
+    }
+    let ip = if let Ok(v4) = <[u8; 4]>::try_from(bytes.as_slice()) {
+        IpAddr::from(v4)
+    } else {
+        IpAddr::from(<[u8; 16]>::try_from(bytes.as_slice()).ok()?)
+    };
+    Some(SocketAddr::new(ip, u16::from_str_radix(port, 16).ok()?))
+}
+
+/// Whether two listeners would be in each other's way.
+fn covers(a: SocketAddr, b: SocketAddr) -> bool {
+    let (x, y) = (a.ip().to_canonical(), b.ip().to_canonical());
+    let all = |ip: IpAddr, other: IpAddr| {
+        ip == IpAddr::from(Ipv6Addr::UNSPECIFIED)
+            || (ip == IpAddr::from(Ipv4Addr::UNSPECIFIED) && other.is_ipv4())
+    };
+    a.port() == b.port() && (x == y || all(x, y) || all(y, x))
+}
+
+fn tls(config: &Config, now: Timestamp) -> Probe {
+    const ID: &str = "CHK-CFG-05";
+    let Some(files) = &config.server.tls else {
+        return Probe::ok(ID, Area::Tls, "TLS: not configured");
+    };
+    let host = &config.server.host;
+    let mut probe = certificate(
+        ID,
+        Area::Tls,
+        "server",
+        files,
+        now,
+        &format!("TLS: certificate for {host}"),
+        |c| c.names(host),
+        host,
+    );
+    let (listen, public) = (config.server.listen.port(), config.server.public_port);
+    if listen != public && !probe.counts_as_problem() {
+        let line = format!(
+            "TLS: the Studio has the certificate itself, but server.listen has the port {listen} and server.public_port is {public}"
+        );
+        // A warning of the date stays beside it, and a good date is no news.
+        let mut warning = Probe::warning(ID, Area::Tls, line);
+        if probe.outcome == openseat_studio_types::launcher::ProbeOutcome::Warning {
+            warning.lines.append(&mut probe.lines);
+        }
+        probe = warning;
+    }
+    probe
+}
+
+/// Judges a certificate and its key.
+#[allow(clippy::too_many_arguments)] // The two callers differ in all of them.
+pub(super) fn certificate(
+    id: &str,
+    area: Area,
+    section: &str,
+    files: &Tls,
+    now: Timestamp,
+    line: &str,
+    good_for: impl Fn(&Certificate) -> bool,
+    names: &str,
+) -> Probe {
+    let cert = format!("{section}.tls_cert");
+    let wrong = |what: String, fix: String| {
+        Probe::problem(
+            id,
+            area,
+            format!("{line}: {what} ({})", ErrorCode::ConfigBadValue),
+            fix,
+        )
+    };
+    let read = match Certificate::read(&files.cert) {
+        Ok(read) => read,
+        Err(why) => {
+            return wrong(
+                format!("the file of {cert} {why}"),
+                format!("put the certificate chain in PEM form into the file of {cert}"),
+            );
+        }
+    };
+    if let Err(why) = key_fits(files) {
+        return wrong(
+            format!("the file of {section}.tls_key_file {why}"),
+            format!("put the private key of {cert} in PEM form into that file"),
+        );
+    }
+    if !good_for(&read) {
+        return wrong(
+            format!("the certificate does not name {names}"),
+            format!("get a certificate for {names}"),
+        );
+    }
+    if now < read.not_before {
+        return wrong(
+            format!(
+                "the certificate is not valid before {}",
+                day(read.not_before)
+            ),
+            "correct the clock of this host, or get another certificate".into(),
+        );
+    }
+    let until = day(read.not_after);
+    if now > read.not_after {
+        return wrong(
+            format!("the certificate has expired on {until}"),
+            "get a new certificate and restart the server".into(),
+        );
+    }
+    let line = format!("{line} valid until {until}");
+    if now.plus(SOON) > read.not_after {
+        Probe::warning(id, area, format!("{line}, which is less than 30 days away"))
+    } else {
+        Probe::ok(id, area, line)
+    }
+}
+
+/// The date of a time.
+fn day(at: Timestamp) -> String {
+    let mut text = at.to_string();
+    text.truncate(10);
+    text
+}
+
+// Deprecated for its lack of post-quantum key exchange, which signs nothing.
+// The stack names this provider.
+#[allow(deprecated)]
+fn key_fits(files: &Tls) -> Result<(), &'static str> {
+    use rustls::pki_types::CertificateDer;
+    let key = PrivateKeyDer::from_pem_file(&files.key_file)
+        .map_err(|_| "holds no private key in PEM form")?;
+    let key = rustls::crypto::ring::sign::any_supported_type(&key)
+        .map_err(|_| "holds a key of a kind that is not supported")?;
+    let chain = CertificateDer::from_pem_file(&files.cert).map_err(|_| "has no certificate")?;
+    rustls::sign::CertifiedKey::new(vec![chain], key)
+        .keys_match()
+        .map_err(|_| "does not belong to the certificate")
+}
+
+/// Whether this process may make something in the nearest directory above a
+/// path that exists.
+fn can_be_made(path: &Path) -> bool {
+    path.ancestors()
+        .skip(1)
+        .find(|p| p.exists())
+        .is_some_and(|p| may(p, Access::WRITE_OK | Access::EXEC_OK))
+}
+
+fn may(path: &Path, access: Access) -> bool {
+    rustix::fs::access(path, access).is_ok()
+}
+
+fn directories(config: &Config, uid: u32) -> Probe {
+    const ID: &str = "CHK-CFG-06";
+    let mut good = Vec::new();
+    let mut wrong = Vec::new();
+    for path in [&config.server.data_dir, &config.server.keys_dir] {
+        let shown = path.display();
+        let what = match std::fs::metadata(path) {
+            Ok(m) if !m.is_dir() => "is no directory",
+            Ok(m) if m.uid() != uid => "belongs to another account than the one that runs check",
+            Ok(m) if m.mode() & 0o777 != 0o700 => "has not the mode 0700",
+            Ok(_) => {
+                good.push(format!("directory {shown}: ok"));
+                continue;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && can_be_made(path) => {
+                good.push(format!("directory {shown}: will be created at first start"));
+                continue;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                "is missing, and this account may not make it"
+            }
+            Err(_) => "cannot be looked at",
+        };
+        wrong.push(format!(
+            "directory {shown}: {what} ({})",
+            ErrorCode::ConfigBadValue
+        ));
+    }
+    if wrong.is_empty() {
+        let mut probe = Probe::ok(ID, Area::Directories, "");
+        probe.lines = good;
+        return probe;
+    }
+    let mut probe = Probe::problem(
+        ID,
+        Area::Directories,
+        "",
+        "make each directory with the mode 0700 for the account of the server, and run check as that account",
+    );
+    probe.lines = wrong;
+    probe
+}
+
+async fn store(config: &Config, around: &Surroundings) -> Probe {
+    const ID: &str = "CHK-CFG-07";
+    let path = &config.store.path;
+    let fix = "give the file of store.path and its directory to the account of the server";
+    let unavailable = |what: &str| {
+        Probe::problem(
+            ID,
+            Area::Store,
+            format!("store sqlite: {what} ({})", ErrorCode::StoreUnavailable),
+            fix,
+        )
+    };
+    let facts = match &around.store {
+        Ok(None) if can_be_made(path) => {
+            return Probe::ok(
+                ID,
+                Area::Store,
+                "store sqlite: will be created at first start",
+            );
+        }
+        Ok(None) => return unavailable("it is missing, and this account may not make it"),
+        Ok(Some(store)) => store.facts().await,
+        Err(error) => Err(error.clone()),
+    };
+    if facts.is_err() {
+        return unavailable("the file cannot be read as a database of the Studio");
+    }
+    let dir = path.parent().unwrap_or(path);
+    if may(path, Access::WRITE_OK) && may(dir, Access::WRITE_OK | Access::EXEC_OK) {
+        Probe::ok(ID, Area::Store, "store sqlite: reachable and writable")
+    } else {
+        unavailable("this account may not write to it")
+    }
+}
+
+/// The settings of `[auth]` and `[identity]`. Their ranges are judged when the
+/// file is read, so a file that gets here is right.
+fn sign_in(config: &Config, out: &mut Vec<Probe>) {
+    let (auth, identity) = (&config.auth, &config.identity);
+    let mut ok = |id: &str, line: String| out.push(Probe::ok(id, Area::SignIn, line));
+    // The one method of this version.
+    ok("CHK-SIGN-01", "sign-in methods: local".into());
+    for (id, name) in [
+        ("CHK-SIGN-02", "OIDC"),
+        ("CHK-SIGN-03", "PAM broker"),
+        ("CHK-SIGN-04", "PAM service file"),
+        ("CHK-SIGN-05", "SAML"),
+        ("CHK-SIGN-06", "header sign-in"),
+        ("CHK-SIGN-07", "LDAP"),
+    ] {
+        ok(id, format!("{name}: not configured"));
+    }
+    ok(
+        "CHK-SIGN-08",
+        format!(
+            "sign-in limits: idle {}, at most {}, tokens {} of at most {}, {} per user",
+            auth.session_idle,
+            auth.session_max,
+            auth.token_default_life,
+            auth.token_max_life,
+            auth.max_tokens_per_user
+        ),
+    );
+    let proxies: Vec<String> = config
+        .server
+        .trusted_proxies
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    ok(
+        "CHK-SIGN-09",
+        format!(
+            "device sign-in: {}, at most {} pending; throttle: {} free failures, delay up to {}, {} failures for each address; starts: at most 100 rows and 10 grants for each address; trusted proxies: {}",
+            if auth.device_flow { "on" } else { "off" },
+            auth.device_max_pending,
+            auth.throttle_free_failures,
+            auth.throttle_max_delay,
+            auth.throttle_address_failures,
+            if proxies.is_empty() {
+                "none".into()
+            } else {
+                proxies.join(", ")
+            }
+        ),
+    );
+    ok(
+        "CHK-SIGN-10",
+        format!(
+            "identity names: lookup timeout {}, allocated uids {} to {}",
+            identity.lookup_timeout, identity.allocated_uid_min, identity.allocated_uid_max
+        ),
+    );
+}
+
+async fn mapping(config: &Config, around: &Surroundings) -> Probe {
+    const ID: &str = "CHK-SIGN-11";
+    let entries = &config.identity.mapping;
+    if entries.is_empty() {
+        return Probe::ok(ID, Area::SignIn, "identity mapping: none");
+    }
+    // The subjects of each account.
+    let mut accounts: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for entry in entries {
+        accounts
+            .entry(&entry.account)
+            .or_default()
+            .push(&entry.subject);
+    }
+    let (mut missing, mut unknown) = (Vec::new(), Vec::new());
+    for account in accounts.keys() {
+        match around.lookup.lookup((*account).to_owned()).await {
+            Ok(LookupAnswer::Found(_)) => {}
+            Ok(LookupAnswer::NotFound) => missing.push(*account),
+            Ok(LookupAnswer::Failed) | Err(_) => unknown.push(*account),
+        }
+    }
+    if !missing.is_empty() {
+        return Probe::problem(
+            ID,
+            Area::SignIn,
+            format!(
+                "identity mapping: this host has no account {} ({})",
+                missing.join(", "),
+                ErrorCode::IdentityNoAccount
+            ),
+            "correct the account in [[identity.mapping]], or make the account",
+        );
+    }
+    if !unknown.is_empty() {
+        return Probe::not_run(
+            ID,
+            Area::SignIn,
+            format!(
+                "identity mapping: the name service gave no answer about {} ({})",
+                unknown.join(", "),
+                ErrorCode::IdentityDirectoryUnavailable
+            ),
+            "look at the name service of this host, and run the command again",
+        );
+    }
+    let shared: Vec<String> = accounts
+        .iter()
+        .filter(|(_, subjects)| subjects.len() > 1)
+        .map(|(account, subjects)| {
+            format!(
+                "identity mapping: {} have the one account {account}, which only the login identities of one person may",
+                subjects.join(" and ")
+            )
+        })
+        .collect();
+    if shared.is_empty() {
+        return Probe::ok(
+            ID,
+            Area::SignIn,
+            format!("identity mapping: {} entries ok", entries.len()),
+        );
+    }
+    let mut probe = Probe::warning(ID, Area::SignIn, "");
+    probe.lines = shared;
+    probe
+}
+
+/// A local administrator can always be added at the command line, and `local`
+/// is the one method of this version.
+fn first_administrator() -> Probe {
+    Probe::ok(
+        "CHK-SIGN-12",
+        Area::SignIn,
+        "group maps: 0 entries ok; first administrator: local user",
+    )
+}
+
+fn definitions(around: &Surroundings) -> Probe {
+    const ID: &str = "CHK-STYP-01";
+    let mut wrong: Vec<String> = Vec::new();
+    let mut count = 0;
+    for (_, definition) in around.catalogue.definitions() {
+        count += 1;
+        wrong.extend(definition.err().map(with_code));
+    }
+    if wrong.is_empty() {
+        return Probe::ok(
+            ID,
+            Area::SessionTypes,
+            format!("session types: {count} definitions valid"),
+        );
+    }
+    let mut probe = Probe::problem(
+        ID,
+        Area::SessionTypes,
+        "",
+        "install the package again, which puts its definition files back",
+    );
+    probe.lines = wrong;
+    probe
+}
+
+async fn installed(config: &Config, around: &Surroundings) -> Probe {
+    const ID: &str = "CHK-STYP-02";
+    const FIX: &str =
+        "install the product in the named range, or take its type out of session_types.enabled";
+    let (mut good, mut wrong, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut disabled, mut unanswered) = (Vec::new(), Vec::new());
+    for (name, definition) in around.catalogue.definitions() {
+        // CHK-STYP-01 tells what is wrong with a definition.
+        let Ok(definition) = definition else { continue };
+        let found = around.catalogue.installed(definition).await;
+        if !config.session_types.iter().any(|t| t == name) {
+            if matches!(found, Installed::Ready(_)) {
+                disabled.push(name.to_owned());
+            }
+            continue;
+        }
+        match found.verdict(definition) {
+            Ok(()) => good.push(name.to_owned()),
+            Err(why) if found == Installed::Unanswered => unanswered.push(why),
+            Err(why) => wrong.push(format!(
+                "session type {name}: {why} ({})",
+                ErrorCode::SessionTypeUnavailable
+            )),
+        }
+        let start = config.lifecycle.start_timeout;
+        if definition.readiness.timeout >= start {
+            notes.push(format!(
+                "session type {name}: its readiness timeout {} is not below lifecycle.start_timeout {start}",
+                definition.readiness.timeout
+            ));
+        }
+    }
+    let with_lines = |mut probe: Probe, lines: Vec<String>| {
+        probe.lines = lines;
+        probe
+    };
+    if !wrong.is_empty() {
+        return with_lines(Probe::problem(ID, Area::SessionTypes, "", FIX), wrong);
+    }
+    if !unanswered.is_empty() {
+        let fix =
+            "run the command again; if it stays so, run the version command of the product by hand";
+        return with_lines(Probe::not_run(ID, Area::SessionTypes, "", fix), unanswered);
+    }
+    if !notes.is_empty() {
+        return with_lines(Probe::warning(ID, Area::SessionTypes, ""), notes);
+    }
+    let mut line = format!("session types: {} enabled and present", good.join(", "));
+    if !disabled.is_empty() {
+        line = format!("{line}; installed and disabled: {}", disabled.join(", "));
+    }
+    Probe::ok(ID, Area::SessionTypes, line)
+}
+
+async fn schema(around: &Surroundings) -> Probe {
+    const ID: &str = "CHK-OPS-01";
+    let facts = match &around.store {
+        Ok(None) => {
+            return Probe::ok(
+                ID,
+                Area::Operations,
+                "store: sqlite, will be created at first start",
+            );
+        }
+        Ok(Some(store)) => store.facts().await,
+        Err(error) => Err(error.clone()),
+    };
+    let facts = match facts {
+        Ok(facts) => facts,
+        Err(error) => {
+            return Probe::not_run(
+                ID,
+                Area::Operations,
+                format!("store: sqlite, {}", with_code(&error)),
+                "see CHK-CFG-07",
+            );
+        }
+    };
+    let now = around.clock.now();
+    let lease = match &facts.lease {
+        Some(lease) if lease.expires_at > now => "held by a running server",
+        _ => "none",
+    };
+    let (found, own) = (facts.schema_version, facts.binary_schema_version);
+    let line = format!("store: sqlite, schema {found}, lease {lease}");
+    if found == own {
+        Probe::ok(
+            ID,
+            Area::Operations,
+            format!("{line}, no pending migrations"),
+        )
+    } else if found < own {
+        Probe::warning(
+            ID,
+            Area::Operations,
+            format!("{line}; the next start brings the schema to {own}"),
+        )
+    } else if number(env!("CARGO_PKG_VERSION")) >= number(&facts.min_binary_version) {
+        Probe::warning(
+            ID,
+            Area::Operations,
+            format!("{line}, which is newer than the schema {own} of this program"),
+        )
+    } else {
+        Probe::refused(
+            ID,
+            Area::Operations,
+            &Error::new(
+                ErrorCode::StoreSchemaNewer,
+                format!(
+                    "{line}; it needs a program of at least {}, and this one is {}",
+                    facts.min_binary_version,
+                    env!("CARGO_PKG_VERSION")
+                ),
+            ),
+            "start a program of that version, or restore a backup that this one supports",
+        )
+    }
+}
+
+/// `1.2.3` as numbers, by which versions are compared.
+pub(super) fn number(version: &str) -> (u64, u64, u64) {
+    let mut parts = version
+        .split(['.', '-', '+', '~'])
+        .map(|p| p.parse().unwrap_or(0));
+    let mut next = || parts.next().unwrap_or(0);
+    (next(), next(), next())
+}
+
+fn retention(config: &Config) -> Probe {
+    const ID: &str = "CHK-OPS-02";
+    let keep = &config.retention;
+    let mut notes = Vec::new();
+    if keep.audit.std() == SHORTEST_AUDIT {
+        notes.push(format!(
+            "retention.audit is {}, the shortest time that is allowed",
+            keep.audit
+        ));
+    }
+    if keep.audit_hold {
+        notes.push("retention.audit_hold is true: nothing is purged while it stands".to_owned());
+    }
+    if notes.is_empty() {
+        return Probe::ok(
+            ID,
+            Area::Operations,
+            format!(
+                "retention: audit {}, sign-in tombstones {}, token tombstones {}, deleted-user names {}; next purge deletes nothing younger than its retention",
+                keep.audit,
+                keep.sign_in_session_tombstone,
+                keep.token_tombstone,
+                keep.deleted_user_name
+            ),
+        );
+    }
+    let mut probe = Probe::warning(ID, Area::Operations, "");
+    probe.lines = notes;
+    probe
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_is_found_by_its_inode() {
+        let locks = "1: POSIX  ADVISORY  WRITE 100 fd:01:77 0 EOF\n\
+                     2: FLOCK  ADVISORY  WRITE 200 fd:01:88 0 EOF\n";
+        assert!(holds_lock(locks, 88));
+        // A lock of another kind is not the one of the server.
+        assert!(!holds_lock(locks, 77));
+        assert!(!holds_lock(locks, 8));
+        assert!(!holds_lock("", 88));
+    }
+
+    /// CFG-09: what listens on a low port is read, because it may not be tried.
+    #[test]
+    fn a_listener_of_the_kernel_table_covers_its_addresses() {
+        let line = |address: &str, state: &str| {
+            listening(&format!(
+                "   0: {address} 00000000:0000 {state} 00000000:00000000 00:00000000 0 0 1 1"
+            ))
+        };
+        let local = u32::from_ne_bytes([127, 0, 0, 1]);
+        let local = line(&format!("{local:08X}:01BB"), "0A").unwrap();
+        assert_eq!(local, "127.0.0.1:443".parse().unwrap());
+        assert!(line("00000000:01BB", "01").is_none(), "no listener");
+        let v4 = line("00000000:01BB", "0A").unwrap();
+        let v6 = line("00000000000000000000000000000000:01BB", "0A").unwrap();
+        let at = |text: &str| text.parse::<SocketAddr>().unwrap();
+        for (a, b, expected) in [
+            (local, "127.0.0.1:443", true),
+            (local, "0.0.0.0:443", true),
+            (local, "192.0.2.1:443", false),
+            (local, "127.0.0.1:444", false),
+            (v4, "192.0.2.1:443", true),
+            (v4, "[::1]:443", false),
+            (v6, "192.0.2.1:443", true),
+            (v6, "[2001:db8::1]:443", true),
+        ] {
+            assert_eq!(covers(a, at(b)), expected, "{a} {b}");
+        }
+    }
+}

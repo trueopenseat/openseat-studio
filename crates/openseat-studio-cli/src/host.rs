@@ -189,6 +189,7 @@ pub async fn run(command: Command, json: bool) -> Result<()> {
             let report = check::run(check::Options {
                 config: file.config,
                 probe_external,
+                wrong_peer: None,
             })
             .await;
             match form {

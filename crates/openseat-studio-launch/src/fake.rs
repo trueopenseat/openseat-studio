@@ -66,6 +66,7 @@ struct State {
     incomplete: Option<(Timestamp, Timestamp, ListingMode)>,
     records: Vec<Record>,
     probe: Option<Probe>,
+    results: Vec<ProbeResult>,
 }
 
 /// The host. It outlives every launcher that is built on it.
@@ -101,6 +102,7 @@ impl FakeHost {
             incomplete: None,
             records: Vec::new(),
             probe: None,
+            results: Vec::new(),
         };
         Self {
             clock,
@@ -126,6 +128,11 @@ impl FakeHost {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What `check` answers from now on.
+    pub fn check_gives(&self, results: Vec<ProbeResult>) {
+        self.state().results = results;
     }
 
     /// Reports a protection in this state from now on.
@@ -429,10 +436,10 @@ impl Launcher for FakeLauncher {
     }
 
     async fn check(&self, _deadline: Instant) -> Result<CheckReport> {
-        self.call("check", Value::Null, |_| {
+        self.call("check", Value::Null, |s| {
             Ok(CheckReport {
                 backend: self.backend.clone(),
-                results: Vec::new(),
+                results: s.results.clone(),
             })
         })
     }
