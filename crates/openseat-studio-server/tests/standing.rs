@@ -103,7 +103,7 @@ impl World {
     }
 
     /// Takes a right from somebody and says so, as the API does after a
-    /// change. The operations on users have no requests yet.
+    /// change. The requests themselves are in `whole.rs`.
     async fn take(&self, right: Right, from: &Person) {
         let (auth, by) = (&self.studio.app.auth, By::command());
         match right {

@@ -6,11 +6,12 @@ mod common;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request};
 use common::Studio;
-use openseat_studio_auth::{Browser, By, NewUser, Origin, SignIn};
+use openseat_studio_auth::{Browser, By, ExternalRules, NewUser, Origin, SignIn};
 use openseat_studio_server::{Client, api};
 use openseat_studio_store::model::{AuditFilter, Page};
 use openseat_studio_types::audit::AuditEvent;
 use openseat_studio_types::id::{RequestId, UserId};
+use openseat_studio_types::identity::{ExternalIdentity, SignInMethod};
 use openseat_studio_types::names::SESSION_COOKIE;
 use openseat_studio_types::secret::Secret;
 use serde_json::{Value, json};
@@ -62,7 +63,7 @@ struct People {
 
 impl People {
     async fn new() -> Self {
-        let studio = Studio::prepare(|_| {}).await;
+        let studio = Studio::prepare(|c| c.auth.login_name_is_account = true).await;
         let app = api::routes().with_state(studio.app.clone());
         Self { studio, app }
     }
@@ -98,6 +99,38 @@ impl People {
             SignIn::Done(done) => By_::Cookie(done.cookie),
             SignIn::ChangePassword { .. } => panic!("a change step"),
         }
+    }
+
+    /// Signs `ana` in as a provider with these groups does. The methods that
+    /// ask a provider are not part of this build.
+    async fn external(&self, groups: &[&str]) -> (UserId, By_) {
+        let identity = ExternalIdentity {
+            method: SignInMethod::Oidc,
+            account_key: "https://idp.example.org|1".to_owned(),
+            display_name: None,
+            groups: groups.iter().map(|&g| g.to_owned()).collect(),
+            posix_name_proposals: Vec::new(),
+            proposed_ids: None,
+        };
+        let rules = ExternalRules {
+            preregistered: false,
+            allow_groups: Vec::new(),
+            administrator_groups: vec!["studio-admins".to_owned()],
+            user_name: "ana".to_owned(),
+        };
+        let auth = &self.studio.app.auth;
+        let done = auth
+            .sign_in_external(identity, &rules, Browser::default(), origin())
+            .await
+            .unwrap();
+        let who = auth.admit_cookie(&done.cookie).await.unwrap();
+        (who.caller.user, By_::Cookie(done.cookie))
+    }
+
+    /// The roles of the last sign-in, as its event has them.
+    async fn last_roles(&self) -> Value {
+        let last = self.events("sign_in_session.created").await.pop();
+        last.unwrap().detail["roles"].clone()
     }
 
     async fn ask_with(
@@ -338,4 +371,290 @@ async fn a_password_is_changed_over_the_api() {
     assert_eq!(people.ask(&b, "GET", "me", None).await.status, 401);
     let log = serde_json::to_string(&people.events("user.password_changed").await).unwrap();
     assert!(!log.contains("another password") && !log.contains(PASSWORD));
+}
+
+/// AT-ACCS-01-6.
+#[tokio::test]
+async fn at_accs_01_6_a_manual_assignment_needs_a_fresh_sign_in() {
+    let people = People::new().await;
+    people.user(NewUser::local_administrator("boss")).await;
+    let ana = people.user(NewUser::local("ana")).await;
+    let boss = people.sign_in("boss").await;
+    let admin = json!({ "label": "ci", "scopes": ["admin"] });
+    let token = people.ask(&boss, "POST", "tokens", Some(admin)).await;
+    let token = By_::Token(token.text("token"));
+    people.later(600).await;
+    let by_ana = people.sign_in("ana").await;
+    let path = format!("users/{ana}/roles/administrator");
+    for by in [&boss, &token] {
+        let refused = people.ask(by, "PUT", &path, None).await;
+        assert_eq!(refused.code(), (401, "auth.reauth_required"));
+    }
+    // Who is no administrator gets no hint of the user.
+    let refused = people.ask(&by_ana, "PUT", &path, None).await;
+    assert_eq!(refused.code(), (403, "access.denied"));
+    assert_eq!(people.ask(&by_ana, "GET", "me", None).await.status, 200);
+
+    let boss = people.sign_in("boss").await;
+    let done = people.ask(&boss, "PUT", &path, None).await;
+    assert_eq!(done.status, 200);
+    assert_eq!(done.body["roles"], json!(["administrator", "user"]));
+    assert_eq!(people.ask(&by_ana, "GET", "me", None).await.status, 401);
+    assert_eq!(
+        people.outcomes("role.assigned").await,
+        [
+            "denied auth.reauth_required",
+            "denied auth.reauth_required",
+            "denied access.denied",
+            "success added"
+        ]
+    );
+    let events = people.events("role.assigned").await;
+    let subjects: Vec<_> = events.iter().map(|e| e.subject.id.is_some()).collect();
+    assert_eq!(subjects, [true, true, false, true]);
+    people.sign_in("ana").await;
+    assert_eq!(people.last_roles().await, json!(["administrator", "user"]));
+}
+
+/// AT-ACCS-01-3.
+#[tokio::test]
+async fn at_accs_01_3_the_last_administrator_cannot_be_removed() {
+    let people = People::new().await;
+    let id = people.user(NewUser::local_administrator("boss")).await;
+    let boss = people.sign_in("boss").await;
+    people.later(120).await;
+    let role = format!("users/{id}/roles/administrator");
+    let last = (409, "role.last_administrator");
+    assert_eq!(people.ask(&boss, "DELETE", &role, None).await.code(), last);
+    let auth = &people.studio.app.auth;
+    let command = auth.set_administrator(id, false, By::command()).await;
+    assert_eq!(command.unwrap_err().code.as_str(), last.1);
+    let disable = format!("users/{id}/disable");
+    assert_eq!(people.ask(&boss, "POST", &disable, None).await.code(), last);
+    let delete = format!("users/{id}");
+    assert_eq!(
+        people.ask(&boss, "DELETE", &delete, None).await.code(),
+        last
+    );
+    let me = people.ask(&boss, "GET", "me", None).await;
+    assert_eq!(me.body["roles"], json!(["administrator", "user"]));
+    let events = people.events("role.assigned").await;
+    assert_eq!(events.len(), 2);
+    let [first, second] = [&events[0], &events[1]];
+    assert_eq!((first.actor.id, second.actor.id), (Some(id), None));
+    assert_eq!(second.detail["via"], "command");
+    let denied = "denied role.last_administrator";
+    assert_eq!(people.outcomes("role.assigned").await, [denied; 2]);
+}
+
+/// Making, reading, changing and deleting a user, with the events.
+#[tokio::test]
+async fn an_administrator_manages_users() {
+    let people = People::new().await;
+    people.user(NewUser::local_administrator("root")).await;
+    people.user(NewUser::local("bob")).await;
+    let root = people.sign_in("root").await;
+    let new = json!({ "name": "ana", "display_name": "Ana" });
+    let key = [("idempotency-key", "k")];
+    let made = people
+        .ask_with(&root, "POST", "users", Some(new.clone()), &key)
+        .await;
+    assert_eq!(made.status, 201);
+    let password = made.text("one_time_password");
+    assert_eq!(password.len(), 43);
+    let again = people
+        .ask_with(&root, "POST", "users", Some(new.clone()), &key)
+        .await;
+    assert_eq!(again.body["id"], made.body["id"]);
+    assert!(!again.body.to_string().contains(&password));
+    let taken = people.ask(&root, "POST", "users", Some(new)).await;
+    assert_eq!(taken.code(), (400, "request.invalid"));
+
+    let path = format!("users/{}", made.text("id"));
+    let read = people.ask(&root, "GET", &path, None).await;
+    assert_eq!(read.body["login_identities"][0]["account_key"], "ana");
+    let tag = read.headers["etag"].to_str().unwrap().to_owned();
+    let name = |text: &str| Some(json!({ "display_name": text }));
+    let tagged = [("if-match", tag.as_str())];
+    let changed = people
+        .ask_with(&root, "PATCH", &path, name("Ana B"), &tagged)
+        .await;
+    assert_eq!(changed.body["display_name"], "Ana B");
+    let stale = people
+        .ask_with(&root, "PATCH", &path, name("Ana C"), &tagged)
+        .await;
+    assert_eq!(stale.code(), (412, "request.precondition_failed"));
+
+    let list = people.ask(&root, "GET", "users?name=ana&disabled=false", None);
+    assert_eq!(list.await.body["items"].as_array().unwrap().len(), 1);
+    let viewed = people.events("user.viewed").await;
+    let filter = &viewed.last().unwrap().detail["filter"];
+    assert_eq!(*filter, json!({ "name": "given", "disabled": "false" }));
+    let first = people.ask(&root, "GET", "users?limit=2", None).await;
+    let next = first.text("next_cursor");
+    let rest = people
+        .ask(&root, "GET", &format!("users?limit=2&cursor={next}"), None)
+        .await;
+    assert_eq!(rest.body["items"][0]["name"], "root");
+    assert_eq!(rest.body["next_cursor"], Value::Null);
+
+    let bob = people.sign_in("bob").await;
+    let refused = people.ask(&bob, "GET", "users", None).await;
+    assert_eq!(refused.code(), (403, "access.denied"));
+
+    let link = json!({ "method": "local", "account_key": "bob" });
+    let identities = format!("{path}/login-identities");
+    let linked = people.ask(&root, "POST", &identities, Some(link)).await;
+    assert_eq!(linked.code(), (409, "user.identity_taken"));
+    let reset = people
+        .ask(&root, "POST", &format!("{path}/password-reset"), None)
+        .await;
+    assert_eq!(reset.text("one_time_password").len(), 43);
+    for (action, disabled) in [("disable", true), ("enable", false)] {
+        let done = people
+            .ask(&root, "POST", &format!("{path}/{action}"), None)
+            .await;
+        assert_eq!(done.status, 200);
+        assert_eq!(done.body["disabled_at"].is_string(), disabled);
+    }
+    let sign_ins = format!("{path}/sign-in-sessions");
+    assert_eq!(
+        people.ask(&root, "DELETE", &sign_ins, None).await.status,
+        204
+    );
+
+    assert_eq!(people.ask(&root, "DELETE", &path, None).await.status, 204);
+    for (method, path) in [("GET", path.clone()), ("POST", format!("{path}/enable"))] {
+        let gone = people.ask(&root, method, &path, None).await;
+        assert_eq!(gone.body["code"], "user.deleted");
+    }
+    let unknown = format!("users/{}", UserId::new());
+    let unknown = people.ask(&root, "GET", &unknown, None).await;
+    assert_eq!(unknown.code(), (400, "request.invalid"));
+
+    // A token makes a user, and an administrator needs a fresh sign-in.
+    let admin = json!({ "label": "ci", "scopes": ["admin"] });
+    let token = people.ask(&root, "POST", "tokens", Some(admin)).await;
+    let token = By_::Token(token.text("token"));
+    people.later(600).await;
+    let new = |name: &str, administrator: bool| {
+        Some(json!({ "name": name, "administrator": administrator }))
+    };
+    let made = people.ask(&token, "POST", "users", new("cal", false)).await;
+    assert_eq!(made.status, 201);
+    for by in [&token, &root] {
+        let refused = people.ask(by, "POST", "users", new("dan", true)).await;
+        assert_eq!(refused.code(), (401, "auth.reauth_required"));
+    }
+}
+
+/// AT-ACCS-01-2, without the provider: a request never asks for the groups
+/// again, but that no provider is called is not seen here.
+#[tokio::test]
+async fn at_accs_01_2_the_role_of_a_group_lasts_as_long_as_the_sign_in() {
+    let people = People::new().await;
+    people.user(NewUser::local_administrator("root")).await;
+    let (ana, first) = people.external(&["studio-admins", "staff"]).await;
+    assert_eq!(people.last_roles().await, json!(["administrator", "user"]));
+    people.later(7200).await;
+    let list = async |by: &By_| people.ask(by, "GET", "users", None).await;
+    assert_eq!(list(&first).await.status, 200);
+
+    let (again, second) = people.external(&["staff"]).await;
+    assert_eq!(again, ana);
+    assert_eq!(people.last_roles().await, json!(["user"]));
+    assert_eq!(list(&second).await.code(), (403, "access.denied"));
+    assert_eq!(list(&first).await.status, 200);
+    assert!(people.events("role.assigned").await.is_empty());
+
+    let root = people.sign_in("root").await;
+    let path = format!("users/{ana}/sign-in-sessions");
+    let ended = people.ask(&root, "DELETE", &path, None).await;
+    assert_eq!(ended.status, 204);
+    assert_eq!(list(&first).await.code(), (401, "auth.session_expired"));
+}
+
+/// AT-ACCS-01-8.
+#[tokio::test]
+async fn at_accs_01_8_an_admin_token_of_a_group_needs_a_live_sign_in() {
+    let people = People::new().await;
+    let groups = ["studio-admins"];
+    let (ana, by) = people.external(&groups).await;
+    let new = json!({ "label": "ci", "scopes": ["admin"] });
+    let made = people.ask(&by, "POST", "tokens", Some(new)).await;
+    assert_eq!(made.status, 201);
+    let token = By_::Token(made.text("token"));
+    let store = &people.studio.app.store;
+    let page = Page {
+        after: None,
+        limit: 10,
+    };
+    let row = async || format!("{:?}", store.tokens(ana, page.clone()).await.unwrap());
+    let list = async || people.ask(&token, "GET", "users", None).await;
+    assert_eq!(list().await.status, 200);
+    let before = row().await;
+
+    let By_::Cookie(cookie) = &by else {
+        unreachable!()
+    };
+    let auth = &people.studio.app.auth;
+    auth.sign_out(cookie, false, origin()).await.unwrap();
+    assert_eq!(list().await.code(), (403, "access.denied"));
+    people.external(&groups).await;
+    assert_eq!(list().await.status, 200);
+    assert_eq!(row().await, before);
+}
+
+/// The pin of an account is cleared by an administrator with a fresh sign-in,
+/// who says why.
+#[tokio::test]
+async fn an_administrator_clears_a_pin() {
+    let people = People::new().await;
+    people.user(NewUser::local_administrator("root")).await;
+    let ana = people.user(NewUser::local("ana")).await;
+    let accounts = &people.studio.app.accounts;
+    let pinned = accounts.resolve(ana, "host", RequestId::new()).await;
+    pinned.unwrap();
+    let user = format!("users/{ana}");
+    let path = format!("{user}/identity-pins/host/clear");
+    let why = || Some(json!({ "reason": "The account was made anew." }));
+    let root = people.sign_in("root").await;
+    let pins = async || {
+        let read = people.ask(&root, "GET", &user, None).await;
+        assert_eq!(read.status, 200);
+        read.body["identity_pins"].as_array().map_or(0, Vec::len)
+    };
+    assert_eq!(pins().await, 1);
+
+    let by_ana = people.sign_in("ana").await;
+    let refused = people.ask(&by_ana, "POST", &path, why()).await;
+    assert_eq!(refused.code(), (403, "access.denied"));
+    people.later(600).await;
+    let refused = people.ask(&root, "POST", &path, why()).await;
+    assert_eq!(refused.code(), (401, "auth.reauth_required"));
+    let fresh = people.sign_in("root").await;
+    let empty = Some(json!({ "reason": " " }));
+    let other = format!("{user}/identity-pins/other/clear");
+    for (path, body) in [(&path, empty), (&path, None), (&other, why())] {
+        let refused = people.ask(&fresh, "POST", path, body).await;
+        assert_eq!(refused.code(), (400, "request.invalid"));
+    }
+    assert_eq!(pins().await, 1);
+
+    let done = people.ask(&fresh, "POST", &path, why()).await;
+    assert_eq!(done.status, 200, "{}", done.body);
+    assert_eq!(done.body["id"], json!(ana));
+    assert_eq!(pins().await, 0);
+    let events = people.events("identity.pin_cleared").await;
+    let last = events.last().unwrap();
+    assert_eq!(last.detail["note"], "The account was made anew.");
+    assert_eq!(last.detail["backend"], "host");
+    assert_eq!(
+        people.outcomes("identity.pin_cleared").await,
+        [
+            "denied access.denied",
+            "denied auth.reauth_required",
+            "success "
+        ]
+    );
 }

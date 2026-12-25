@@ -5,6 +5,7 @@ mod common;
 
 use common::{Ask, Person, Reply, Studio, browser, program};
 use futures_util::{SinkExt, StreamExt};
+use http_body_util::BodyExt;
 use openseat_studio_agent::channel::{
     ChannelStream, Mux, Role, VERSION, WsByteStream, read_body, read_control, websocket_config,
     write_all, write_control,
@@ -527,20 +528,14 @@ async fn a_page_of_another_session_cannot_resume_one() {
     studio.stop().await;
 }
 
-/// The bytes of a WebSocket are not read as HTTP. Here they look like a
-/// request with a broken body. Such a connection is kept for ten seconds
-/// after its end, to read the rest of the body; a WebSocket is just closed.
-#[tokio::test]
-async fn a_message_that_looks_like_a_bad_request_is_no_request() {
-    let studio = Studio::start(|c| c.server.trusted_proxies = vec![[127, 0, 0, 1].into()]).await;
-    let ana = studio.person("ana", false).await;
-    let session = run(&studio, &ana).await;
-    let mut jar = Jar(vec![("studio.example.org".to_owned(), ana.cookie.clone())]);
+/// Opens a session as a browser does, and a WebSocket to its product.
+async fn socket(studio: &Studio, who: &Person, session: &Running) -> TcpStream {
+    let mut jar = Jar(vec![("studio.example.org".to_owned(), who.cookie.clone())]);
     let reply = studio
-        .ask(browser(&ana, "POST", &session.path("/open")))
+        .ask(browser(who, "POST", &session.path("/open")))
         .await;
     let url = reply.json()["url"].as_str().unwrap().to_owned();
-    let (_, answer) = jar.go(&studio, &url).await;
+    let (_, answer) = jar.go(studio, &url).await;
     assert!(answer.contains("the product saw"), "{answer}");
 
     let host = format!("{}.sessions.example.net", session.handle);
@@ -558,6 +553,18 @@ async fn a_message_that_looks_like_a_bad_request_is_no_request() {
     }
     let head = String::from_utf8(head).unwrap();
     assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
+    stream
+}
+
+/// The bytes of a WebSocket are not read as HTTP. Here they look like a
+/// request with a broken body. Such a connection is kept for ten seconds
+/// after its end, to read the rest of the body; a WebSocket is just closed.
+#[tokio::test]
+async fn a_message_that_looks_like_a_bad_request_is_no_request() {
+    let studio = Studio::start(|c| c.server.trusted_proxies = vec![[127, 0, 0, 1].into()]).await;
+    let ana = studio.person("ana", false).await;
+    let session = run(&studio, &ana).await;
+    let stream = socket(&studio, &ana, &session).await;
 
     // One text frame. Its mask is zero, so that the text is on the wire as it
     // is.
@@ -590,4 +597,86 @@ async fn a_message_that_looks_like_a_bad_request_is_no_request() {
     let closed = tokio::time::timeout(Duration::from_secs(5), closed).await;
     assert!(closed.is_ok(), "the server still reads");
     studio.stop().await;
+}
+
+/// What somebody has open ends at once with their role or their account, when
+/// an administrator takes it over the API: a log that they follow, the
+/// connections to their sessions, and their sign-in. Only a disabled person
+/// loses the sessions and the tokens too.
+#[tokio::test]
+async fn a_demotion_and_a_disabling_end_what_is_open() {
+    let soon = Duration::from_secs(20);
+    for disabling in [false, true] {
+        let studio =
+            Studio::start(|c| c.server.trusted_proxies = vec![[127, 0, 0, 1].into()]).await;
+        let root = studio.person("root", true).await;
+        let adm = studio.person("adm", true).await;
+        let ana = studio.person("ana", false).await;
+        let token = studio.token(&adm, &[Scope::Read]).await;
+        let session = run(&studio, &adm).await;
+        let stream = socket(&studio, &adm, &session).await;
+        let mut socket = WebSocketStream::from_raw_socket(stream, WsRole::Client, None).await;
+        socket.send(Message::text("one")).await.unwrap();
+
+        // It has no agent, so its start and the log of it go on.
+        let ask = browser(&ana, "POST", SESSIONS).with(start_body());
+        let started = studio.ask(ask).await.json();
+        let log = format!(
+            "{SESSIONS}/{}/logs?source=startup&follow=true",
+            started["id"].as_str().unwrap()
+        );
+        let mut followed = studio.open(browser(&adm, "GET", &log)).await;
+        let mut own = studio.open(browser(&ana, "GET", &log)).await;
+        for log in [&mut followed, &mut own] {
+            log.frame().await.unwrap().unwrap();
+        }
+
+        let user = format!("/api/v1/users/{}", adm.id);
+        let reply = if disabling {
+            let path = format!("{user}/disable");
+            studio.ask(browser(&root, "POST", &path)).await
+        } else {
+            let path = format!("{user}/roles/administrator");
+            studio.ask(browser(&root, "DELETE", &path)).await
+        };
+        assert!(reply.status < 300, "{}", reply.text);
+
+        // Both are judged at an interval too, which is far longer than this.
+        let cut = async { while let Some(Ok(_)) = followed.frame().await {} };
+        tokio::time::timeout(soon, cut).await.expect("the log ends");
+        let closed = async {
+            while let Some(Ok(message)) = socket.next().await {
+                if message.is_close() {
+                    break;
+                }
+            }
+        };
+        let closed = tokio::time::timeout(soon, closed).await;
+        closed.expect("the connection ends");
+        let me = studio.ask(browser(&adm, "GET", "/api/v1/me")).await;
+        assert_eq!(me.code(), "auth.session_expired");
+
+        let mine = format!("{SESSIONS}/{}", session.id);
+        let by_token = studio.ask(program(&token, "GET", &mine)).await;
+        if disabling {
+            assert_eq!(by_token.code(), "auth.invalid_token");
+            let gone = async || state(&studio, &root, session.id).await == "stopped";
+            until("stopped", gone).await;
+            session.agent.await.unwrap();
+            let stopped = studio.events(&["session.stopped"]).await;
+            assert_eq!(stopped.len(), 1);
+            assert_eq!(stopped[0].actor.id, Some(root.id));
+            assert_eq!(stopped[0].detail["owner"], json!(adm.id));
+        } else {
+            assert_eq!(by_token.json()["state"], "running", "{}", by_token.text);
+            assert!(studio.events(&["session.stopped"]).await.is_empty());
+        }
+        // Nobody else loses anything.
+        assert_eq!(state(&studio, &ana, session.id).await, "403");
+        let still = tokio::time::timeout(Duration::from_millis(200), async {
+            while let Some(Ok(_)) = own.frame().await {}
+        });
+        assert!(still.await.is_err(), "the log of the owner goes on");
+        studio.stop().await;
+    }
 }
