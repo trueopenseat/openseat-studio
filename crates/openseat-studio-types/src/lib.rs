@@ -16,6 +16,7 @@ pub mod authz;
 pub mod catalogue;
 pub mod config;
 pub mod error;
+pub mod error_entries;
 pub mod frame;
 pub mod handle;
 pub mod helper;
