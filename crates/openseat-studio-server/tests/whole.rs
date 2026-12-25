@@ -4,6 +4,7 @@
 mod common;
 
 use common::{Ask, Person, Reply, Studio, browser, program};
+use futures_util::{SinkExt, StreamExt};
 use openseat_studio_agent::channel::{
     ChannelStream, Mux, Role, VERSION, WsByteStream, read_body, read_control, websocket_config,
     write_all, write_control,
@@ -19,9 +20,13 @@ use openseat_studio_types::id::SessionId;
 use openseat_studio_types::time::Clock;
 use serde_json::{Value, json};
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
-use tokio::net::UnixStream;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpStream, UnixStream};
 use tokio::task::JoinHandle;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::protocol::Role as WsRole;
 
 const SESSIONS: &str = "/api/v1/sessions";
 const MAX: usize = 256 * 1024;
@@ -164,7 +169,8 @@ async fn say(control: &mut ChannelStream, frame: AgentFrame) {
     let _ = write_control(control, &frame).await;
 }
 
-/// Answers one request with its first line and its cookies.
+/// Answers one request with its first line and its cookies, or repeats the
+/// messages of a WebSocket.
 async fn product(mut stream: ChannelStream) {
     StreamOpen::decode(&read_body(&mut stream).await.unwrap()).unwrap();
     let ok = StreamResult::OPEN.encode(VERSION).unwrap();
@@ -177,6 +183,26 @@ async fn product(mut stream: ChannelStream) {
         }
     }
     let head = String::from_utf8(head).unwrap();
+    let key = head.lines().find_map(|l| {
+        let (name, value) = l.split_once(':')?;
+        let key = name.eq_ignore_ascii_case("sec-websocket-key");
+        key.then(|| value.trim())
+    });
+    if let Some(key) = key {
+        let accept = derive_accept_key(key.as_bytes());
+        let answer = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Accept: {accept}\r\n\r\n"
+        );
+        write_all(&mut stream, answer.as_bytes()).await.unwrap();
+        let mut socket = WebSocketStream::from_raw_socket(stream, WsRole::Server, None).await;
+        while let Some(Ok(message)) = socket.next().await {
+            if message.is_text() {
+                let _ = socket.send(message).await;
+            }
+        }
+        return;
+    }
     let seen: String = head
         .lines()
         .filter(|l| l.starts_with("GET ") || l.to_ascii_lowercase().starts_with("cookie"))
@@ -498,5 +524,70 @@ async fn a_page_of_another_session_cannot_resume_one() {
     let resumed = studio.events(&["session.resumed"]).await;
     assert_eq!(resumed.len(), 1);
     assert_eq!(resumed[0].actor.id, Some(ana.id));
+    studio.stop().await;
+}
+
+/// The bytes of a WebSocket are not read as HTTP. Here they look like a
+/// request with a broken body. Such a connection is kept for ten seconds
+/// after its end, to read the rest of the body; a WebSocket is just closed.
+#[tokio::test]
+async fn a_message_that_looks_like_a_bad_request_is_no_request() {
+    let studio = Studio::start(|c| c.server.trusted_proxies = vec![[127, 0, 0, 1].into()]).await;
+    let ana = studio.person("ana", false).await;
+    let session = run(&studio, &ana).await;
+    let mut jar = Jar(vec![("studio.example.org".to_owned(), ana.cookie.clone())]);
+    let reply = studio
+        .ask(browser(&ana, "POST", &session.path("/open")))
+        .await;
+    let url = reply.json()["url"].as_str().unwrap().to_owned();
+    let (_, answer) = jar.go(&studio, &url).await;
+    assert!(answer.contains("the product saw"), "{answer}");
+
+    let host = format!("{}.sessions.example.net", session.handle);
+    let mut stream = TcpStream::connect(studio.address).await.unwrap();
+    let request = format!(
+        "GET /ws HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nConnection: Upgrade\r\n\
+         Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{}\r\n",
+        jar.header(&host)
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.unwrap());
+    }
+    let head = String::from_utf8(head).unwrap();
+    assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
+
+    // One text frame. Its mask is zero, so that the text is on the wire as it
+    // is.
+    let text = "GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n";
+    let mut frame = vec![0x81, 0x80 | u8::try_from(text.len()).unwrap(), 0, 0, 0, 0];
+    frame.extend(text.as_bytes());
+    let mut socket = WebSocketStream::from_raw_socket(stream, WsRole::Client, None).await;
+    for _ in 0..2 {
+        socket.get_mut().write_all(&frame).await.unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Ping(_))) => {}
+                    other => return other,
+                }
+            }
+        });
+        let answer = answer.await.expect("an answer").expect("an open socket");
+        assert_eq!(answer.unwrap(), Message::text(text));
+    }
+    socket.close(None).await.unwrap();
+    while let Some(Ok(_)) = socket.next().await {}
+    // The system refuses bytes for a socket that the server has closed, and
+    // takes them as long as the server still reads.
+    let closed = async {
+        while socket.get_mut().write_all(b"x").await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let closed = tokio::time::timeout(Duration::from_secs(5), closed).await;
+    assert!(closed.is_ok(), "the server still reads");
     studio.stop().await;
 }
