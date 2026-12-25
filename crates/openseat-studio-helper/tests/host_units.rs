@@ -434,13 +434,17 @@ async fn at_lnch_07_1_the_limits_are_those_of_the_kernel() {
     let case = Case::new(&format!(
         // It grows bit by bit, as a program with a leak does. The score is the
         // one that the agent gives to what it starts. Without it the kernel
-        // ended the main process too in one of five runs on Linux 7.0, while
-        // the memory of the first one was still counted: so it is done more
-        // than once.
+        // ended the main process too in one of five runs on Linux 7.0, so it
+        // is done more than once. The leak is one process and no pipeline: the
+        // memory of a killed process still counts for a moment, and what asks
+        // for more beside it then takes the rest of the unit along, at last
+        // the main process, whatever the scores are. `ulimit` ends it on a
+        // host that does not hold the limit.
         "cd \"$OPENSEAT_STUDIO_RUNTIME_DIR\"\n\
          for i in 1 2 3 4 5; do (\n\
              echo {} > /proc/self/oom_score_adj\n\
-             head -c 200000000 /dev/zero | tail -n 1 > /dev/null\n\
+             ulimit -v 400000\n\
+             exec tail -n 1 /dev/zero > /dev/null\n\
          ); echo $? >> ended.new; done\n\
          mv ended.new ended\n\
          for i in $(seq 60); do sleep 1000 & done 2>/dev/null\n\
