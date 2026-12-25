@@ -118,10 +118,10 @@ impl Reply {
         })
     }
 
-    /// Reads the body of a reply. Anything that is no reply is
-    /// `auth.broker_unavailable`.
+    /// Reads the body of a reply. Anything that is no reply is a defect of
+    /// the broker: `internal.unexpected`.
     pub fn decode(body: &[u8]) -> Result<Self> {
-        let bad = || Error::of(ErrorCode::AuthBrokerUnavailable);
+        let bad = || Error::of(ErrorCode::InternalUnexpected);
         let mut value: Value = serde_json::from_slice(body).map_err(|_| bad())?;
         let object = value.as_object_mut().ok_or_else(bad)?;
         let result = object.remove("result").ok_or_else(bad)?;
@@ -250,7 +250,7 @@ mod tests {
         ] {
             assert_eq!(
                 Reply::decode(bad).unwrap_err().code,
-                ErrorCode::AuthBrokerUnavailable
+                ErrorCode::InternalUnexpected
             );
         }
     }
