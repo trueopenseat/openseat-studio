@@ -89,37 +89,68 @@ async fn the_command_runs_once_for_one_file() {
     assert_eq!(runs.lines().count(), 1);
 }
 
-/// AT-ENVR-02-4: a command that does not answer is no installed product, it
-/// is ended with its children, and the next start asks again.
+/// AT-ENVR-02-4: a command that does not answer is no installed product, and
+/// the next start asks again.
 #[tokio::test(start_paused = true)]
-async fn a_command_that_hangs_is_ended_and_not_believed() {
+async fn a_command_that_hangs_is_not_believed() {
     let host = Host::new();
-    host.program(
-        "code-server",
-        "echo 4.150.0\n/bin/sleep 300 &\necho $! > \"${0%/*}/child\"\nwait",
-    );
+    host.program("code-server", "echo 4.150.0\n/bin/sleep 300");
     let products = Products::in_path(host.path());
     let definition = definition("code-server");
     let answer = products.ask(&definition).await;
     assert_eq!(answer, Installed::Unanswered);
-    assert!(
-        answer
-            .verdict(&definition)
-            .unwrap_err()
-            .contains("still being read")
-    );
+    let why = answer.verdict(&definition).unwrap_err();
+    assert!(why.contains("still being read"));
     assert_eq!(products.last(&definition), None);
     host.program("code-server", "echo 4.150.0");
     tokio::time::resume();
     assert!(products.ask(&definition).await.is_kept());
-    // The paused clock may end the command before it wrote its child down.
-    if let Ok(child) = std::fs::read_to_string(host.dir().join("child")) {
-        let state = std::fs::read_to_string(format!("/proc/{}/stat", child.trim()));
-        assert!(
-            state.is_err() || state.unwrap().contains(") Z "),
-            "the child of the command still runs"
-        );
-    }
+}
+
+/// Whether a process runs. One that ended and waits for its parent does not.
+fn runs(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|stat| !stat.contains(") Z ") && !stat.contains(") X "))
+}
+
+/// Looks until it is so, because a signal takes effect a little later.
+async fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    let looking = async {
+        loop {
+            if let Some(found) = look() {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let found = timeout(Duration::from_secs(20), looking).await;
+    found.unwrap_or_else(|_| panic!("not in time: {what}"))
+}
+
+/// A command that is given up ends with everything that it started.
+#[tokio::test]
+async fn a_command_that_is_given_up_takes_its_children_with_it() {
+    let host = Host::new();
+    host.program(
+        "code-server",
+        "/bin/sleep 300 &\necho \"$$ $! end\" > \"${0%/*}/pids\"\nwait",
+    );
+    let file = host.dir().join("pids");
+    let started = until("the command starts", || {
+        let text = std::fs::read_to_string(&file).ok()?;
+        let pids = text.strip_suffix(" end\n")?;
+        Some(pids.split(' ').map(|p| p.parse().unwrap()).collect())
+    });
+    let command = ["code-server".to_owned()];
+    let pids: Vec<u32> = tokio::select! {
+        pids = started => pids,
+        _ = run(host.path(), &command) => panic!("the command ended by itself"),
+    };
+    assert_eq!(pids.len(), 2);
+    until("both processes end", || {
+        pids.iter().all(|pid| !runs(*pid)).then_some(())
+    })
+    .await;
 }
 
 /// Output without an end and without a version does not fill the memory.
