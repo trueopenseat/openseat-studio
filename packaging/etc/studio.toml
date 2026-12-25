@@ -63,6 +63,9 @@
 #[session_types]
 # What people can start. The programs are not part of the package.
 #enabled = ["code-server", "terminal"]
+# The AI chat that code-server brings (Copilot). It sends what people ask, and
+# code with it, to a service outside your organisation, so it is off.
+#code_server_ai_chat = false
 
 # Sizes of a session, and what a person can choose: a preset joins a backend,
 # types and sizes.

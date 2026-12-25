@@ -37,6 +37,8 @@ pub struct Config {
     pub lifecycle: Lifecycle,
     /// The names of the session types that are on.
     pub session_types: Vec<String>,
+    /// Whether code-server has its AI chat (PROD-02).
+    pub code_server_ai_chat: bool,
     pub extensions: Extensions,
     pub presets: Vec<Preset>,
     pub profiles: Vec<ResourceProfile>,
@@ -322,6 +324,7 @@ impl Config {
             agent: agent(&mut d),
             lifecycle: lifecycle(&mut d),
             session_types: session_types(&mut d, "session_types.enabled"),
+            code_server_ai_chat: d.flag("session_types.code_server_ai_chat"),
             extensions: extensions(&mut d),
             profiles: profiles(&mut d),
             presets: presets(&mut d),

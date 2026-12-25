@@ -301,6 +301,7 @@ pub(super) const KEYS: &[Key] = &[
     key("lifecycle.stop_timeout", 1, Span(1, LONGEST), Is(r#""120s""#)),
     key("lifecycle.tombstone_retention", 1, Span(1, LONGEST), Is(r#""7d""#)),
     key("session_types.enabled", 1, Texts, Is(r#"[]"#)),
+    key("session_types.code_server_ai_chat", 1, Bool, Is(r#"false"#)),
     key("session_types.repository_features", 5, Later, Is(r#"[]"#)),
     key("extensions.gallery_url", 1, Url, Unset),
     key("extensions.allow_list", 1, Texts, Is(r#"[]"#)),

@@ -1,7 +1,9 @@
 //! Session-type definitions and how one becomes a plan (STYP-01, PROD-01).
 
 use crate::error::{Error, ErrorCode, Result};
-use crate::launcher::{Bridge, BusyProbe, Inject, Listen, Plan, Readiness, ReadinessKind};
+use crate::launcher::{
+    Bridge, BusyProbe, Inject, Listen, Plan, PlanFile, Readiness, ReadinessKind,
+};
 use crate::units::Duration;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -107,6 +109,9 @@ pub struct Definition {
     /// Idle limits of the type. Nothing acts on them before stage 2.
     #[serde(default)]
     pub idle: Idle,
+    /// The AI chat of the product, where it brings one.
+    #[serde(default)]
+    pub ai_chat: Option<AiChat>,
 }
 
 /// The version that a definition was checked with.
@@ -304,6 +309,8 @@ pub struct Resolution<'a> {
     pub session_host: &'a str,
     /// The gallery as JSON, for a type that takes extensions.
     pub gallery: Option<&'a str>,
+    /// Whether the product has its AI chat, if it brings one.
+    pub ai_chat: bool,
     /// The port of a `loopback_tcp` listener.
     pub port: Option<u16>,
 }
@@ -458,6 +465,15 @@ impl Definition {
         Ok(())
     }
 
+    /// Every text of the definition that reaches the product.
+    fn texts(&self) -> impl Iterator<Item = &String> {
+        let chat = self.ai_chat.iter().flat_map(|chat| {
+            let args = chat.off.args.iter().chain(&chat.on.args);
+            args.chain([&chat.settings_file])
+        });
+        self.command.iter().chain(self.env.values()).chain(chat)
+    }
+
     fn check_environment(&self) -> Result<()> {
         if (self.extensions == Extensions::Gallery) != self.gallery_env.is_some() {
             return Err(invalid(
@@ -473,7 +489,7 @@ impl Definition {
                 return Err(invalid(&self.name, "it sets a variable of the Studio"));
             }
         }
-        for text in self.command.iter().chain(self.env.values()) {
+        for text in self.texts() {
             if crate::secret::holds_agent_secret(text) {
                 return Err(invalid(&self.name, "it holds a secret"));
             }
@@ -486,7 +502,7 @@ impl Definition {
             }
         }
         let known: BTreeSet<&str> = PLACEHOLDERS.into_iter().collect();
-        for text in self.command.iter().chain(self.env.values()) {
+        for text in self.texts() {
             for name in placeholders(text) {
                 let usable = match name {
                     "socket" => self.listener.form == ListenerForm::UnixSocket,
@@ -548,12 +564,19 @@ impl Definition {
         if let Some(name) = &self.gallery_env {
             env.insert(name.clone(), r.gallery.ok_or_else(no_gallery)?.to_owned());
         }
+        let mut command = self.command.clone();
+        let mut files = Vec::new();
+        if let Some(chat) = &self.ai_chat {
+            let choice = if r.ai_chat { &chat.on } else { &chat.off };
+            command.extend_from_slice(&choice.args);
+            files.push(PlanFile {
+                path: expand(&chat.settings_file)?.into(),
+                mode: "0400".into(),
+                content: choice.settings.clone(),
+            });
+        }
         let plan = Plan {
-            command: self
-                .command
-                .iter()
-                .map(|t| expand(t))
-                .collect::<Result<_>>()?,
+            command: command.iter().map(|t| expand(t)).collect::<Result<_>>()?,
             env,
             cwd: match self.cwd {
                 Cwd::Home => r.home.to_owned(),
@@ -568,7 +591,7 @@ impl Definition {
                 interval: self.readiness.interval,
                 timeout: self.readiness.timeout,
             },
-            files: Vec::new(),
+            files,
             stop_signal: self.stop.signal.clone(),
             stop_grace: self.stop.grace,
             bridge: self.listener.inject.map(|inject| Bridge {
@@ -582,6 +605,31 @@ impl Definition {
         plan.check()?;
         Ok(plan)
     }
+}
+
+/// How a product is told whether it has its AI chat (PROD-02).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiChat {
+    /// The file with the settings of the operator. It is written before each
+    /// start and is read-only, so that a person whose change would be lost at
+    /// the next start is told at once.
+    pub settings_file: String,
+    /// Without the chat.
+    pub off: AiChatChoice,
+    /// With the chat.
+    pub on: AiChatChoice,
+}
+
+/// One of the two choices of [`AiChat`].
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiChatChoice {
+    /// The content of the settings file, without placeholders.
+    pub settings: String,
+    /// More arguments for the command.
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 /// `{home}/.local/share`, the local state of a single-host backend.
@@ -765,6 +813,7 @@ mod tests {
             local_state: Path::new("/home/ada/.local/share"),
             session_host: "abcdefghijklmnop.content.example.org",
             gallery: Some(gallery),
+            ai_chat: false,
             port: None,
         }
     }
@@ -784,8 +833,39 @@ mod tests {
                 "{:?}",
                 plan.command
             );
-            assert!(plan.bridge.is_none() && plan.files.is_empty());
+            assert!(plan.bridge.is_none());
         }
+    }
+
+    /// AT-TYPE-01-4: only the operator's key gives the editor its AI chat, and
+    /// each start says so again, in a file that is not the person's.
+    #[test]
+    fn the_ai_chat_is_there_only_when_it_was_asked_for() {
+        let all = Definition::built_in().unwrap();
+        let gallery = gallery_value(None);
+        let plan = |ai_chat| {
+            let r = Resolution {
+                ai_chat,
+                ..resolution(&gallery)
+            };
+            all[0].resolve(&r).unwrap()
+        };
+        let (off, on) = (plan(false), plan(true));
+        let file = |content: &str| PlanFile {
+            path: "/home/ada/.local/share/code-server/Machine/settings.json".into(),
+            mode: "0400".into(),
+            content: content.into(),
+        };
+        assert_eq!(off.files, [file(r#"{"chat.disableAIFeatures": true}"#)]);
+        assert_eq!(on.files, [file("{}")]);
+        assert!(!off.command.iter().any(|a| a.contains("agent-host")));
+        assert_eq!(
+            on.command.last().unwrap(),
+            "agent-host-path=/run/openseat-studio/s/abcdefghijklmnop-g1/agent-host.sock"
+        );
+        // The type without a chat gets no file.
+        let terminal = all[1].resolve(&resolution(&gallery)).unwrap();
+        assert!(terminal.files.is_empty());
     }
 
     #[test]

@@ -43,6 +43,7 @@ fn plan(host: &Host, name: &str) -> Plan {
             shell: Path::new("/bin/bash"),
             local_state: &host_local_state(&host.home),
             gallery: Some(&gallery_value(None)),
+            ai_chat: false,
             port: None,
         })
         .unwrap()

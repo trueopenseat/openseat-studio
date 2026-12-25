@@ -418,6 +418,7 @@ impl Catalogue {
             local_state: &host_local_state(&identity.home),
             session_host,
             gallery: Some(&gallery),
+            ai_chat: self.config.code_server_ai_chat,
             port: None,
         })
     }

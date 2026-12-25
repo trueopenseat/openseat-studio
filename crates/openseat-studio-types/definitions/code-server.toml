@@ -15,10 +15,8 @@ command = [
     "--disable-proxy",
     "--user-data-dir", "{local_state}/code-server",
     "--extensions-dir", "{local_state}/code-server/extensions",
-    # Without these two the editor puts a socket into the home, and its agent
-    # host listens on a port of the host (X-05).
+    # Without it the editor puts a socket into the home (X-05).
     "--session-socket", "{runtime_dir}/code-server.sock",
-    "--vscode-option", "agent-host-path={runtime_dir}/agent-host.sock",
     "{workspace}",
 ]
 cwd = "workspace"
@@ -38,6 +36,22 @@ checked_date = "2026-12-15"
 [install]
 presence = ["code-server", "--version"]
 version = ["code-server", "--version"]
+
+# The built-in AI chat, which the operator decides (PROD-02). The machine
+# settings of the editor win over the settings of the person, but not over
+# those of a folder, and the person owns the file. This version has nothing
+# that holds against that, so it is a default and no barrier.
+[ai_chat]
+settings_file = "{local_state}/code-server/Machine/settings.json"
+
+[ai_chat.off]
+settings = '{"chat.disableAIFeatures": true}'
+
+[ai_chat.on]
+settings = '{}'
+# Starts the host of the agents at once, on a socket. Without it the host
+# starts when the chat asks for it, and listens on a port of the host (X-05).
+args = ["--vscode-option", "agent-host-path={runtime_dir}/agent-host.sock"]
 
 [listener]
 form = "unix_socket"

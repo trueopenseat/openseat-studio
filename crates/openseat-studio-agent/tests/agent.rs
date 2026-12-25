@@ -61,7 +61,7 @@ async fn a_session_from_its_start_to_its_stop() {
     let left = host.home.join("left");
     let mut plan = host.plan(&[("PRODUCT_LEAVES", left.to_str().unwrap())]);
     plan.files.push(PlanFile {
-        path: host.dir.join("settings"),
+        path: host.dir.join("made/for/settings"),
         mode: "0640".into(),
         content: "a = 1\n".into(),
     });
@@ -99,7 +99,8 @@ async fn a_session_from_its_start_to_its_stop() {
     );
     assert_eq!(mode(&credential), 0o600);
     assert_eq!(mode(&host.product_socket()), 0o600);
-    assert_eq!(mode(&host.dir.join("settings")), 0o640);
+    assert_eq!(mode(&host.dir.join("made/for/settings")), 0o640);
+    assert_eq!(mode(&host.dir.join("made/for")), 0o700);
     if is_root() {
         assert!(connect_as_other(&host.product_socket()).is_err());
     }

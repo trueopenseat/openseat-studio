@@ -7,7 +7,7 @@
 use rustix::fs::{FileType, Mode, OFlags};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use tokio::net::UnixStream;
 
@@ -36,6 +36,12 @@ pub fn write(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&temporary);
     }
     written
+}
+
+/// Makes the directories that are missing, for this account alone.
+pub fn make_dirs(path: &Path) -> io::Result<()> {
+    let mut maker = std::fs::DirBuilder::new();
+    maker.recursive(true).mode(0o700).create(path)
 }
 
 /// A socket of this account, held by a descriptor: a file that takes its
