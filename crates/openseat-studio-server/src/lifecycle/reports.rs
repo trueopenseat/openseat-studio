@@ -30,6 +30,8 @@ impl Lifecycle {
             let Some(session) = session.filter(|s| s.generation == generation) else {
                 return Err(Error::of(ErrorCode::AgentCredentialRevoked));
             };
+            // Before anybody can work in it, so that the first input counts.
+            self.begin_watch(&session).await?;
             let agent = by(LifecycleActor::Agent);
             let step = match session.state {
                 SessionState::Starting

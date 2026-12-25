@@ -374,3 +374,43 @@ pub fn entry(entry: &ErrorEntry) -> String {
         ("try again", entry.retryable.clone()),
     ])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_session_tells_its_warnings() {
+        let session_view = json!({
+            "id": "01920000-0000-7000-8000-000000000001", "handle": "abcdefghijkl2345",
+            "owner": "01920000-0000-7000-8000-000000000002", "session_type": "terminal",
+            "environment": {"kind": "preset", "name": "python"}, "resource_profile": "small",
+            "backend": "host", "identity_source": "host", "home": {"kind": "user"},
+            "state": "running", "reason": {"code": "ready", "detail": "", "text": "Ready."},
+            "generation": 1, "intent": "none", "created_at": "2026-01-02T03:04:05.000Z",
+            "state_changed_at": "2026-01-02T03:04:05.000Z",
+            "warnings": [
+                {"policy_cause": "idle", "deadline": "2026-01-02T05:04:05.000Z",
+                 "held_by": "cgroup_cpu", "keep_alives_left": 2},
+                {"policy_cause": "idle", "deadline": "2026-01-02T05:04:05.000Z",
+                 "warn_only": true, "keep_alives_left": 0},
+                {"policy_cause": "lifetime", "deadline": "2026-01-02T09:04:05.000Z"},
+            ],
+        });
+        let shown = session(&serde_json::from_value(session_view).unwrap());
+        let warnings: Vec<&str> = shown.lines().rev().take(3).collect();
+        assert!(
+            warnings[0]
+                .ends_with("longest run time at 2026-01-02T09:04:05.000Z: it is stopped then")
+        );
+        assert!(
+            warnings[1].contains("it is not stopped, because")
+                && warnings[1].contains("kept 0 more")
+        );
+        assert!(
+            warnings[2].contains("while it is busy (cgroup_cpu)")
+                && warnings[2].contains("kept 2 more")
+        );
+    }
+}

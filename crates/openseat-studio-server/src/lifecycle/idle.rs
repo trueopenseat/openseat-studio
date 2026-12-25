@@ -247,7 +247,7 @@ impl Lifecycle {
 
     /// Begins to watch a generation. What is known of it stays while it is
     /// lost or failed, because it can come back.
-    async fn begin_watch(&self, session: &Session) -> Result<()> {
+    pub(super) async fn begin_watch(&self, session: &Session) -> Result<()> {
         if self.known(session.id, session.generation, |_| ()).is_some() {
             return Ok(());
         }

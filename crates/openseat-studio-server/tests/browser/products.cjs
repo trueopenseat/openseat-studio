@@ -70,6 +70,8 @@ run([new URL(origin).hostname, `*.${content}`], async (browser, out, step) => {
   await step('stop and resume', async () => {
     const address = page.url();
     await page.goto(session);
+    // What was typed counts as the work of the person.
+    await page.getByText('Last activity').waitFor();
     await page.getByRole('button', { name: /^Stop/ }).click();
     await page.locator('[data-state=stopped]').first().waitFor();
     await page.goto(address);

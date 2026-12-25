@@ -175,6 +175,16 @@ fn a_read_prints_the_answer_of_the_api_unchanged() {
     assert_eq!(seen[0].authorization, Some(bearer));
 }
 
+/// SESS-10: the owner keeps a session.
+#[test]
+fn a_session_is_kept() {
+    let studio = Studio::with(vec![ok(&session())]);
+    let output = studio.run(&["session", "keep-alive", SESSION]);
+    assert_eq!(status(&output), 0, "{}", text(&output.stderr));
+    let line = format!("POST /api/v1/sessions/{SESSION}/keep-alive HTTP/1.1");
+    assert_eq!(studio.seen()[0].line, line);
+}
+
 /// The options of a list are the members of its query, and one page is one
 /// request.
 #[test]

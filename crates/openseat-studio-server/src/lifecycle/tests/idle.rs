@@ -204,6 +204,17 @@ async fn at_sess_09_3_input_moves_the_idle_clock() {
     assert_eq!(world.warned().await.len(), 3);
 }
 
+/// Input in the first seconds counts, before anything was judged.
+#[tokio::test]
+async fn the_first_input_counts() {
+    let world = World::with(TWO_HOURS).await;
+    let session = world.running().await;
+    world.clock.advance(seconds(3));
+    world.life.user_input(session.id, session.generation);
+    let signals = world.life.signals(&session);
+    assert_eq!(signals.last_activity_at, Some(world.now()));
+}
+
 /// AT-SESS-09-1, with the busy probe of a product: silent work holds the
 /// stop off for as long as it runs, and a whole warning follows it.
 #[tokio::test]
