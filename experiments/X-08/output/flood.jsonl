@@ -1,0 +1,3 @@
+{"megabytes":200,"limit":16777216,"printed":false,"refusedMessages":55,"sockets":59,"largest":16184880,"usableWithoutReload":false}
+{"megabytes":200,"limit":null,"printed":true,"refusedMessages":0,"sockets":4,"largest":81653484,"usableWithoutReload":true}
+{"megabytes":60,"limit":16777216,"printed":true,"refusedMessages":72,"sockets":75,"largest":9912630,"usableWithoutReload":true}
