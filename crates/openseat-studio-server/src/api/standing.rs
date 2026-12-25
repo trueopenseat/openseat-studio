@@ -15,7 +15,9 @@ use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::time::Timestamp;
 use std::io;
 use std::pin::Pin;
-use std::task::{Context, Poll, ready};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
@@ -82,25 +84,30 @@ impl Standing {
         false
     }
 
-    /// Waits until the right has ended.
-    async fn ended(mut self) {
+    /// Waits until the right has ended. `judging` is true while that is not
+    /// known.
+    async fn ended(mut self, judging: Arc<AtomicBool>) {
         let interval = self.app.config.content.websocket_recheck_interval.std();
         loop {
             tokio::select! {
                 () = sleep(interval) => {}
                 _ = self.changed.changed() => {}
             }
+            judging.store(true, Ordering::Relaxed);
             if !self.stands().await {
                 return;
             }
+            judging.store(false, Ordering::Relaxed);
         }
     }
 
     /// Sends JSON lines until they end or the right does. Then the connection
     /// is cut, and what was not sent yet stays here.
     pub fn answer(self, lines: mpsc::Receiver<io::Result<Bytes>>) -> Response {
+        let judging = Arc::new(AtomicBool::new(false));
         let mut response = Response::new(Body::from_stream(Lines {
-            ended: Box::pin(self.ended()),
+            ended: Box::pin(self.ended(judging.clone())),
+            judging,
             lines,
         }));
         response.headers_mut().insert(
@@ -113,6 +120,7 @@ impl Standing {
 
 struct Lines {
     ended: Pin<Box<dyn Future<Output = ()> + Send>>,
+    judging: Arc<AtomicBool>,
     lines: mpsc::Receiver<io::Result<Bytes>>,
 }
 
@@ -126,6 +134,10 @@ impl Stream for Lines {
             tracing::debug!("a long answer ended with the right to it");
             return Poll::Ready(Some(Err(io::Error::other("cut"))));
         }
-        Poll::Ready(ready!(self.lines.poll_recv(cx)))
+        // What was read ahead waits for the judgement, which wakes this.
+        if self.judging.load(Ordering::Relaxed) {
+            return Poll::Pending;
+        }
+        self.lines.poll_recv(cx)
     }
 }
