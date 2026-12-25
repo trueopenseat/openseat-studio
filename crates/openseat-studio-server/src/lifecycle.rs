@@ -1,23 +1,56 @@
 //! Sessions: their operations, the worker that drives them, the lease and
-//! reconciliation (parts 20, 21 and 24).
+//! reconciliation (parts 20, 21, 24 and 25).
+//!
+//! The store says what was asked for and the backend says what exists. An
+//! intent is written before the backend is called, so whatever stops this
+//! program, the next run finds in the store where to go on. Every change of a
+//! session is one compare-and-set, and all of them go through
+//! [`Lifecycle::write`].
+//!
+//! - `requests` decides what people ask for,
+//! - `worker` carries out the intent of one session, step by step,
+//! - `reports` takes what agents say,
+//! - `reconcile` compares a backend with the store, and `dry_run` tells what
+//!   that would do,
+//! - `run` holds the lease and keeps all of this going.
 
-use crate::agents::{Agents, Events};
+mod dry_run;
+mod logs;
+mod people;
+mod reconcile;
+mod reports;
+mod requests;
+mod run;
+mod startup_log;
+mod worker;
+
+pub use dry_run::{BackendRun, Counts, DryFinding, DryRun, dry_run};
+pub use logs::LogQuery;
+pub use reconcile::Class;
+
+use crate::agents::Agents;
 use crate::catalogue::Catalogue;
-use openseat_studio_auth::Admitted;
 use openseat_studio_auth::identity::Accounts;
-use openseat_studio_launch::Backends;
-use openseat_studio_proxy::Resume;
+use openseat_studio_launch::{Backends, Capabilities};
 use openseat_studio_store::Store;
-use openseat_studio_store::model::KeptAnswer;
-use openseat_studio_types::agent::AgentFrame;
-use openseat_studio_types::api::{ForceDeleted, LogSource, LogView, StartSession};
+use openseat_studio_store::model::{Finding, Page, SessionChange, SessionFilter, Step};
+use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::config::Config;
-use openseat_studio_types::error::{Error, Result};
-use openseat_studio_types::id::{RequestId, SessionId};
-use openseat_studio_types::launcher::{BoxFuture, Plan};
-use openseat_studio_types::session::Session;
-use openseat_studio_types::time::Clock;
-use std::sync::Arc;
+use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::handle::Handle;
+use openseat_studio_types::id::{InstallationId, SessionEventId, SessionId};
+use openseat_studio_types::session::{
+    EventActor, LifecycleActor, Reason, Session, SessionState, StateReason,
+};
+use openseat_studio_types::time::{Clock, Timestamp};
+use people::{Directory, People};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+use tokio::sync::{Notify, mpsc, watch};
+
+/// How long a backend may think about a call that has no deadline of its own.
+const ASK_LIMIT: Duration = Duration::from_secs(30);
 
 /// What the lifecycle works with.
 pub struct Parts {
@@ -39,6 +72,7 @@ pub struct Parts {
 
 /// The key of a start that a client may repeat, with the digest of the
 /// request. The lifecycle writes the answer with the session.
+#[derive(Clone, Debug)]
 pub struct Repeatable {
     /// The key.
     pub key: String,
@@ -46,126 +80,295 @@ pub struct Repeatable {
     pub request_digest: String,
 }
 
+/// What is known about a session and never stored (LIFE-02). No state
+/// depends on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Signals {
+    /// The agent of the generation is connected.
+    pub agent_connected: bool,
+    /// The last listing or call of the backend failed.
+    pub backend_unreachable: bool,
+    /// The latest activity that the agent reported.
+    pub last_activity_at: Option<Timestamp>,
+    /// Since when a running session has had no activity.
+    pub idle_since: Option<Timestamp>,
+}
+
 /// The sessions of this installation. The callers have authorised the
 /// request; what the state of a session allows is decided here.
 pub struct Lifecycle {
-    #[allow(dead_code)] // The operations use all of them.
     parts: Parts,
+    people: Arc<dyn People>,
+    /// When this instance took the lease that it holds.
+    since: watch::Sender<Option<Timestamp>>,
+    active: watch::Sender<bool>,
+    /// The backends whose first pass has ended in this run.
+    passed: watch::Sender<BTreeSet<String>>,
+    /// Set by [`Self::shut_down`].
+    ending: watch::Sender<bool>,
+    running: watch::Sender<bool>,
+    /// A write found another holder of the lease.
+    lost: Notify,
+    memory: Mutex<Memory>,
+    /// One start or resume counts the sessions of its owner at a time, so
+    /// that two of them cannot take one place.
+    counting: tokio::sync::Mutex<()>,
+    capabilities: Mutex<HashMap<String, (Timestamp, Capabilities)>>,
+    /// The sessions that have a task now, and how to wake it.
+    working: Mutex<HashMap<SessionId, Arc<Notify>>>,
+    queue: mpsc::UnboundedSender<SessionId>,
+    queued: tokio::sync::Mutex<mpsc::UnboundedReceiver<SessionId>>,
+    /// Starts a pass of a backend early.
+    hints: HashMap<String, Notify>,
 }
 
-fn later<T>(what: &str) -> Result<T> {
-    Err(Error::unfinished(what))
+/// What one run of the active instance knows and does not store.
+#[derive(Default)]
+struct Memory {
+    /// The generation whose agent is connected.
+    connected: HashMap<SessionId, u32>,
+    /// When the connection of an agent ended.
+    away: HashMap<SessionId, Timestamp>,
+    activity: HashMap<SessionId, Timestamp>,
+    unreachable: BTreeSet<String>,
+    /// The backends that have had a complete pass.
+    listed: BTreeSet<String>,
+    /// The sessions that were `running` or `lost` when the run began, until
+    /// their adoption is written.
+    carried: HashSet<SessionId>,
+    /// The sessions that nobody drives, because the mode is a dry run and
+    /// their intent is older than the run. The time is the one of the intent.
+    held: HashMap<SessionId, Option<Timestamp>>,
+    /// The findings of a dry run, which stores none.
+    seen: HashMap<String, Finding>,
+    tails: startup_log::Tails,
+}
+
+const SYSTEM: EventActor = by(LifecycleActor::System);
+
+const fn by(kind: LifecycleActor) -> EventActor {
+    EventActor { kind, id: None }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A reason with the sentence of its code.
+fn plain(code: Reason) -> StateReason {
+    because(code, code.sentence())
+}
+
+fn because(code: Reason, detail: impl Into<String>) -> StateReason {
+    StateReason {
+        code,
+        detail: detail.into(),
+    }
+}
+
+/// What a person may read of a failure of the backend: the code, and for a
+/// missing protection its name. The message can name things of the host.
+fn told(error: &Error) -> String {
+    if error.code == ErrorCode::LauncherProtectionMissing {
+        format!("{}: {}", error.code, error.message)
+    } else {
+        format!("{}: {}", error.code, error.code.title())
+    }
+}
+
+/// A change with nothing beside its step.
+fn change(session: &Session, step: Step, actor: EventActor) -> SessionChange {
+    SessionChange {
+        id: session.id,
+        row_version: session.row_version,
+        step,
+        actor,
+        event_id: SessionEventId::new(),
+        intent: None,
+        object: None,
+        end_content_access: None,
+        revoke_agent: false,
+    }
 }
 
 impl Lifecycle {
     /// Over these parts. Nothing runs before [`Self::run`].
     #[must_use]
-    pub const fn new(parts: Parts) -> Self {
-        Self { parts }
+    pub fn new(parts: Parts) -> Self {
+        let people = Directory {
+            accounts: parts.accounts.clone(),
+            store: parts.store.clone(),
+        };
+        Self::over(parts, Arc::new(people))
     }
 
-    /// Takes the lease, reconciles, and drives sessions until the server
-    /// ends or the lease is lost.
-    pub async fn run(self: Arc<Self>) -> Result<()> {
-        later("The worker of the sessions")
+    fn over(parts: Parts, people: Arc<dyn People>) -> Self {
+        let (queue, queued) = mpsc::unbounded_channel();
+        let hints = parts
+            .backends
+            .iter()
+            .map(|(name, _)| (name.to_owned(), Notify::new()))
+            .collect();
+        Self {
+            parts,
+            people,
+            since: watch::Sender::new(None),
+            active: watch::Sender::new(false),
+            passed: watch::Sender::default(),
+            ending: watch::Sender::new(false),
+            running: watch::Sender::new(false),
+            lost: Notify::new(),
+            memory: Mutex::default(),
+            counting: tokio::sync::Mutex::default(),
+            capabilities: Mutex::default(),
+            working: Mutex::default(),
+            queue,
+            queued: tokio::sync::Mutex::new(queued),
+            hints,
+        }
     }
 
-    /// Records a start. Sessions are driven after the answer.
-    pub async fn start(
+    /// Whether this instance holds the lease. While it does not, nothing of
+    /// this server may be served (RECN-02).
+    #[must_use]
+    pub fn active(&self) -> watch::Receiver<bool> {
+        self.active.subscribe()
+    }
+
+    /// What is known about a session beside its record.
+    #[must_use]
+    pub fn signals(&self, session: &Session) -> Signals {
+        let memory = lock(&self.memory);
+        let last_activity_at = memory.activity.get(&session.id).copied();
+        Signals {
+            agent_connected: memory.connected.get(&session.id) == Some(&session.generation),
+            backend_unreachable: memory.unreachable.contains(&session.spec.backend),
+            last_activity_at,
+            idle_since: (session.state == SessionState::Running).then(|| {
+                last_activity_at.map_or(session.state_changed_at, |at| {
+                    at.max(session.state_changed_at)
+                })
+            }),
+        }
+    }
+
+    fn now(&self) -> Timestamp {
+        self.parts.clock.now()
+    }
+
+    fn memory(&self) -> MutexGuard<'_, Memory> {
+        lock(&self.memory)
+    }
+
+    fn active_since(&self) -> Option<Timestamp> {
+        *self.since.borrow()
+    }
+
+    fn session_host(&self, handle: &Handle) -> String {
+        let domain = self.parts.config.content.domain.as_deref();
+        format!("{handle}.{}", domain.unwrap_or_default())
+    }
+
+    async fn installation(&self) -> Result<InstallationId> {
+        self.parts.store.installation_id().await
+    }
+
+    /// Notes a write that another instance's lease refused. This one stops
+    /// at once then.
+    fn watched<T>(&self, answer: Result<T>) -> Result<T> {
+        if matches!(&answer, Err(e) if e.code == ErrorCode::StoreLeaseHeld) {
+            self.lost.notify_one();
+        }
+        answer
+    }
+
+    /// Makes one change of a session. `None` says that the record is another
+    /// one by now, and nothing was written: read it and decide again.
+    async fn write(
         &self,
-        by: &Admitted,
-        request: StartSession,
-        repeat: Option<Repeatable>,
-        request_id: RequestId,
-    ) -> Result<Session> {
-        let _ = (by, request, repeat, request_id);
-        later("The start of a session")
+        session: &Session,
+        change: SessionChange,
+        mut events: Vec<NewAuditEvent>,
+    ) -> Result<Option<Session>> {
+        if let Step::Transition(transition, reason) = &change.step {
+            let kind = match transition.rule().to {
+                SessionState::Failed => Some(AuditKind::SessionFailed),
+                SessionState::Lost => Some(AuditKind::SessionLost),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                let event = NewAuditEvent::new(kind, Actor::SYSTEM, Outcome::Success)
+                    .about(session.id)
+                    .with("generation", session.generation)
+                    .with("reason", reason.code.as_str());
+                events.push(event);
+            }
+            tracing::info!(
+                session = %session.id,
+                generation = session.generation,
+                %transition,
+                reason = %reason.code,
+                "a session changes",
+            );
+        }
+        let now = self.now();
+        self.watched(self.parts.store.change_session(change, events, now).await)
     }
 
-    /// The kept answer of a start that is repeated.
-    pub async fn repeated(&self, by: &Admitted, repeat: &Repeatable) -> Result<Option<KeptAnswer>> {
-        let _ = (by, repeat);
-        later("The repeat of a start")
-    }
-
-    /// Records a resume.
-    pub async fn resume(
+    /// Every session of these states, page by page.
+    async fn sessions_in(
         &self,
-        by: &Admitted,
-        session: Session,
-        request_id: RequestId,
-    ) -> Result<Session> {
-        let _ = (by, session, request_id);
-        later("The resume of a session")
+        states: &[SessionState],
+        backend: Option<&str>,
+    ) -> Result<Vec<Session>> {
+        every_session(&*self.parts.store, states, backend).await
     }
 
-    /// Records a stop.
-    pub async fn stop(
-        &self,
-        by: &Admitted,
-        session: Session,
-        request_id: RequestId,
-    ) -> Result<Session> {
-        let _ = (by, session, request_id);
-        later("The stop of a session")
-    }
-
-    /// Records a deletion. The home stays.
-    pub async fn delete(
-        &self,
-        by: &Admitted,
-        session: Session,
-        request_id: RequestId,
-    ) -> Result<()> {
-        let _ = (by, session, request_id);
-        later("The deletion of a session")
-    }
-
-    /// Deletes a session whose backend does not answer.
-    pub async fn force_delete(
-        &self,
-        by: &Admitted,
-        session: Session,
-        request_id: RequestId,
-    ) -> Result<ForceDeleted> {
-        let _ = (by, session, request_id);
-        later("The forced deletion of a session")
-    }
-
-    /// Lines of one log of a session.
-    pub async fn logs(&self, session: &Session, source: LogSource, tail: u32) -> Result<LogView> {
-        let _ = (session, source, tail);
-        later("The logs of a session")
+    /// Notes whether a backend answered.
+    fn note_backend(&self, name: &str, answered: bool) {
+        let mut memory = self.memory();
+        if answered {
+            memory.unreachable.remove(name);
+        } else {
+            memory.unreachable.insert(name.to_owned());
+        }
     }
 }
 
-impl Resume for Lifecycle {
-    fn resume_for_open(&self, session: SessionId, request: RequestId) -> BoxFuture<'_, Result<()>> {
-        let _ = (session, request);
-        Box::pin(async { later("The resume of a session that is opened") })
+async fn every_session(
+    store: &dyn Store,
+    states: &[SessionState],
+    backend: Option<&str>,
+) -> Result<Vec<Session>> {
+    const PAGE: u32 = 500;
+    let mut all: Vec<Session> = Vec::new();
+    loop {
+        let filter = SessionFilter {
+            states: states.to_vec(),
+            backend: backend.map(str::to_owned),
+            ..SessionFilter::default()
+        };
+        let page = Page {
+            after: all.last().map(|s| s.id),
+            limit: PAGE,
+        };
+        let found = store.sessions(filter, page).await?;
+        let last = found.len() < PAGE as usize;
+        all.extend(found);
+        if last {
+            return Ok(all);
+        }
     }
 }
 
-impl Events for Lifecycle {
-    fn connected(
-        &self,
-        session: SessionId,
-        generation: u32,
-    ) -> BoxFuture<'_, Result<(Session, Option<Plan>)>> {
-        let _ = (session, generation);
-        Box::pin(async { later("The connection of an agent") })
-    }
-    fn reported(
-        &self,
-        session: SessionId,
-        generation: u32,
-        frame: AgentFrame,
-    ) -> BoxFuture<'_, Result<()>> {
-        let _ = (session, generation, frame);
-        Box::pin(async { later("The report of an agent") })
-    }
-    fn disconnected(&self, session: SessionId, generation: u32) -> BoxFuture<'_, Result<()>> {
-        let _ = (session, generation);
-        Box::pin(async { later("The end of an agent's connection") })
-    }
+/// Asks a backend something that has no deadline of its own.
+async fn ask<T>(call: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(ASK_LIMIT, call)
+        .await
+        .unwrap_or_else(|_| {
+            Err(Error::new(
+                ErrorCode::LauncherUnavailable,
+                "The backend did not answer in time.",
+            ))
+        })
 }

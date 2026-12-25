@@ -1,0 +1,778 @@
+//! The worker: it carries out the intent of a session (LIFE-04, SOPS-01,
+//! SOPS-03 and SOPS-06).
+//!
+//! [`Lifecycle::step`] looks at the store, does the one thing that comes
+//! next and says when to look again. Nothing that it remembers between two
+//! steps is needed: a step after a restart goes on from the store. So a
+//! crash anywhere costs at most a repeated call, and every call is
+//! idempotent by the name of the object.
+
+use super::{Lifecycle, SYSTEM, ask, because, change, plain, told};
+use openseat_studio_launch::DynLauncher;
+use openseat_studio_store::model::{
+    AgentCredential, IntentChange, ObjectChange, SessionObject, Step,
+};
+use openseat_studio_types::agent::StopOrder;
+use openseat_studio_types::error::{Error, ErrorCode, LastError, Result};
+use openseat_studio_types::id::{AgentCredentialId, SessionId};
+use openseat_studio_types::launcher::{BootstrapMaterial, ListScope, ObjectRef, ObjectStatus};
+use openseat_studio_types::secret::AgentSecretKind;
+use openseat_studio_types::session::{
+    Intent, ObjectRowStatus, Reason, Session, SessionState, Transition, is_starting_step,
+};
+use openseat_studio_types::time::Timestamp;
+use openseat_studio_types::units;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How often the object of a start is looked at. Its events are quicker.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+/// The signal of a stop where the plan cannot be made any more.
+const STOP_SIGNAL: &str = "SIGTERM";
+
+/// When a session is looked at again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Next {
+    /// At once.
+    Again,
+    /// At this time, or when somebody wakes the worker.
+    At(Timestamp),
+    /// Nothing is left to do.
+    Done,
+}
+
+/// What the worker remembers of the operation that it carries out.
+#[derive(Default)]
+pub(super) struct Progress {
+    operation: Option<(u32, Intent, Option<Timestamp>)>,
+    failures: u32,
+    next_at: Option<Timestamp>,
+    /// The start failed in a way that no repetition cures.
+    hopeless: bool,
+    last: Option<Error>,
+    /// When the object of a start was first seen running.
+    running_since: Option<Timestamp>,
+    /// The agent was asked to end the product, and its secrets are revoked.
+    asked: bool,
+}
+
+impl Progress {
+    /// Forgets another operation.
+    fn follow(&mut self, session: &Session) {
+        let operation = (session.generation, session.intent, session.intent_at);
+        if self.operation != Some(operation) {
+            *self = Self {
+                operation: Some(operation),
+                ..Self::default()
+            };
+        }
+    }
+
+    fn failed(&mut self, error: Error, now: Timestamp) {
+        self.failures += 1;
+        self.next_at = Some(now.plus(back_off(self.failures)));
+        self.last = Some(error);
+    }
+
+    fn told(&self, reason: Reason) -> String {
+        match &self.last {
+            Some(error) => format!("{} The backend answered {}", reason.sentence(), told(error)),
+            None => reason.sentence().to_owned(),
+        }
+    }
+}
+
+/// Five seconds, doubled after each failure, up to five minutes (LIFE-06).
+pub(super) fn back_off(failures: u32) -> Duration {
+    let steps = failures.saturating_sub(1).min(6);
+    Duration::from_secs((5 << steps).min(300))
+}
+
+/// Why an operation did not get to its end.
+enum Halt {
+    /// Another writer changed the session. What it wants now is in the store.
+    Moved,
+    /// The backend refused or failed.
+    Backend(Error),
+    /// The Studio's own failure, such as a store that is away.
+    Own(Error),
+}
+
+impl From<Error> for Halt {
+    fn from(error: Error) -> Self {
+        Self::Own(error)
+    }
+}
+
+/// The point of the monotonic clock that lies this long ahead.
+fn ahead(left: Duration) -> Instant {
+    Instant::now() + left
+}
+
+pub(super) fn reference(row: &SessionObject, nonce: String) -> ObjectRef {
+    ObjectRef {
+        backend: row.backend.clone(),
+        name: row.object_name.clone(),
+        nonce,
+    }
+}
+
+/// Whether an object with the name of a row was made for it (RECN-04 rule
+/// 5): not before the start was asked for, at the precision in which the
+/// backend tells times.
+pub(super) fn made_for(row: &SessionObject, created_at: Timestamp) -> bool {
+    let asked = row.created_at.millis();
+    let asked = if created_at.millis() % 1000 == 0 {
+        asked - asked.rem_euclid(1000)
+    } else {
+        asked
+    };
+    created_at.millis() >= asked
+}
+
+impl Lifecycle {
+    /// Does what comes next for a session.
+    pub(super) async fn step(&self, id: SessionId, progress: &mut Progress) -> Result<Next> {
+        let Some(since) = self.active_since() else {
+            return Ok(Next::Done);
+        };
+        let Some(session) = self.parts.store.session(id).await? else {
+            return Ok(Next::Done);
+        };
+        if self.is_held(&session) {
+            return Ok(Next::Done);
+        }
+        progress.follow(&session);
+        // A limit runs while an instance is active, and no longer (RECN-06).
+        let from = session.state_changed_at.max(since);
+        match session.state {
+            SessionState::Pending => self.take(&session, from).await,
+            SessionState::Starting => self.launch(&session, from, since, progress).await,
+            SessionState::Stopping => self.finish_stop(&session, from, progress).await,
+            SessionState::Deleting => self.finish_delete(&session, progress).await,
+            _ => Ok(Next::Done),
+        }
+    }
+
+    /// Whether nobody drives the session, because this run only reports and
+    /// the intent is older than it (RECN-07).
+    pub(super) fn is_held(&self, session: &Session) -> bool {
+        self.memory().held.get(&session.id) == Some(&session.intent_at)
+    }
+
+    async fn row(&self, session: &Session) -> Result<SessionObject> {
+        self.parts
+            .store
+            .object(session.id, session.generation)
+            .await?
+            .ok_or_else(|| {
+                tracing::error!(session = %session.id, "a session has no row for its object");
+                Error::of(ErrorCode::InternalUnexpected)
+            })
+    }
+
+    /// `pending`: judges the start once more, and takes it or ends it.
+    async fn take(&self, session: &Session, from: Timestamp) -> Result<Next> {
+        let limit = from.plus(self.parts.config.lifecycle.pending_timeout.std());
+        let left = limit.since(self.now());
+        let judged = async {
+            let owner = self.people.user(session.spec.owner).await?;
+            if owner.is_none_or(|u| u.disabled_at.is_some()) {
+                let reason = plain(Reason::OwnerNotPermitted);
+                return Ok(Step::Transition(Transition::T3, reason));
+            }
+            let row = self.row(session).await?;
+            let refused = |error: &Error| {
+                let code = if error.code == ErrorCode::LauncherProtectionMissing {
+                    Reason::LaunchRefusedProtection
+                } else {
+                    Reason::LauncherError
+                };
+                let text = format!("{} {}", code.sentence(), told(error));
+                Ok(Step::Transition(Transition::T3, because(code, text)))
+            };
+            let identity = identity(&row)?;
+            let request = self
+                .launch_request(session, session.generation, row.created_at, &identity)
+                .await;
+            let request = match request {
+                Ok(request) => request,
+                Err(error) if error.code == ErrorCode::StoreUnavailable => return Err(error),
+                Err(error) => return refused(&error),
+            };
+            match self.judge(&request, &row.backend, true).await {
+                Ok(_) => Ok(Step::Transition(
+                    Transition::T2,
+                    plain(Reason::CreatingSession),
+                )),
+                Err(error) => refused(&error),
+            }
+        };
+        let step = match tokio::time::timeout(left, judged).await {
+            Ok(step) if !left.is_zero() => step?,
+            _ => Step::Transition(Transition::T3, plain(Reason::PendingTimeout)),
+        };
+        if let Step::Transition(Transition::T3, reason) = &step {
+            self.log_note(session, reason.detail.clone()).await;
+        }
+        self.write(session, change(session, step, SYSTEM), vec![])
+            .await?;
+        Ok(Next::Again)
+    }
+
+    fn start_limit(&self, backend: &str, from: Timestamp) -> Timestamp {
+        let config = &self.parts.config;
+        let own = config.backends.iter().find(|b| b.name == backend);
+        let limit = own.and_then(|b| b.start_timeout);
+        from.plus(limit.unwrap_or(config.lifecycle.start_timeout).std())
+    }
+
+    /// `starting`: makes the object, and then watches it until the agent
+    /// says that the product is ready.
+    async fn launch(
+        &self,
+        session: &Session,
+        from: Timestamp,
+        since: Timestamp,
+        progress: &mut Progress,
+    ) -> Result<Next> {
+        let row = self.row(session).await?;
+        let limit = self.start_limit(&row.backend, from);
+        let now = self.now();
+        if now >= limit {
+            let detail = progress.told(Reason::StartTimeout);
+            return self
+                .fail_start(session, &row, because(Reason::StartTimeout, detail))
+                .await;
+        }
+        if let Some(nonce) = row.nonce.clone() {
+            return self
+                .watch(session, &row, nonce, limit, since, progress)
+                .await;
+        }
+        if progress.hopeless {
+            return Ok(Next::At(limit));
+        }
+        if let Some(at) = progress.next_at.filter(|at| now < *at) {
+            return Ok(Next::At(at.min(limit)));
+        }
+        match self.create(session, &row, ahead(limit.since(now))).await {
+            Ok(()) | Err(Halt::Moved) => Ok(Next::Again),
+            Err(Halt::Own(error)) => Err(error),
+            Err(Halt::Backend(error)) => {
+                progress.hopeless = !matches!(
+                    error.code,
+                    ErrorCode::LauncherUnavailable | ErrorCode::LauncherStartFailed
+                );
+                if error.code == ErrorCode::LauncherUnavailable {
+                    self.note_backend(&row.backend, false);
+                }
+                tracing::warn!(session = %session.id, %error, "a call of a start failed");
+                self.log_note(session, told(&error)).await;
+                progress.failed(error, self.now());
+                self.explain(session, progress).await?;
+                Ok(Next::Again)
+            }
+        }
+    }
+
+    /// Writes the last failure of the backend beside the reason.
+    async fn explain(&self, session: &Session, progress: &Progress) -> Result<()> {
+        let Some(now) = self.parts.store.session(session.id).await? else {
+            return Ok(());
+        };
+        if now.state != session.state || now.generation != session.generation {
+            return Ok(());
+        }
+        let code = now.reason.code;
+        let detail = progress.told(code);
+        if detail != now.reason.detail {
+            let step = Step::Reason(because(code, detail));
+            self.write(&now, change(&now, step, SYSTEM), vec![]).await?;
+        }
+        Ok(())
+    }
+
+    /// Moves a start to its next sub-step, unless it is there or further.
+    async fn progress_to(&self, session: &Session, code: Reason) -> Result<Session, Halt> {
+        if !is_starting_step(session.reason.code, code) {
+            return Ok(session.clone());
+        }
+        let step = Step::Reason(plain(code));
+        self.write(session, change(session, step, SYSTEM), vec![])
+            .await?
+            .ok_or(Halt::Moved)
+    }
+
+    /// Whether the generation is still wanted. Asked between two calls, so
+    /// that a stop or a delete goes on as soon as the call in flight is back.
+    async fn still_starts(&self, session: &Session) -> Result<(), Halt> {
+        match self.parts.store.session(session.id).await? {
+            Some(now)
+                if now.state == SessionState::Starting && now.generation == session.generation =>
+            {
+                Ok(())
+            }
+            _ => Err(Halt::Moved),
+        }
+    }
+
+    async fn create(
+        &self,
+        session: &Session,
+        row: &SessionObject,
+        deadline: Instant,
+    ) -> Result<(), Halt> {
+        let launcher = self.parts.backends.get(&row.backend);
+        let launcher = launcher.map_err(Halt::Backend)?;
+        self.progress_to(session, Reason::PreparingHome).await?;
+        let identity = identity(row)?;
+        let request = self
+            .launch_request(session, session.generation, row.created_at, &identity)
+            .await
+            .map_err(|error| match error.code {
+                ErrorCode::StoreUnavailable => Halt::Own(error),
+                _ => Halt::Backend(error),
+            })?;
+        launcher
+            .prepare_home(identity, session.spec.home, deadline)
+            .await
+            .map_err(Halt::Backend)?;
+        self.still_starts(session).await?;
+
+        // A new token for each attempt: the agent of an earlier one may have
+        // used the last.
+        let token = AgentSecretKind::Launch.random()?;
+        let store = &self.parts.store;
+        let agent = &self.parts.config.agent;
+        let credential = AgentCredential {
+            id: AgentCredentialId::new(),
+            session_id: session.id,
+            generation: session.generation,
+            kind: AgentSecretKind::Launch,
+            secret_hash: token.hash(),
+            expires_at: self.now().plus(agent.launch_token_ttl.std()),
+            used_at: None,
+            revoked_at: None,
+            replaced_by: None,
+        };
+        self.watched(store.add_agent_credential(credential).await)?;
+        let material = BootstrapMaterial {
+            launch_token: token,
+            server_address: agent.unix_socket.display().to_string(),
+            trust_anchor: String::new(),
+            session_id: session.id,
+            generation: session.generation,
+            handle: session.handle.clone(),
+        };
+        launcher
+            .agent_bootstrap(row.object_name.clone(), material.clone(), deadline)
+            .await
+            .map_err(Halt::Backend)?;
+        self.still_starts(session).await?;
+        let object = launcher
+            .start(request, material, deadline)
+            .await
+            .map_err(Halt::Backend)?;
+        self.note_backend(&row.backend, true);
+        self.record(session, object.nonce).await?;
+        Ok(())
+    }
+
+    /// Records the object that a start made. The session may have moved on
+    /// in the meantime; the object is recorded all the same, so that what
+    /// follows finds it.
+    async fn record(&self, session: &Session, nonce: String) -> Result<()> {
+        loop {
+            let Some(now) = self.parts.store.session(session.id).await? else {
+                return Ok(());
+            };
+            let mine = now.generation == session.generation;
+            let mut object = ObjectChange {
+                generation: session.generation,
+                nonce: Some(nonce.clone()),
+                ..ObjectChange::default()
+            };
+            if !mine || matches!(now.state, SessionState::Stopping | SessionState::Deleting) {
+                // The row says already what is to become of the object.
+                let store = &self.parts.store;
+                return self.watched(store.change_object(session.id, object, self.now()).await);
+            }
+            object.status = Some(ObjectRowStatus::Present);
+            let step = if now.state == SessionState::Starting
+                && is_starting_step(now.reason.code, Reason::WaitingForAgent)
+            {
+                Step::Reason(plain(Reason::WaitingForAgent))
+            } else {
+                // The agent was quicker than the answer of the backend.
+                Step::Same
+            };
+            let mut recorded = change(&now, step, SYSTEM);
+            recorded.object = Some(object);
+            if self.write(&now, recorded, vec![]).await?.is_some() {
+                return Ok(());
+            }
+        }
+    }
+
+    async fn watch(
+        &self,
+        session: &Session,
+        row: &SessionObject,
+        nonce: String,
+        limit: Timestamp,
+        since: Timestamp,
+        progress: &mut Progress,
+    ) -> Result<Next> {
+        let launcher = self.parts.backends.get(&row.backend);
+        let status = match launcher {
+            Ok(launcher) => ask(launcher.status(reference(row, nonce))).await,
+            Err(error) => Err(error),
+        };
+        // After the status, so that the last lines of an object that ended
+        // are in the copy.
+        self.copy_log(session, row).await;
+        let now = self.now();
+        let answered = !matches!(status, Err(_) | Ok(ObjectStatus::Unknown { .. }));
+        self.note_backend(&row.backend, answered);
+        match status {
+            Ok(ObjectStatus::Exited { code, signal, .. }) => {
+                let detail = ended(code, signal);
+                return self
+                    .fail_start(session, row, because(Reason::ObjectExited, detail))
+                    .await;
+            }
+            Ok(ObjectStatus::Running { .. }) => {
+                progress.running_since.get_or_insert(now);
+            }
+            // Only the limit ends the start then. An object that is not there
+            // is not made twice, and one that nobody can see may be there.
+            Ok(ObjectStatus::Absent) => {
+                let missing = "The process or container of the session is missing.";
+                if session.reason.detail != missing {
+                    let step = Step::Reason(because(session.reason.code, missing));
+                    self.write(session, change(session, step, SYSTEM), vec![])
+                        .await?;
+                    return Ok(Next::Again);
+                }
+            }
+            Ok(ObjectStatus::Creating | ObjectStatus::Unknown { .. }) | Err(_) => {}
+        }
+        let mut next = limit.min(now.plus(LOOK_EVERY));
+        let waits = is_starting_step(session.reason.code, Reason::StartingProduct);
+        if let Some(seen) = progress.running_since.filter(|_| waits) {
+            let timeout = self.parts.config.agent.connect_timeout.std();
+            let connect = seen.max(since).plus(timeout);
+            if now >= connect {
+                return self
+                    .fail_start(session, row, plain(Reason::AgentNeverConnected))
+                    .await;
+            }
+            next = next.min(connect);
+        }
+        Ok(Next::At(next))
+    }
+
+    /// Ends a start (T5). The object stays, and the log keeps its last lines.
+    async fn fail_start(
+        &self,
+        session: &Session,
+        row: &SessionObject,
+        reason: openseat_studio_types::session::StateReason,
+    ) -> Result<Next> {
+        self.copy_log(session, row).await;
+        self.log_note(session, reason.detail.clone()).await;
+        let step = Step::Transition(Transition::T5, reason);
+        if self
+            .write(session, change(session, step, SYSTEM), vec![])
+            .await?
+            .is_some()
+        {
+            self.close_log(session.id, session.generation);
+        }
+        Ok(Next::Again)
+    }
+
+    /// `stopping`: ends and removes every object of the session, and says so
+    /// only when the backend confirmed it.
+    async fn finish_stop(
+        &self,
+        session: &Session,
+        from: Timestamp,
+        progress: &mut Progress,
+    ) -> Result<Next> {
+        let limit = from.plus(self.parts.config.lifecycle.stop_timeout.std());
+        let now = self.now();
+        let give_up = |code: Reason, progress: &Progress| {
+            let reason = because(code, progress.told(code));
+            change(session, Step::Transition(Transition::T9, reason), SYSTEM)
+        };
+        if now >= limit {
+            let change = give_up(Reason::StopTimeout, progress);
+            self.write(session, change, vec![]).await?;
+            return Ok(Next::Again);
+        }
+        if let Some(at) = progress.next_at.filter(|at| now < *at) {
+            return Ok(Next::At(at.min(limit)));
+        }
+        match self
+            .remove_objects(session, progress, ahead(limit.since(now)))
+            .await
+        {
+            Ok(()) => {
+                let step = Step::Transition(Transition::T8, plain(Reason::Stopped));
+                self.write(session, change(session, step, SYSTEM), vec![])
+                    .await?;
+                self.close_log(session.id, session.generation);
+                Ok(Next::Again)
+            }
+            Err(Halt::Moved) => Ok(Next::Again),
+            Err(Halt::Own(error)) => Err(error),
+            Err(Halt::Backend(error)) => {
+                tracing::warn!(session = %session.id, %error, "a stop failed");
+                let unavailable = error.code == ErrorCode::LauncherUnavailable;
+                let late = error.detail.contains_key("deadline");
+                progress.failed(error, self.now());
+                if unavailable {
+                    return Ok(Next::Again);
+                }
+                let code = if late {
+                    Reason::StopTimeout
+                } else {
+                    Reason::LauncherError
+                };
+                let change = give_up(code, progress);
+                self.write(session, change, vec![]).await?;
+                Ok(Next::Again)
+            }
+        }
+    }
+
+    /// `deleting`: as a stop, again and again until the backend confirms it.
+    async fn finish_delete(&self, session: &Session, progress: &mut Progress) -> Result<Next> {
+        let now = self.now();
+        // The count and the time stand in the store, so a restart neither
+        // hurries nor forgets.
+        let last = session.intent_last_error.as_ref();
+        let next = last.map(|l| l.at.plus(back_off(session.intent_attempts)));
+        if let Some(at) = next.filter(|at| now < *at) {
+            return Ok(Next::At(at));
+        }
+        let limit = self.parts.config.lifecycle.delete_timeout.std();
+        match self.remove_objects(session, progress, ahead(limit)).await {
+            Ok(()) => {
+                let step = Step::Transition(Transition::T17, plain(Reason::Deleted));
+                let mut gone = change(session, step, SYSTEM);
+                gone.revoke_agent = true;
+                if self.write(session, gone, vec![]).await?.is_some() {
+                    self.forget(session.id);
+                }
+                Ok(Next::Again)
+            }
+            Err(Halt::Moved) => Ok(Next::Again),
+            Err(Halt::Own(error)) => Err(error),
+            Err(Halt::Backend(error)) => {
+                tracing::warn!(session = %session.id, %error, "an attempt to delete failed");
+                let code = Reason::DeleteRequested;
+                let detail = format!("{} The backend answered {}", code.sentence(), told(&error));
+                let step = Step::Reason(because(code, detail));
+                let mut failed = change(session, step, SYSTEM);
+                failed.intent = Some(IntentChange {
+                    intent: Intent::Delete,
+                    at: None,
+                    actor: None,
+                    attempts: session.intent_attempts + 1,
+                    last_error: Some(LastError {
+                        code: error.code,
+                        at: self.now(),
+                    }),
+                });
+                self.write(session, failed, vec![]).await?;
+                Ok(Next::Again)
+            }
+        }
+    }
+
+    /// Ends the product through the agent, takes the agent's secrets, and
+    /// then stops and deletes every object that may exist.
+    async fn remove_objects(
+        &self,
+        session: &Session,
+        progress: &mut Progress,
+        deadline: Instant,
+    ) -> Result<(), Halt> {
+        let rows = self.parts.store.objects(session.id).await?;
+        let current = rows.iter().find(|r| r.generation == session.generation);
+        let order = self.stop_order(session, current);
+        let grace = order.grace.std();
+        if !progress.asked {
+            // An agent that is not there hears nothing, and the backend ends
+            // the processes in any case.
+            let _ = self.parts.agents.stop(session.id, order).await;
+            self.watched(self.parts.agents.revoke(session.id).await)?;
+            progress.asked = true;
+        }
+        for row in rows.iter().filter(|r| r.status != ObjectRowStatus::Removed) {
+            let launcher = self.parts.backends.get(&row.backend);
+            let launcher = launcher.map_err(Halt::Backend)?;
+            let gone = self
+                .remove_object(session, row, &launcher, grace, deadline)
+                .await;
+            self.note_backend(
+                &row.backend,
+                !matches!(&gone, Err(Halt::Backend(e)) if e.code == ErrorCode::LauncherUnavailable),
+            );
+            gone?;
+        }
+        Ok(())
+    }
+
+    async fn remove_object(
+        &self,
+        session: &Session,
+        row: &SessionObject,
+        launcher: &Arc<dyn DynLauncher>,
+        grace: Duration,
+        deadline: Instant,
+    ) -> Result<(), Halt> {
+        let unsure = |what: &str| {
+            Halt::Backend(Error::new(
+                ErrorCode::LauncherUnavailable,
+                format!("The backend did not say {what}."),
+            ))
+        };
+        let nonce = if let Some(nonce) = row.nonce.clone() {
+            nonce
+        } else {
+            // The start may have made an object whose name alone is known.
+            let scope = ListScope::Session {
+                session_id: session.id,
+            };
+            let listing = ask(launcher.list(scope)).await.map_err(Halt::Backend)?;
+            if !listing.complete {
+                return Err(unsure("which objects exist"));
+            }
+            let Some(found) = listing.objects.iter().find(|o| {
+                o.reference.name == row.object_name
+                    && o.generation == row.generation
+                    && made_for(row, o.created_at)
+            }) else {
+                return Ok(());
+            };
+            let nonce = found.reference.nonce.clone();
+            let known = ObjectChange {
+                generation: row.generation,
+                nonce: Some(nonce.clone()),
+                ..ObjectChange::default()
+            };
+            let store = &self.parts.store;
+            self.watched(store.change_object(session.id, known, self.now()).await)?;
+            nonce
+        };
+        let object = reference(row, nonce.clone());
+        launcher
+            .stop(object.clone(), grace, deadline)
+            .await
+            .map_err(Halt::Backend)?;
+        if row.generation == session.generation
+            && session.state == SessionState::Stopping
+            && self.never_ran(session).await?
+        {
+            let known = SessionObject {
+                nonce: Some(nonce),
+                ..row.clone()
+            };
+            self.copy_log(session, &known).await;
+        }
+        launcher
+            .delete(object.clone(), deadline)
+            .await
+            .map_err(Halt::Backend)?;
+        match ask(launcher.status(object)).await {
+            Ok(ObjectStatus::Absent) => Ok(()),
+            Ok(ObjectStatus::Unknown { .. }) | Err(_) => Err(unsure("whether the object is gone")),
+            Ok(_) => Err(Halt::Backend(Error::new(
+                ErrorCode::LauncherStopFailed,
+                "The object exists after its deletion.",
+            ))),
+        }
+    }
+
+    /// Whether the stop replaced a start, whose log is still open.
+    async fn never_ran(&self, session: &Session) -> Result<bool> {
+        let events = self.parts.store.session_events(session.id).await?;
+        Ok(events
+            .iter()
+            .rev()
+            .find(|e| e.to_state == SessionState::Stopping)
+            .is_some_and(|e| e.from_state == Some(SessionState::Starting)))
+    }
+
+    /// The signal of the plan and the grace of a stop, which is the shorter
+    /// of the plan's and the configuration's.
+    fn stop_order(&self, session: &Session, row: Option<&SessionObject>) -> StopOrder {
+        let most = self.parts.config.lifecycle.stop_grace;
+        let host = self.session_host(&session.handle);
+        let plan = row.and_then(|row| {
+            let identity = row.identity.as_ref()?;
+            let name = &row.object_name;
+            self.parts
+                .catalogue
+                .plan(&session.spec.session_type, name, identity, &host)
+                .ok()
+        });
+        match plan {
+            Some(plan) => StopOrder {
+                signal: plan.stop_signal,
+                grace: if plan.stop_grace.std() < most.std() {
+                    plan.stop_grace
+                } else {
+                    most
+                },
+            },
+            None => StopOrder {
+                signal: STOP_SIGNAL.to_owned(),
+                grace: units::Duration::clone(&most),
+            },
+        }
+    }
+
+    /// Drops what is remembered about a session that is gone.
+    pub(super) fn forget(&self, id: SessionId) {
+        let mut memory = self.memory();
+        memory.tails.retain(|(session, _), _| *session != id);
+        memory.connected.remove(&id);
+        memory.away.remove(&id);
+        memory.activity.remove(&id);
+        memory.carried.remove(&id);
+        memory.held.remove(&id);
+    }
+}
+
+fn identity(row: &SessionObject) -> Result<openseat_studio_types::identity::PosixIdentity> {
+    row.identity.clone().ok_or_else(|| {
+        tracing::error!(session = %row.session_id, "the row of an object has no identity");
+        Error::of(ErrorCode::InternalUnexpected)
+    })
+}
+
+/// How a process ended, for a person.
+pub(super) fn ended(code: Option<i32>, signal: Option<i32>) -> String {
+    let sentence = Reason::ObjectExited.sentence();
+    match (code, signal) {
+        (Some(code), _) => format!("{sentence} Its exit code was {code}."),
+        (None, Some(signal)) => format!("{sentence} The signal {signal} ended it."),
+        (None, None) => sentence.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::back_off;
+
+    #[test]
+    fn the_pause_doubles_up_to_five_minutes() {
+        let seconds: Vec<_> = (1..9).map(|n| back_off(n).as_secs()).collect();
+        assert_eq!(seconds, [5, 10, 20, 40, 80, 160, 300, 300]);
+    }
+}
