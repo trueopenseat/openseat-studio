@@ -1,0 +1,530 @@
+//! The path of one request on a session host, step by step (REQP-01).
+
+use crate::admission::{Core, Grant, Verdict, within};
+use crate::host::{ContentHost, Label, content_host};
+use crate::open::{self, HANDOFF_LIFE};
+use crate::relay::{self, Timing};
+use crate::rewrite::{
+    request_headers, request_id_value, response_headers, strip_hop_by_hop, studio_cookies,
+};
+use crate::upgrade::{self, Answered, Offer};
+use crate::{Body, ByteStream, Opening, Peer, Ticket, forward, framing, origin};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use http::header::{ACCEPT, CACHE_CONTROL, HeaderValue, LOCATION, SET_COOKIE};
+use http::{HeaderMap, Method, Request, Response, StatusCode, Uri, Version};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Body as _;
+use hyper_util::rt::TokioIo;
+use openseat_studio_store::model::{ContentCookie, ContentQuery, FlowStep, FlowStepKind};
+use openseat_studio_types::agent::{StreamOpen, StreamTarget};
+use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
+use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::id::{RequestId, SessionId, SignInSessionId};
+use openseat_studio_types::names::{CONTENT_COOKIE, REQUEST_ID_HEADER, STATE_COOKIE};
+use openseat_studio_types::secret::{Secret, random};
+use openseat_studio_types::session::SessionState;
+use openseat_studio_types::{Handle, Timestamp};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::{Instant, timeout, timeout_at};
+
+/// How long an agent may take to open a stream, and an upgrade altogether.
+const OPEN: Duration = Duration::from_secs(10);
+/// How long an exchange may take, with all that it writes.
+const EXCHANGE: Duration = Duration::from_secs(10);
+
+/// Whether a request is a person who goes to a page, and not a program or a
+/// part of a page. Only a person is led to the open page; everybody else
+/// gets an answer for a machine (REQP-01).
+#[must_use]
+pub fn is_navigation(method: &Method, headers: &HeaderMap) -> bool {
+    let html = headers.get_all(ACCEPT).iter().any(|value| {
+        value
+            .to_str()
+            .is_ok_and(|v| v.to_ascii_lowercase().contains("text/html"))
+    });
+    let mut destinations = headers.get_all(origin::DEST).iter();
+    let document = destinations.next().is_none_or(|d| d == "document");
+    method == Method::GET
+        && html
+        && document
+        && destinations.next().is_none()
+        && !upgrade::is_asked(headers)
+}
+
+/// A request behind the first step, which knows its host.
+struct Asked<'a> {
+    label: Label,
+    /// The origin of the requested host.
+    own: String,
+    content_cookie: Option<&'a str>,
+    state_cookie: Option<&'a str>,
+    navigation: bool,
+    peer: &'a Peer,
+}
+
+pub(crate) async fn handle(
+    core: &Arc<Core>,
+    peer: Peer,
+    request: Request<Body>,
+) -> Result<Response<Body>> {
+    let arrived = Instant::now();
+    let (mut parts, body) = request.into_parts();
+    let violation = peer
+        .framing
+        .violation()
+        .or_else(|| framing::check_headers(&parts.headers).err());
+    if let Some(violation) = violation {
+        return Err(Error::new(ErrorCode::RequestInvalid, violation.message()));
+    }
+    // What the connection needs is read first. Then its fields go, before
+    // anything is believed.
+    let navigation = is_navigation(&parts.method, &parts.headers);
+    let offer = upgrade::is_asked(&parts.headers)
+        .then(|| Offer::read(&parts.method, parts.version, &parts.headers));
+    strip_hop_by_hop(&mut parts.headers);
+    let (host, name) = content_host(
+        &core.parts.config,
+        &parts.uri,
+        &parts.headers,
+        peer.server_name.as_deref(),
+    )?;
+    if matches!(parts.method, Method::TRACE | Method::CONNECT) {
+        return Err(Error::new(
+            ErrorCode::RequestInvalid,
+            "The method is not served here.",
+        ));
+    }
+    let offer = offer.transpose()?;
+    if offer.is_some() && !body.is_end_stream() {
+        // The bytes behind an upgrade are frames, so a body has no place.
+        return Err(Error::new(
+            ErrorCode::RequestInvalid,
+            "A WebSocket handshake has no body.",
+        ));
+    }
+    let reserved = open::is_reserved(parts.uri.path());
+    let label = match host {
+        ContentHost::Label(label) => label,
+        // It has no cookie, and no file is presented in this stage.
+        ContentHost::Html if !reserved => {
+            return Err(core.refuse(None, peer.address.ip(), peer.request_id).await);
+        }
+        ContentHost::Html => return Err(not_here()),
+    };
+
+    let head = parts.headers.clone();
+    let cookies = studio_cookies(&head)?;
+    let cookie = |name: &str| cookies.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
+    let asked = Asked {
+        label,
+        own: core.parts.config.origin(&name),
+        content_cookie: cookie(CONTENT_COOKIE),
+        state_cookie: cookie(STATE_COOKIE),
+        navigation,
+        peer: &peer,
+    };
+
+    if reserved {
+        origin::fetch_metadata(&parts.method, &head, offer.is_some())?;
+        if offer.is_some() || parts.method != Method::GET {
+            return Err(not_here());
+        }
+        return match parts.uri.path() {
+            open::BEGIN => {
+                let (target, retry) = open::begin_query(parts.uri.query())?;
+                begin(core, &asked, &target, retry)
+            }
+            open::EXCHANGE => timeout(EXCHANGE, exchange(core, &asked, parts.uri.query()))
+                .await
+                .unwrap_or_else(|_| Err(handoff_invalid())),
+            _ => Err(not_here()),
+        };
+    }
+
+    let grant = match admit(core, &asked, &parts.method, &head, offer.is_some()).await? {
+        Admission::Admitted(grant) => grant,
+        Admission::ToOpenPage => {
+            let target = target_of(&parts.uri);
+            open::check_target(target)?;
+            return begin(core, &asked, target, false);
+        }
+    };
+    core.completions
+        .admitted(&asked.label, target_of(&parts.uri));
+
+    let request_id = peer.request_id;
+    request_headers(&mut parts.headers, request_id);
+    parts.uri = target_of(&parts.uri).parse().map_err(|_| not_here())?;
+    parts.version = Version::HTTP_11;
+    let request = Request::from_parts(parts, body);
+    match offer {
+        None => {
+            let opened = open_stream(core, &grant, request_id);
+            let stream = timeout(OPEN, opened).await.map_err(|_| no_agent())??;
+            let framing = peer.framing.clone();
+            let mut response = forward::exchange(core, grant, framing, stream, request)
+                .await
+                .map_err(|error| {
+                    // Where the upload itself was broken, the product is not
+                    // to blame.
+                    match peer.framing.violation() {
+                        Some(v) => Error::new(ErrorCode::RequestInvalid, v.message()),
+                        None => error,
+                    }
+                })?;
+            response_headers(response.headers_mut(), request_id);
+            Ok(response)
+        }
+        Some(offer) => socket(core, &peer, grant, request, &offer, arrived + OPEN).await,
+    }
+}
+
+fn not_here() -> Error {
+    Error::new(
+        ErrorCode::RequestInvalid,
+        "The Studio keeps this path for itself and serves nothing at it.",
+    )
+}
+
+fn no_agent() -> Error {
+    Error::of(ErrorCode::AgentNotConnected)
+}
+
+fn target_of(uri: &Uri) -> &str {
+    uri.path_and_query().map_or("/", |p| p.as_str())
+}
+
+enum Admission {
+    Admitted(Grant),
+    /// A person whom the open page leads on.
+    ToOpenPage,
+}
+
+/// The steps from the session to its running state, in their order.
+async fn admit(
+    core: &Core,
+    asked: &Asked<'_>,
+    method: &Method,
+    headers: &HeaderMap,
+    is_upgrade: bool,
+) -> Result<Admission> {
+    let verdict = core.verdict_of(&asked.label, asked.content_cookie).await?;
+    if let Verdict::Refused(attempt) = verdict {
+        if asked.navigation {
+            return Ok(Admission::ToOpenPage);
+        }
+        let peer = asked.peer;
+        return Err(core
+            .refuse(attempt, peer.address.ip(), peer.request_id)
+            .await);
+    }
+    origin::check(method, headers, is_upgrade, &asked.own)?;
+    match verdict {
+        Verdict::Admitted(grant) => Ok(Admission::Admitted(grant)),
+        _ if asked.navigation => Ok(Admission::ToOpenPage),
+        _ => Err(Error::of(ErrorCode::ProxySessionNotRunning)),
+    }
+}
+
+async fn open_stream(
+    core: &Core,
+    grant: &Grant,
+    request_id: RequestId,
+) -> Result<Box<dyn ByteStream>> {
+    let target = StreamTarget::Unix {
+        path: grant.socket(),
+    };
+    let open = StreamOpen { target, request_id };
+    core.parts.channels.open(grant.parties.session, open).await
+}
+
+/// An admitted upgrade: the stream, the handshake with the product, and only
+/// then the answer that opens the socket of the browser.
+async fn socket(
+    core: &Arc<Core>,
+    peer: &Peer,
+    grant: Grant,
+    mut request: Request<Body>,
+    offer: &Offer,
+    deadline: Instant,
+) -> Result<Response<Body>> {
+    if core.live.is_draining() {
+        return Err(no_agent());
+    }
+    let stream = timeout_at(deadline, open_stream(core, &grant, peer.request_id))
+        .await
+        .map_err(|_| no_agent())??;
+    let browser = hyper::upgrade::on(&mut request);
+    let late = |_| forward::refused(&std::io::Error::from(std::io::ErrorKind::TimedOut));
+    let answered = timeout_at(deadline, upgrade::ask(stream, request, offer))
+        .await
+        .map_err(late)??;
+    let (product, mut headers) = match answered {
+        Answered::Open(product, headers) => (product, headers),
+        Answered::Refused(mut response) => {
+            response_headers(response.headers_mut(), peer.request_id);
+            return Ok(response);
+        }
+    };
+    // From here on a change of the rights is told to this socket. One that
+    // came between the admission and now is found by the second look.
+    let place = core.live.enter(grant.parties, true).ok_or_else(no_agent)?;
+    if !core.stands_now(&grant).await? {
+        return Err(core.refuse(None, peer.address.ip(), peer.request_id).await);
+    }
+    response_headers(&mut headers, peer.request_id);
+    peer.framing.set_opaque();
+    let timing = Timing {
+        ping: core.parts.config.content.websocket_ping_interval.std(),
+    };
+    let core = Arc::clone(core);
+    tokio::spawn(async move {
+        let (product, _connection) = *product;
+        // It fails where the browser has gone, and then nothing is left open.
+        if let Ok(browser) = browser.await {
+            let guard = core.watch(grant, place, core.first_recheck());
+            relay::run(TokioIo::new(browser), TokioIo::new(product), timing, guard).await;
+        }
+    });
+    Ok(upgrade::switching(headers))
+}
+
+/// An answer of the proxy that leads elsewhere.
+fn see_other(location: &str, cookie: Option<&str>, request: RequestId) -> Result<Response<Body>> {
+    let body = Full::default().map_err(|never| match never {});
+    let mut response = Response::new(body.boxed_unsync());
+    *response.status_mut() = StatusCode::SEE_OTHER;
+    let headers = response.headers_mut();
+    let value = |text: &str| {
+        HeaderValue::from_str(text)
+            .map_err(|_| Error::new(ErrorCode::RequestInvalid, "The address cannot be written."))
+    };
+    headers.insert(LOCATION, value(location)?);
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(REQUEST_ID_HEADER, request_id_value(request));
+    if let Some(cookie) = cookie {
+        headers.insert(SET_COOKIE, value(cookie)?);
+    }
+    Ok(response)
+}
+
+fn cookie(name: &str, value: &str, life: Duration) -> String {
+    format!(
+        "{name}={value}; Max-Age={}; Path=/; Secure; HttpOnly; SameSite=Lax",
+        life.as_secs()
+    )
+}
+
+/// Gives the browser a name of its own and sends it to the open page. It
+/// reads no store, and its answer is the same for every handle.
+fn begin(core: &Core, asked: &Asked<'_>, target: &str, retry: bool) -> Result<Response<Body>> {
+    let kept = asked
+        .state_cookie
+        .filter(|_| !retry)
+        .and_then(open::bytes_of);
+    let state = match kept {
+        Some(state) => state,
+        None => random::<32>()?,
+    };
+    let challenge = open::challenge_of(&state);
+    let page = open::open_path(&asked.label, target, Some(("challenge", &challenge)));
+    let location = format!("{}{page}", core.parts.config.studio_origin());
+    let cookie = cookie(STATE_COOKIE, &URL_SAFE_NO_PAD.encode(state), HANDOFF_LIFE);
+    see_other(&location, Some(&cookie), asked.peer.request_id)
+}
+
+fn handoff_invalid() -> Error {
+    Error::of(ErrorCode::ProxyHandoffInvalid)
+}
+
+/// What a handoff is bound to, as its row holds it (DATA-02).
+struct Binding {
+    session: SessionId,
+    generation: u32,
+    label: Label,
+    path: String,
+    challenge: String,
+    sign_in: SignInSessionId,
+}
+
+impl Binding {
+    fn write(&self, outcome: Option<&str>) -> Value {
+        json!({
+            "session": self.session,
+            "generation": self.generation,
+            "label": self.label.to_string(),
+            "path": self.path,
+            "challenge": self.challenge,
+            "sign_in": self.sign_in,
+            "outcome": outcome,
+        })
+    }
+
+    fn read(values: &Value) -> Option<Self> {
+        let text = |name: &str| values.get(name)?.as_str();
+        Some(Self {
+            session: SessionId::parse(text("session")?).ok()?,
+            generation: values.get("generation")?.as_u64()?.try_into().ok()?,
+            label: Label::parse(text("label")?)?,
+            path: text("path")?.to_owned(),
+            challenge: text("challenge")?.to_owned(),
+            sign_in: SignInSessionId::parse(text("sign_in")?).ok()?,
+        })
+    }
+}
+
+pub(crate) async fn ticket(core: &Core, opening: Opening<'_>) -> Result<Ticket> {
+    let Opening {
+        session,
+        user,
+        sign_in,
+        label,
+        path,
+        challenge,
+        source,
+    } = opening;
+    open::check_target(path)?;
+    // A port host is a matter of stage 3.
+    if label.handle() != &session.handle || label.port().is_some() {
+        return Err(core.refusals.refuse(source, core.now()));
+    }
+    if open::bytes_of(challenge).is_none() {
+        return Err(Error::of(ErrorCode::RequestInvalid));
+    }
+    if session.state != SessionState::Running {
+        return Err(Error::of(ErrorCode::ProxySessionNotRunning));
+    }
+    let now = core.now();
+    if core.completions.loops(label, path, challenge, now) {
+        return Ok(Ticket::NotCompleting);
+    }
+    let state = Secret::random()?;
+    let binding = Binding {
+        session: session.id,
+        generation: session.generation,
+        label: label.clone(),
+        path: path.to_owned(),
+        challenge: challenge.to_owned(),
+        sign_in,
+    };
+    let step = FlowStep {
+        id_hash: state.hash(),
+        kind: FlowStepKind::Handoff,
+        user_id: Some(user),
+        source_address: source.to_string(),
+        created_at: now,
+        expires_at: now.plus(HANDOFF_LIFE),
+        used_at: None,
+        values: binding.write(None),
+    };
+    within(core.parts.store.create_step(step)).await?;
+    Ok(Ticket::Go(core.on(
+        label,
+        &format!("{}?state={}", open::EXCHANGE, state.expose()),
+    )))
+}
+
+/// Turns the one-time value into the content cookie. The value is used up by
+/// the first request that shows it, however that request ends.
+async fn exchange(core: &Core, asked: &Asked<'_>, query: Option<&str>) -> Result<Response<Body>> {
+    let store = &core.parts.store;
+    let now = core.now();
+    let [state] = open::members(query, ["state"]).ok_or_else(handoff_invalid)?;
+    let state = state
+        .filter(|s| open::bytes_of(s).is_some())
+        .map(Secret::new)
+        .ok_or_else(handoff_invalid)?;
+    let id = state.hash();
+    let step = store
+        .use_step(id, now)
+        .await?
+        .filter(|step| step.kind == FlowStepKind::Handoff && now < step.expires_at)
+        .ok_or_else(handoff_invalid)?;
+    let binding = Binding::read(&step.values).ok_or_else(handoff_invalid)?;
+    let finished = finish_exchange(core, asked, &step, &binding, now).await;
+    let outcome = match &finished {
+        Ok((_, outcome)) => outcome,
+        Err(_) => "failed",
+    };
+    // The outcome is for a reader of the table. The count of OPEN-03 stands
+    // in memory, so a failure here takes nothing from the person.
+    if let Err(error) = store.note_step(id, binding.write(Some(outcome))).await {
+        tracing::warn!(%error, "the outcome of a handoff was not written");
+    }
+    if finished.is_ok() {
+        core.completions
+            .note(&asked.label, &binding.path, &binding.challenge, now);
+    }
+    finished.map(|(response, _)| response)
+}
+
+async fn finish_exchange(
+    core: &Core,
+    asked: &Asked<'_>,
+    step: &FlowStep,
+    binding: &Binding,
+    now: Timestamp,
+) -> Result<(Response<Body>, &'static str)> {
+    let store = &core.parts.store;
+    let request_id = asked.peer.request_id;
+    let user = step.user_id.ok_or_else(handoff_invalid)?;
+    let session = session_of(core, asked.label.handle())
+        .await?
+        .filter(|(id, generation)| *id == binding.session && *generation == binding.generation);
+    if session.is_none() || binding.label != asked.label {
+        return Err(handoff_invalid());
+    }
+    let browser = asked
+        .state_cookie
+        .and_then(open::bytes_of)
+        .ok_or_else(handoff_invalid)?;
+    // Both sides are hashes that the browser has seen; none is a secret.
+    if open::challenge_of(&browser) != binding.challenge {
+        let again = open::begin_path(&binding.path, false);
+        return Ok((see_other(&again, None, request_id)?, "restarted"));
+    }
+    let value = Secret::random()?;
+    let row = ContentCookie {
+        id_hash: value.hash(),
+        user_id: user,
+        session_id: binding.session,
+        generation: binding.generation,
+        sign_in_session_id: binding.sign_in,
+        created_at: now,
+        expires_at: now.plus(core.parts.config.auth.session_max.std()),
+        revoked_at: None,
+        revoked_cause: None,
+    };
+    let event = NewAuditEvent::new(
+        AuditKind::SessionOpened,
+        Actor::user(user),
+        Outcome::Success,
+    )
+    .about(binding.session)
+    .from_request(request_id, Some(asked.peer.address.ip().to_string()));
+    let end = store
+        .create_content_cookie(row, vec![event], now)
+        .await?
+        .ok_or_else(handoff_invalid)?;
+    let cookie = cookie(CONTENT_COOKIE, value.expose(), end.since(now));
+    Ok((
+        see_other(&binding.path, Some(&cookie), request_id)?,
+        "succeeded",
+    ))
+}
+
+/// The running session behind a handle.
+async fn session_of(core: &Core, handle: &Handle) -> Result<Option<(SessionId, u32)>> {
+    let query = ContentQuery {
+        handle: handle.clone(),
+        cookie: None,
+    };
+    let access = core.parts.store.content_access(query).await?;
+    Ok(access
+        .session
+        .filter(|session| session.state == SessionState::Running)
+        .map(|session| (session.id, session.generation)))
+}

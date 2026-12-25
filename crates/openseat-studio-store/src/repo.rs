@@ -226,8 +226,11 @@ repository! {
 
     /// The rights of browsers to session hosts.
     trait ContentCookies {
-        /// Keeps a cookie.
-        fn create_content_cookie(cookie: ContentCookie, events: Events, now: Timestamp) -> ();
+        /// Keeps a cookie and gives its end, which is the end of the sign-in
+        /// session that it was made from, and `cookie.expires_at` at most.
+        /// Where that sign-in has ended, nothing is kept and the answer is
+        /// `None`.
+        fn create_content_cookie(cookie: ContentCookie, events: Events, now: Timestamp) -> Option<Timestamp>;
         /// What decides one request, read at one point in time.
         fn content_access(query: ContentQuery) -> ContentAccess;
     }

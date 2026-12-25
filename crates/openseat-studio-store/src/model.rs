@@ -302,7 +302,9 @@ pub struct SessionChange {
     pub intent: Option<IntentChange>,
     /// With T15 the new row: `needs` and `identity` of the new generation.
     pub object: Option<ObjectChange>,
-    /// Why the content cookies of the session end, where they do.
+    /// Why the content cookies of the session end, where they do:
+    /// [`ContentCookie::STOPPED`], [`ContentCookie::RESUMED`] or a word of
+    /// the caller.
     pub end_content_access: Option<String>,
     /// Whether every secret of an agent of the session is revoked.
     pub revoke_agent: bool,
@@ -393,6 +395,15 @@ pub struct ContentCookie {
     pub expires_at: Timestamp,
     pub revoked_at: Option<Timestamp>,
     pub revoked_cause: Option<String>,
+}
+
+impl ContentCookie {
+    /// The cause of a revocation by a stop. With [`Self::RESUMED`] it lets
+    /// the proxy tell a program that still holds the cookie the state of the
+    /// session; every other cause is a plain refusal (REQP-01).
+    pub const STOPPED: &'static str = "stop";
+    /// The cause of a revocation by a resume.
+    pub const RESUMED: &'static str = "resume";
 }
 
 /// Everything that the proxy reads for one request to a session host, from

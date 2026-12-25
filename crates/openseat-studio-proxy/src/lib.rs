@@ -7,23 +7,38 @@
 
 #![warn(missing_docs)]
 
+mod admission;
+mod forward;
 pub mod framing;
 pub mod host;
-pub mod origin;
+mod limit;
+mod live;
+pub mod open;
+mod origin;
+mod relay;
+mod rewrite;
+mod service;
+mod upgrade;
 
+pub use live::Changed;
+pub use rewrite::seal_refusal;
+pub use service::is_navigation;
+
+use admission::Core;
 use bytes::Bytes;
+use host::Label;
 use http_body_util::combinators::UnsyncBoxBody;
 use openseat_studio_store::Store;
 use openseat_studio_types::agent::StreamOpen;
 use openseat_studio_types::config::Config;
 use openseat_studio_types::error::{Error, Result};
-use openseat_studio_types::id::{RequestId, SessionId};
+use openseat_studio_types::id::{RequestId, SessionId, SignInSessionId, UserId};
 use openseat_studio_types::launcher::BoxFuture;
-use openseat_studio_types::secret::Secret;
 use openseat_studio_types::session::Session;
 use openseat_studio_types::time::Clock;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// The body of a request and of an answer.
@@ -61,14 +76,17 @@ pub struct Peer {
     pub address: SocketAddr,
     /// The id that the server gave the request.
     pub request_id: RequestId,
-    /// The guard of the connection.
+    /// The name that the client asked for in its TLS greeting, where the
+    /// Studio ends TLS itself.
+    pub server_name: Option<String>,
+    /// The guard of the connection, which must stand below the HTTP library:
+    /// the proxy also ends the connection through it.
     pub framing: framing::FramingWatch,
 }
 
 /// The session hosts.
 pub struct Proxy {
-    #[allow(dead_code)] // The path of a request uses all of them.
-    parts: Parts,
+    core: Arc<Core>,
 }
 
 /// What the proxy works with.
@@ -85,50 +103,116 @@ pub struct Parts {
     pub lifecycle: Arc<dyn Resume>,
 }
 
+/// An opening that the Studio host has authorized.
+#[derive(Clone, Copy, Debug)]
+pub struct Opening<'a> {
+    /// The session, as it was read for the decision.
+    pub session: &'a Session,
+    /// Who opens it.
+    pub user: UserId,
+    /// The sign-in session of the browser.
+    pub sign_in: SignInSessionId,
+    /// The host to open.
+    pub label: &'a Label,
+    /// Where to go on it.
+    pub path: &'a str,
+    /// What names the browser, from the address of the open page.
+    pub challenge: &'a str,
+    /// Where the request came from.
+    pub source: IpAddr,
+}
+
+/// The answer to an opening.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ticket {
+    /// The address that the browser goes to next. It works once.
+    Go(String),
+    /// The browser came back without ever reaching its target, too often in
+    /// a short time. The person gets a page with [`Proxy::retry_address`].
+    NotCompleting,
+}
+
+/// How long a stopping Studio waits for its sockets.
+const DRAIN: Duration = Duration::from_secs(30);
+
 impl Proxy {
     /// A proxy over these parts.
     #[must_use]
-    pub const fn new(parts: Parts) -> Self {
-        Self { parts }
+    pub fn new(parts: Parts) -> Self {
+        Self {
+            core: Arc::new(Core::new(parts)),
+        }
     }
 
-    /// Whether the proxy serves this host name, which has no port. Every
-    /// other name belongs to the Studio itself or to nobody.
+    /// Whether the proxy answers for this host name. It does so for every
+    /// name under the content domain, also for one that it only refuses.
+    /// Every other name belongs to the Studio itself or to nobody.
     #[must_use]
     pub fn serves(&self, host: &str) -> bool {
-        self.parts
-            .config
+        let config = &self.core.parts.config;
+        config
             .content
             .domain
             .as_deref()
-            .is_some_and(|domain| {
-                host.strip_suffix(domain)
-                    .and_then(|label| label.strip_suffix('.'))
-                    .is_some_and(|label| !label.is_empty() && !label.contains('.'))
-            })
+            .is_some_and(|domain| host != config.server.host && host::is_under(domain, host))
     }
 
     /// Answers a request to a session host. An error is shown by the server,
-    /// as a page or as a problem document.
+    /// as a page or as a problem document, with [`seal_refusal`].
     pub async fn handle(
         &self,
         peer: Peer,
         request: http::Request<Body>,
     ) -> Result<http::Response<Body>> {
-        let _ = (peer, request);
-        Err(Error::unfinished("The proxy of the session hosts"))
+        service::handle(&self.core, peer, request).await
     }
 
-    /// Makes the one-time code with which the browser of the owner gets the
+    /// Makes the one-time value with which the browser of the owner gets the
     /// content cookie, and gives the address to go to (ORIG-04, OPEN-01).
-    pub async fn ticket(&self, session: &Session, sign_in: &Secret, path: &str) -> Result<String> {
-        let _ = (session, sign_in, path);
-        Err(Error::unfinished("The way to a session host"))
+    pub async fn ticket(&self, opening: Opening<'_>) -> Result<Ticket> {
+        service::ticket(&self.core, opening).await
     }
 
-    /// Closes what is open to a session, because its access ended.
-    pub async fn close_session(&self, session: SessionId) -> Result<()> {
-        let _ = session;
-        Err(Error::unfinished("The end of open connections"))
+    /// The open page for a target. It holds no secret.
+    #[must_use]
+    pub fn open_address(&self, label: &Label, path: &str) -> String {
+        self.studio(&open::open_path(label, path, None))
+    }
+
+    /// The open page for a person who tries again after
+    /// [`Ticket::NotCompleting`].
+    #[must_use]
+    pub fn retry_address(&self, label: &Label, path: &str) -> String {
+        self.studio(&open::open_path(label, path, Some(("retry", "1"))))
+    }
+
+    /// Where the open page sends a browser that brought no challenge.
+    #[must_use]
+    pub fn begin_address(&self, label: &Label, path: &str, retry: bool) -> String {
+        self.core.on(label, &open::begin_path(path, retry))
+    }
+
+    fn studio(&self, path: &str) -> String {
+        format!("{}{path}", self.core.parts.config.studio_origin())
+    }
+
+    /// The refusal of a session that is unknown or not the caller's, on the
+    /// open page. It counts with those of the session hosts.
+    #[must_use]
+    pub fn refused(&self, source: IpAddr) -> Error {
+        self.core.refusals.refuse(source, self.core.now())
+    }
+
+    /// Has the live connections judged at once that this change concerns.
+    /// Call it after the change is committed.
+    pub fn access_changed(&self, changed: Changed) {
+        self.core.live.changed(changed);
+    }
+
+    /// Admits no new socket, closes the open ones and waits until they are
+    /// gone, for a bounded time.
+    pub async fn drain(&self) {
+        self.core.live.begin_drain();
+        let _ = tokio::time::timeout(DRAIN, self.core.live.no_sockets()).await;
     }
 }

@@ -19,6 +19,7 @@
 //! asks the watch and answers `400`. [`check_headers`] looks at the parsed
 //! request as well, for connections that have no guard.
 
+use futures_util::task::AtomicWaker;
 use http::HeaderMap;
 use http::header::{CONTENT_LENGTH, TRANSFER_ENCODING};
 use std::fmt;
@@ -387,10 +388,13 @@ struct WatchInner {
     violation: Mutex<Option<Violation>>,
     opaque: AtomicBool,
     in_body: AtomicBool,
+    aborted: AtomicBool,
+    /// The task that drives the connection.
+    task: AtomicWaker,
 }
 
 /// What the guard of one connection has seen. The handler gets it with
-/// the request, through [`crate::ConnInfo`].
+/// the request, through [`crate::Peer`].
 #[derive(Clone, Debug, Default)]
 pub struct FramingWatch {
     inner: Arc<WatchInner>,
@@ -426,6 +430,27 @@ impl FramingWatch {
         self.inner.in_body.load(Ordering::SeqCst)
     }
 
+    /// Ends the connection where it stands, also in the middle of an answer.
+    /// The browser then sees a broken answer and not a short one that looks
+    /// whole. The Studio does this when the access to a session ends while a
+    /// long answer runs (REQP-01).
+    pub fn abort(&self) {
+        self.inner.aborted.store(true, Ordering::SeqCst);
+        self.inner.task.wake();
+    }
+
+    /// Remembers the task, and fails once the connection is aborted.
+    fn check(&self, cx: &Context<'_>) -> io::Result<()> {
+        self.inner.task.register(cx.waker());
+        if self.inner.aborted.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "the access to the session ended",
+            ));
+        }
+        Ok(())
+    }
+
     fn note(&self, violation: Violation) {
         self.inner
             .violation
@@ -445,7 +470,7 @@ pub struct Guarded<I> {
 }
 
 impl<I> Guarded<I> {
-    /// Wraps a connection. Put the watch into the [`crate::ConnInfo`] of
+    /// Wraps a connection. Put the watch into the [`crate::Peer`] of
     /// every request of this connection.
     pub fn new(io: I) -> (Self, FramingWatch) {
         let watch = FramingWatch::default();
@@ -469,6 +494,7 @@ impl<I: AsyncRead + Unpin> AsyncRead for Guarded<I> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        self.watch.check(cx)?;
         let before = buf.filled().len();
         let this = &mut *self;
         let polled = Pin::new(&mut this.io).poll_read(cx, buf);
@@ -492,10 +518,12 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Guarded<I> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        self.watch.check(cx)?;
         Pin::new(&mut self.io).poll_write(cx, buf)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.watch.check(cx)?;
         Pin::new(&mut self.io).poll_flush(cx)
     }
 
@@ -508,6 +536,7 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Guarded<I> {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
+        self.watch.check(cx)?;
         Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
     }
 

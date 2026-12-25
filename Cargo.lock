@@ -1647,7 +1647,9 @@ dependencies = [
 name = "openseat-studio-proxy"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
+ "futures-util",
  "http",
  "http-body-util",
  "httparse",
@@ -1655,7 +1657,10 @@ dependencies = [
  "hyper-util",
  "openseat-studio-store",
  "openseat-studio-types",
+ "serde_json",
+ "sha2 0.10.9",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
 ]
 
