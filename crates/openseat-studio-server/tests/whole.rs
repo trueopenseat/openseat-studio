@@ -513,7 +513,7 @@ async fn a_page_of_another_session_cannot_resume_one() {
             let answer = open(site, mode, dest).await;
             assert_eq!(now().await, "stopped", "{site} {mode} {dest}");
             assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
-            assert!(answer.contains("proxy.origin_mismatch"), "{answer}");
+            assert!(answer.contains("auth.origin_refused"), "{answer}");
         }
     }
     assert!(studio.events(&["session.resumed"]).await.is_empty());

@@ -9,12 +9,12 @@ use super::sessions::{Titles, why};
 use super::visit::{Page, Visit, see_other};
 use axum::extract::State;
 use axum::response::Response;
-use http::{HeaderValue, Method, StatusCode, header};
+use http::{HeaderValue, StatusCode, header};
 use openseat_studio_auth::Admitted;
 use openseat_studio_proxy::Resume;
 use openseat_studio_proxy::host::Label;
 use openseat_studio_proxy::open::Request;
-use openseat_studio_proxy::{Opening, Ticket, fetch_metadata};
+use openseat_studio_proxy::{Opening, Ticket};
 use openseat_studio_types::Handle;
 use openseat_studio_types::api::SessionView;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
@@ -72,11 +72,6 @@ pub async fn open(State(_): State<Site>, visit: Visit) -> Response {
 }
 
 async fn open_page(visit: &Visit) -> Page {
-    // A page of a session shares the site of the Studio at some levels, so its
-    // scripts and images come here with the cookie of the person. They may
-    // start no session and use up no handoff: only a person who goes to the
-    // page may (REQP-02).
-    fetch_metadata(&Method::GET, &visit.headers, false)?;
     let app = &visit.site.app;
     let request = Request::parse(visit.uri.query())?;
     let target = Target {

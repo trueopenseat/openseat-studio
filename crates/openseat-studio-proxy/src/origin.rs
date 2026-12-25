@@ -50,7 +50,7 @@ pub(crate) fn check(method: &Method, headers: &HeaderMap, upgrade: bool, own: &s
 }
 
 /// A page of another host may lead a person here and may do nothing else. The
-/// open page of the Studio host has the same rule. A request without Fetch
+/// whole Studio host has the same rule, with a code of its own. A request without Fetch
 /// Metadata comes from a program or from a browser of before 2023.
 pub fn fetch_metadata(method: &Method, headers: &HeaderMap, upgrade: bool) -> Result<()> {
     match single(headers, SITE) {

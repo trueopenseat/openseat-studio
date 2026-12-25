@@ -234,3 +234,119 @@ async fn a_connection_too_many_is_closed() {
     stop.send(true).unwrap();
     server.await.unwrap();
 }
+
+/// AT-PRXY-03-1, the part of the Studio host (REQP-02): a page of a session
+/// can be of the same site, so the browser adds the cookie of the person to
+/// what it asks. Only a person who goes to the Studio is let in from there.
+#[tokio::test]
+async fn at_prxy_03_1_another_origin_may_only_lead_to_the_studio() {
+    let studio = Studio::start(|_| {}).await;
+    let ana = studio.person("ana", false).await;
+    let ask = async |method: &str, path: &str, fetch: &[(&str, &str)], more: &str| {
+        let fetch: String = fetch.iter().map(|(n, v)| format!("{n}: {v}\r\n")).collect();
+        studio
+            .raw(&format!(
+                "{method} {path} HTTP/1.1\r\nHost: studio.example.org\r\nConnection: close\r\n\
+                 Cookie: {}\r\n{fetch}{more}\r\n",
+                ana.cookie
+            ))
+            .await
+    };
+    let (site, mode, dest) = ("Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest");
+    // The name of a file of the pages has the digest of its content.
+    let home = ask("GET", "/", &[], "").await;
+    assert!(home.starts_with("HTTP/1.1 200 "), "{home}");
+    let end = home.find(".css\"").unwrap() + ".css".len();
+    let file = &home[home[..end].rfind('"').unwrap() + 1..end];
+    assert!(ask("GET", file, &[], "").await.starts_with("HTTP/1.1 200 "));
+    let paths = [
+        "/",
+        "/launch",
+        "/api/v1/me",
+        "/api/v1/errors/request.invalid",
+        "/auth/sign-in",
+        "/open?host=abcdefghijklmnop&path=%2F",
+        "/errors/request.invalid",
+        file,
+        "/nothing",
+    ];
+    let refused = |answer: &str| {
+        answer.starts_with("HTTP/1.1 403 ") && answer.contains("auth.origin_refused")
+    };
+
+    let link = [(mode, "navigate"), (dest, "document")];
+    for path in paths {
+        // A program, a browser of before these headers, a page of the Studio
+        // and an address that the person typed.
+        for fetch in [
+            &[][..],
+            &[(site, "same-origin"), (mode, "cors"), (dest, "empty")],
+            &[(site, "same-origin"), (mode, "no-cors"), (dest, "style")],
+            &[(site, "none"), link[0], link[1]],
+            &[(site, "same-site"), link[0], link[1]],
+            &[(site, "cross-site"), link[0], link[1]],
+        ] {
+            let answer = ask("GET", path, fetch, "").await;
+            assert!(!answer.contains("auth.origin_refused"), "{path} {fetch:?}");
+            assert_eq!(
+                answer.lines().next(),
+                ask("GET", path, &[], "").await.lines().next(),
+                "{path} {fetch:?}"
+            );
+        }
+        for from in ["same-site", "cross-site"] {
+            for (how, what) in [
+                ("cors", "empty"),
+                ("no-cors", "empty"),
+                ("no-cors", "image"),
+                ("no-cors", "script"),
+                ("no-cors", "style"),
+                ("navigate", "iframe"),
+                ("navigate", "object"),
+                ("websocket", "empty"),
+            ] {
+                let fetch = [(site, from), (mode, how), (dest, what)];
+                let answer = ask("GET", path, &fetch, "").await;
+                assert!(refused(&answer), "{path} {fetch:?} {answer}");
+            }
+            for method in ["POST", "OPTIONS", "DELETE"] {
+                let fetch = [(site, from), link[0], link[1]];
+                let answer = ask(method, path, &fetch, "Content-Length: 0\r\n").await;
+                assert!(refused(&answer), "{method} {path} {from} {answer}");
+            }
+            let answer = ask("GET", path, &[(site, from)], "").await;
+            assert!(refused(&answer), "{path} {from} alone {answer}");
+        }
+        for fetch in [
+            &[(site, "elsewhere"), link[0], link[1]][..],
+            &[(site, "none"), (site, "none")],
+            &[(site, "cross-site"), link[0], link[0], link[1]],
+        ] {
+            let answer = ask("GET", path, fetch, "").await;
+            assert!(refused(&answer), "{path} {fetch:?} {answer}");
+        }
+    }
+
+    // No cookie is read before: two of them would be another refusal.
+    let image = [(site, "same-site"), (mode, "no-cors"), (dest, "image")];
+    let second = format!("Cookie: {}\r\n", ana.cookie);
+    let answer = ask("GET", "/api/v1/me", &image, &second).await;
+    assert!(refused(&answer), "{answer}");
+
+    // A token of a program needs none of these headers.
+    let token = studio
+        .token(&ana, &[openseat_studio_types::authz::Scope::Read])
+        .await;
+    let bearer = format!("Authorization: Bearer {token}\r\n");
+    let answer = studio
+        .raw(&get("studio.example.org", "/api/v1/me", &bearer))
+        .await;
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+
+    // What a page of the Studio itself sends goes through. This one signs out.
+    let own = [(site, "same-origin"), link[0], link[1]];
+    let form = "Origin: https://studio.example.org\r\nContent-Length: 0\r\n";
+    let answer = ask("POST", "/auth/sign-out", &own, form).await;
+    assert!(answer.starts_with("HTTP/1.1 303 "), "{answer}");
+    studio.stop().await;
+}

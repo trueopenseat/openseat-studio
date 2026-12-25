@@ -223,7 +223,11 @@ fn responses(operation: &Operation, success: u16) -> Value {
     );
     let mut refusals = BTreeMap::<u16, BTreeSet<&str>>::new();
     let common: &[ErrorCode] = match operation.access {
-        Access::Public => &[ErrorCode::RequestInvalid, ErrorCode::InternalUnexpected],
+        Access::Public => &[
+            ErrorCode::AuthOriginRefused,
+            ErrorCode::RequestInvalid,
+            ErrorCode::InternalUnexpected,
+        ],
         _ => &COMMON,
     };
     for code in common.iter().chain(codes(operation.id)) {

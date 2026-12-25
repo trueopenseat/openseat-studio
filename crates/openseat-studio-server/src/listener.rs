@@ -8,14 +8,14 @@
 use crate::{App, Client, api, web};
 use axum::Router;
 use axum::body::Body;
-use http::{HeaderMap, HeaderName, HeaderValue, Request, Response, header};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, header};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use openseat_studio_proxy::framing::{FramingWatch, Guarded, MAX_HEAD, check_headers};
 use openseat_studio_proxy::host::normalize_host;
-use openseat_studio_proxy::{Body as ProxyBody, Peer, seal_refusal};
+use openseat_studio_proxy::{Body as ProxyBody, Peer, fetch_metadata, seal_refusal};
 use openseat_studio_types::config::{Config, Tls};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::RequestId;
@@ -402,6 +402,7 @@ impl Site {
             }
             match &host {
                 Some(host) if *host == self.app.config.server.host => {
+                    from_elsewhere(request.method(), request.headers())?;
                     Ok(self.studio(request, &client, request_id).await)
                 }
                 Some(host) if self.app.proxy.serves(host) => {
@@ -464,6 +465,16 @@ impl Site {
         secure(response.headers_mut());
         response
     }
+}
+
+/// Refuses what a page of another origin sends to the Studio host, but for a
+/// person who goes there (REQP-02). A page of a session can share the site of
+/// the Studio, so the browser adds the cookie of the person to its requests,
+/// and the rule for `Origin` guards changes only. No cookie is read before
+/// this. It is the one place for the pages, the API, the sign-in and the
+/// files. The agents have a listener of their own.
+fn from_elsewhere(method: &Method, headers: &HeaderMap) -> Result<()> {
+    fetch_metadata(method, headers, false).map_err(|_| Error::of(ErrorCode::AuthOriginRefused))
 }
 
 fn misdirected() -> Error {
