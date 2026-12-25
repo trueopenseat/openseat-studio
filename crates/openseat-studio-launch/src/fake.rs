@@ -4,6 +4,7 @@
 use crate::*;
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::identity::PosixIdentity;
+use openseat_studio_types::secret::Secret;
 use openseat_studio_types::session_type::host_local_state;
 use openseat_studio_types::time::{Clock, FakeClock, Timestamp};
 use serde_json::{Value, json};
@@ -45,6 +46,7 @@ struct Object {
     /// `None` until the first poll after a start: then it runs.
     status: Option<ObjectStatus>,
     lines: Vec<String>,
+    processes: usize,
 }
 
 type Probe = Box<dyn Fn() -> Value + Send + Sync>;
@@ -55,7 +57,10 @@ struct State {
     protections: BTreeMap<Protection, ProtectionState>,
     violated: BTreeSet<Protection>,
     homes: BTreeMap<PathBuf, BTreeSet<String>>,
-    delivered: BTreeMap<ObjectName, u32>,
+    delivered: BTreeMap<ObjectName, (u32, Secret)>,
+    /// Processes that a stop left behind, by nonce.
+    strays: BTreeMap<String, usize>,
+    whole_seconds: bool,
     events: Vec<LauncherEvent>,
     failures: BTreeMap<&'static str, (ErrorCode, Option<u32>)>,
     incomplete: Option<(Timestamp, Timestamp, ListingMode)>,
@@ -89,6 +94,8 @@ impl FakeHost {
             violated: BTreeSet::new(),
             homes: BTreeMap::new(),
             delivered: BTreeMap::new(),
+            strays: BTreeMap::new(),
+            whole_seconds: false,
             events: Vec::new(),
             failures: BTreeMap::new(),
             incomplete: None,
@@ -148,6 +155,30 @@ impl FakeHost {
         !self.state().violated.contains(&protection)
     }
 
+    /// Dates the objects in whole seconds from now on.
+    pub fn whole_seconds(&self) {
+        self.state().whole_seconds = true;
+    }
+
+    /// Lets the session start two children.
+    pub fn fork(&self, name: &ObjectName) {
+        if let Some(object) = self.state().objects.get_mut(name) {
+            object.processes += 2;
+        }
+    }
+
+    /// How many processes the session has, a stopped one included.
+    #[must_use]
+    pub fn processes(&self, object: &ObjectRef) -> usize {
+        let state = self.state();
+        let live = state
+            .objects
+            .get(&object.name)
+            .filter(|o| o.nonce == object.nonce)
+            .map_or(0, |o| o.processes);
+        live + state.strays.get(&object.nonce).copied().unwrap_or(0)
+    }
+
     /// Ends the process of an object by itself.
     pub fn exit(&self, name: &ObjectName, code: i32) {
         let at = self.clock.now();
@@ -165,6 +196,9 @@ impl FakeHost {
     /// Gives an object this status.
     pub fn set_status(&self, name: &ObjectName, status: ObjectStatus) {
         if let Some(object) = self.state().objects.get_mut(name) {
+            if matches!(status, ObjectStatus::Exited { .. }) {
+                object.processes = 0;
+            }
             object.status = Some(status);
         }
     }
@@ -177,6 +211,11 @@ impl FakeHost {
     /// Lets every listing between two times fail.
     pub fn incomplete_listing(&self, from: Timestamp, to: Timestamp, mode: ListingMode) {
         self.state().incomplete = Some((from, to, mode));
+    }
+
+    /// Lets listings work again.
+    pub fn complete_listing(&self) {
+        self.state().incomplete = None;
     }
 
     /// Lets the next calls of an operation fail, or every call.
@@ -232,6 +271,7 @@ impl FakeHost {
             created_at,
             status: Some(ObjectStatus::Running { since: created_at }),
             lines: Vec::new(),
+            processes: 1,
         };
         state.objects.insert(name.clone(), object);
         nonce
@@ -255,7 +295,17 @@ impl FakeHost {
     /// The generation whose material was last placed for an object.
     #[must_use]
     pub fn delivered(&self, name: &ObjectName) -> Option<u32> {
-        self.state().delivered.get(name).copied()
+        self.state().delivered.get(name).map(|(g, _)| *g)
+    }
+
+    /// The launch token that was last placed for an object.
+    #[must_use]
+    pub fn placed_token(&self, name: &ObjectName) -> Option<String> {
+        let state = self.state();
+        state
+            .delivered
+            .get(name)
+            .map(|(_, t)| t.expose().to_owned())
     }
 
     /// Reads the store of the test at each call, before the host changes.
@@ -351,6 +401,24 @@ fn seen(object: &Object) -> ObjectStatus {
     object.status.clone().unwrap_or(ObjectStatus::Creating)
 }
 
+/// The start of the second of a time.
+fn second(at: Timestamp) -> Timestamp {
+    at.minus(Duration::from_millis(
+        at.millis().rem_euclid(1000).unsigned_abs(),
+    ))
+}
+
+/// Ends the tree of a stopped object, unless the host is told not to.
+fn end_processes(state: &mut State, name: &ObjectName) {
+    let leaks = state.violated.contains(&Protection::ProcessCleanup);
+    if let Some(object) = state.objects.get_mut(name) {
+        let left = std::mem::take(&mut object.processes).saturating_sub(1);
+        if leaks && left > 0 {
+            state.strays.insert(object.nonce.clone(), left);
+        }
+    }
+}
+
 impl Launcher for FakeLauncher {
     fn kind(&self) -> BackendKind {
         BackendKind::Systemd
@@ -413,7 +481,13 @@ impl Launcher for FakeLauncher {
             "generation": material.generation, "server_address": material.server_address,
         });
         self.call("agent_bootstrap", arguments, |s| {
-            s.delivered.insert(object.clone(), material.generation);
+            if s.objects.get(&object).is_some_and(|o| !self.mine(o)) {
+                return Err(Error::of(ErrorCode::LauncherObjectConflict));
+            }
+            s.delivered.insert(
+                object.clone(),
+                (material.generation, material.launch_token.clone()),
+            );
             Ok(Delivered {
                 object_name: object.clone(),
                 generation: material.generation,
@@ -422,26 +496,38 @@ impl Launcher for FakeLauncher {
         })
     }
 
-    async fn start(&self, request: LaunchRequest, deadline: Instant) -> Result<ObjectRef> {
+    async fn start(
+        &self,
+        request: LaunchRequest,
+        material: BootstrapMaterial,
+        deadline: Instant,
+    ) -> Result<ObjectRef> {
         let arguments = serde_json::to_value(&request).unwrap_or_default();
         self.call("start", arguments, |s| {
             Self::in_time(deadline, ErrorCode::LauncherStartFailed)?;
             let needs = request.needs(&self.backend)?;
             self.capable(s).admit(&self.backend, &needs)?;
             let name = &request.object_name;
+            // An intent is compared at the precision of the creation time.
+            let dated = |at| if s.whole_seconds { second(at) } else { at };
+            let placed = (material.generation, material.launch_token.clone());
             if let Some(object) = s.objects.get(name) {
-                if object.labels != request.labels || object.created_at < request.intent_at {
+                if object.labels != request.labels || object.created_at < dated(request.intent_at) {
                     return Err(Error::of(ErrorCode::LauncherObjectConflict));
                 }
-                return Ok(self.reference(name, object));
+                let reference = self.reference(name, object);
+                s.delivered.insert(name.clone(), placed);
+                return Ok(reference);
             }
+            let created_at = dated(self.host.clock.now());
             s.created += 1;
             let object = Object {
                 nonce: format!("fake-{}", s.created),
                 labels: request.labels,
-                created_at: self.host.clock.now(),
+                created_at,
                 status: None,
                 lines: Vec::new(),
+                processes: 1,
             };
             // The agent keeps its state in the home, as a real one does.
             s.homes
@@ -454,6 +540,7 @@ impl Launcher for FakeLauncher {
                 );
             let reference = self.reference(name, &object);
             s.objects.insert(name.clone(), object);
+            s.delivered.insert(name.clone(), placed);
             Ok(reference)
         })
     }
@@ -472,11 +559,12 @@ impl Launcher for FakeLauncher {
                             signal: Some(15),
                         });
                     }
-                    Ok(())
                 }
                 // Another incarnation is not the one that was meant.
-                _ => Ok(()),
+                _ => return Ok(()),
             }
+            end_processes(s, &object.name);
+            Ok(())
         })
     }
 
@@ -487,6 +575,7 @@ impl Launcher for FakeLauncher {
                 .get(&object.name)
                 .is_some_and(|o| self.mine(o) && o.nonce == object.nonce)
             {
+                end_processes(s, &object.name);
                 s.objects.remove(&object.name);
                 s.delivered.remove(&object.name);
             }
@@ -552,6 +641,7 @@ impl Launcher for FakeLauncher {
             let lines = s
                 .objects
                 .get(&object.name)
+                .filter(|o| object.nonce.is_empty() || o.nonce == object.nonce)
                 .map(|o| o.lines.clone())
                 .unwrap_or_default();
             let skip = query
@@ -569,19 +659,17 @@ impl Launcher for FakeLauncher {
 
     async fn events(&self, cursor: Option<String>) -> Result<Box<dyn Source<LauncherEvent>>> {
         self.call("events", json!({ "cursor": cursor }), |s| {
-            let after = match &cursor {
-                None => 0,
+            let next = match &cursor {
+                None => s.events.len(),
                 Some(text) => text
-                    .parse::<usize>()
+                    .parse()
                     .map_err(|_| Error::of(ErrorCode::LauncherUnavailable))?,
             };
-            let events: Vec<_> = s.events.iter().skip(after).cloned().collect();
-            let mine = events.into_iter().map(|mut e| {
-                e.object.backend.clone_from(&self.backend);
-                e
-            });
-            Ok(Box::new(Given(mine.collect::<Vec<_>>().into_iter()))
-                as Box<dyn Source<LauncherEvent>>)
+            Ok(Box::new(Reported {
+                host: self.host.clone(),
+                backend: self.backend.clone(),
+                next,
+            }) as Box<dyn Source<LauncherEvent>>)
         })
     }
 
@@ -609,9 +697,31 @@ impl<T: Send> Source<T> for Given<T> {
     }
 }
 
+/// The events of the host from a place on. It ends where a real stream would
+/// wait, so that a test never hangs; the next call sees what came since.
+struct Reported {
+    host: FakeHost,
+    backend: String,
+    next: usize,
+}
+
+impl Source<LauncherEvent> for Reported {
+    fn next(&mut self) -> BoxFuture<'_, Option<Result<LauncherEvent>>> {
+        let event = self.host.state().events.get(self.next).cloned();
+        let event = event.map(|mut e| {
+            self.next += 1;
+            e.object.backend.clone_from(&self.backend);
+            Ok(e)
+        });
+        Box::pin(async move { event })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conformance::{self, Report, Subject, Verdict};
+    use openseat_studio_types::config::Backend;
     use openseat_studio_types::handle::Handle;
     use openseat_studio_types::id::SessionId;
 
@@ -699,5 +809,244 @@ mod tests {
         assert!(launcher.list(ListScope::Studio).await.unwrap().complete);
         assert_eq!(host.operations(), ["list"; 4]);
         assert_eq!(host.records()[2].result, Some("launcher.unavailable"));
+    }
+
+    struct FakeSubject {
+        host: FakeHost,
+        accounts: [PosixIdentity; 2],
+    }
+
+    impl FakeSubject {
+        fn new() -> Self {
+            // Not a whole second, so that the precision of a date shows.
+            let clock = FakeClock::at(Timestamp::from_millis(1_700_000_000_400));
+            let host = FakeHost::new(Arc::new(clock));
+            let accounts = [("ana", 1000), ("ben", 1001)].map(|(name, uid)| PosixIdentity {
+                uid,
+                gid: uid,
+                groups: vec![],
+                name: name.into(),
+                home: format!("/home/{name}").into(),
+                shell: "/bin/bash".into(),
+            });
+            for account in &accounts {
+                host.write_home(&account.home, "a-file");
+            }
+            Self { host, accounts }
+        }
+    }
+
+    fn done<'a, T: Send + 'a>(value: T) -> BoxFuture<'a, Result<T>> {
+        Box::pin(async move { Ok(value) })
+    }
+
+    impl Subject for FakeSubject {
+        fn launcher(&self, installation: InstallationId) -> Arc<dyn DynLauncher> {
+            Arc::new(self.host.launcher("host", installation))
+        }
+        fn backend(&self) -> Backend {
+            conformance::test_backend("host", BackendKind::Systemd)
+        }
+        fn accounts(&self) -> [PosixIdentity; 2] {
+            self.accounts.clone()
+        }
+        fn now(&self) -> Timestamp {
+            self.host.clock().now()
+        }
+        fn break_listing(&self, broken: bool) -> BoxFuture<'_, Result<()>> {
+            let now = self.now();
+            if broken {
+                let later = now.plus(Duration::from_secs(60));
+                self.host
+                    .incomplete_listing(now, later, ListingMode::Partial);
+            } else {
+                self.host.complete_listing();
+            }
+            done(())
+        }
+        fn fork<'a>(&'a self, object: &'a ObjectRef) -> BoxFuture<'a, Result<()>> {
+            self.host.fork(&object.name);
+            done(())
+        }
+        fn processes<'a>(&'a self, object: &'a ObjectRef) -> BoxFuture<'a, Result<usize>> {
+            done(self.host.processes(object))
+        }
+        fn exit<'a>(&'a self, object: &'a ObjectRef, code: i32) -> BoxFuture<'a, Result<()>> {
+            self.host.log_lines(&object.name, &["it ends"]);
+            self.host.exit(&object.name, code);
+            done(())
+        }
+        fn placed_token<'a>(
+            &'a self,
+            name: &'a ObjectName,
+        ) -> BoxFuture<'a, Result<Option<String>>> {
+            done(self.host.placed_token(name))
+        }
+        fn write_home<'a>(
+            &'a self,
+            account: &'a PosixIdentity,
+            file: &'a str,
+        ) -> BoxFuture<'a, Result<()>> {
+            self.host.write_home(&account.home, file);
+            done(())
+        }
+        fn home_has<'a>(
+            &'a self,
+            account: &'a PosixIdentity,
+            file: &'a str,
+        ) -> BoxFuture<'a, Result<Option<bool>>> {
+            done(self.host.home(&account.home).map(|h| h.contains(file)))
+        }
+        fn make_events<'a>(&'a self, object: &'a ObjectRef) -> BoxFuture<'a, Result<()>> {
+            use LauncherEventKind::{Exited, Started, Warning};
+            self.host
+                .script_events(&object.name, &[Started, Warning, Exited]);
+            done(())
+        }
+        fn attempt<'a>(
+            &'a self,
+            protection: Protection,
+            _: &'a ObjectRef,
+        ) -> BoxFuture<'a, Result<bool>> {
+            done(self.host.holds(protection))
+        }
+    }
+
+    fn failed(report: &Report) -> Vec<&'static str> {
+        report.failures().iter().map(|(case, _)| *case).collect()
+    }
+
+    #[tokio::test]
+    async fn at_lnch_01_1_the_fake_passes_every_case() {
+        let subject = FakeSubject::new();
+        let report = conformance::run_all(&subject).await;
+        assert!(
+            report.0.iter().all(|(.., v)| *v == Verdict::Passed),
+            "{report}"
+        );
+        // With creation times in whole seconds too.
+        subject.host.whole_seconds();
+        let report = conformance::run_all(&subject).await;
+        assert!(report.failures().is_empty(), "{report}");
+    }
+
+    #[tokio::test]
+    async fn at_lnch_01_2_a_backend_that_claims_too_much_fails() {
+        let subject = FakeSubject::new();
+        subject.host.violate(Protection::PeerIsolation);
+        let report = conformance::run_all(&subject).await;
+        assert_eq!(failed(&report), ["L16", "L23"], "{report}");
+        for (_, why) in report.failures() {
+            assert!(why.contains("peer_isolation"), "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_false_claim_fails_the_case_of_its_protection_and_l23() {
+        for (protection, case) in [
+            (Protection::ProcessCleanup, "L06"),
+            (Protection::CredentialPrivacy, "L13"),
+            (Protection::DistinctIdentity, "L14"),
+            (Protection::FsIsolation, "L15"),
+            (Protection::PrivateListener, "L17"),
+            (Protection::ResourceLimits, "L18"),
+            (Protection::SurvivesStudioRestart, "L19"),
+        ] {
+            let subject = FakeSubject::new();
+            subject.host.violate(protection);
+            let report = conformance::run_all(&subject).await;
+            assert_eq!(failed(&report), [case, "L23"], "{report}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_is_too_small_fails_l23_and_a_partial_one_does_not() {
+        // Judged on a protection that no plain launch needs.
+        let subject = FakeSubject::new();
+        let limits = Protection::ResourceLimits;
+        subject
+            .host
+            .claim(limits, Established::Missing, "", "no controllers");
+        assert!(matches!(
+            conformance::run(&subject, "L18").await,
+            Verdict::Passed
+        ));
+        assert!(matches!(
+            conformance::run(&subject, "L23").await,
+            Verdict::Failed(_)
+        ));
+    }
+
+    /// The object that stood there before a start, seen by the start.
+    async fn planted(host: &FakeHost, created_at: Timestamp, intent_at: Timestamp) -> Result<bool> {
+        let subject = FakeSubject {
+            host: host.clone(),
+            accounts: FakeSubject::new().accounts,
+        };
+        let installation = InstallationId::new();
+        let mut request = conformance::request(&subject, installation)?;
+        request.intent_at = intent_at;
+        let nonce = host.plant(&request.object_name, request.labels, created_at);
+        let launcher = subject.launcher(installation);
+        let soon = Instant::now() + Duration::from_secs(5);
+        let material = conformance::material(&request)?;
+        let answer = launcher.start(request.clone(), material, soon).await;
+        assert_eq!(
+            host.placed_token(&request.object_name).is_some(),
+            answer.is_ok()
+        );
+        let listed = launcher.list(ListScope::Studio).await?.objects;
+        assert_eq!(listed[0].reference.nonce, nonce);
+        answer.map(|o| o.nonce == nonce)
+    }
+
+    #[tokio::test]
+    async fn at_lnch_01_1_l04_judges_a_planted_object_by_its_age() {
+        let ms = |n: i64| Timestamp::from_millis(1_700_000_000_000 + n);
+        let host = FakeSubject::new().host;
+        let old = planted(&host, ms(399), ms(400)).await.unwrap_err();
+        assert_eq!(old.code, ErrorCode::LauncherObjectConflict);
+        assert!(planted(&host, ms(400), ms(400)).await.unwrap());
+        host.whole_seconds();
+        assert!(planted(&host, ms(0), ms(400)).await.unwrap());
+        let old = planted(&host, ms(-1000), ms(400)).await.unwrap_err();
+        assert_eq!(old.code, ErrorCode::LauncherObjectConflict);
+    }
+
+    #[tokio::test]
+    async fn at_lnch_01_3_no_path_of_a_session_removes_a_home() {
+        let subject = FakeSubject::new();
+        for case in ["L08", "L22"] {
+            assert_eq!(conformance::run(&subject, case).await, Verdict::Passed);
+        }
+        let [a, b] = &subject.accounts;
+        // L22 removed the home of A and made it again, empty.
+        assert!(!subject.host.home(&a.home).unwrap().contains("a-file"));
+        assert!(subject.host.home(&b.home).unwrap().contains("a-file"));
+    }
+
+    #[tokio::test]
+    async fn at_lnch_02_what_a_launch_needs_is_judged_by_the_state() {
+        let subject = FakeSubject::new();
+        let launcher = subject.launcher(InstallationId::new());
+        let request = conformance::request(&subject, InstallationId::new()).unwrap();
+        // 02-2: derived is enough, and the needs are the baseline.
+        for name in Protection::BASELINE {
+            subject
+                .host
+                .claim(*name, Established::Derived, "a fact", "");
+        }
+        let valid = launcher.validate(request.clone()).await.unwrap();
+        assert_eq!(valid.needs, Protection::BASELINE);
+        // 02-1: partial is not.
+        subject.host.claim(
+            Protection::ProcessCleanup,
+            Established::Partial,
+            "",
+            "children outlive a stop",
+        );
+        let refusal = launcher.validate(request).await.unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::LauncherProtectionMissing);
+        assert!(refusal.message.contains("process_cleanup"));
     }
 }
