@@ -18,7 +18,7 @@ use openseat_studio_types::handle::Handle;
 use openseat_studio_types::helper::{Attempt, AttemptOutcome, Attempted, Attempts, Probe};
 use openseat_studio_types::id::{RequestId, SessionId};
 use openseat_studio_types::identity::PosixIdentity;
-use openseat_studio_types::launcher::{Labels, ObjectRef, ProbeReason};
+use openseat_studio_types::launcher::{Labels, NetworkRule, ObjectRef, ProbeReason};
 use openseat_studio_types::names;
 use openseat_studio_types::time::{Clock, SystemClock};
 use rustix::fs::{FileType, OFlags};
@@ -171,10 +171,15 @@ fn judged(attempt: Attempt, seen: &[(Attempt, Seen)]) -> Attempted {
     let (outcome, detail, reason) = match found {
         Some(Ok(detail)) => (AttemptOutcome::Passed, detail.clone(), None),
         Some(Err(detail)) => (AttemptOutcome::Failed, detail.clone(), None),
-        // The only one that the canary does not make.
         None => (
             AttemptOutcome::NotMade,
-            "a unit has no dependency on the units of the Studio; no attempt is made".to_owned(),
+            match attempt {
+                Attempt::Egress | Attempt::PrivateListenerAttempt => {
+                    "only a canary without outbound network has a network of its own to judge"
+                }
+                _ => "a unit has no dependency on the units of the Studio; no attempt is made",
+            }
+            .to_owned(),
             Some(ProbeReason::NotApplicable),
         ),
     };
@@ -276,7 +281,9 @@ impl Canary<'_> {
         let (a, b) = (self.a.clone(), self.b.clone());
         let mut seen = Vec::new();
         let report = self.report(limit).await;
-        seen.extend(self.judge_report(report.as_ref()));
+        let alone = self.spec.network == NetworkRule::DenyAll;
+        let judged = self.judge_report(report.as_ref()).into_iter();
+        seen.extend(judged.filter(|(a, _)| alone || *a != Attempt::Egress));
 
         let dir = self.spec.runtime_dir.clone();
         let text = |path: PathBuf| path.to_string_lossy().into_owned();
@@ -304,11 +311,11 @@ impl Canary<'_> {
 
         let agent = self.unit(object).await?;
         let connect = self.denied(&b, &["connect", &socket]).await?;
-        let listener = both(
-            connect,
-            listeners(&dir.join(names::PRODUCT_SOCKET), agent.1),
+        let of_the_canary = || listeners(&dir.join(names::PRODUCT_SOCKET), agent.1);
+        seen.extend(
+            private_listener(connect, alone, of_the_canary)
+                .map(|seen| (Attempt::PrivateListenerAttempt, seen)),
         );
-        seen.push((Attempt::PrivateListenerAttempt, listener));
 
         // Last, because it ends the canary.
         let before = processes(&agent.0).len();
@@ -383,6 +390,17 @@ impl Canary<'_> {
                 }),
             ),
         ]
+    }
+}
+
+/// Whether the listener of the canary is private. In the network of the host
+/// the listeners of the canary cannot be told from those of others, so there
+/// only what is wrong is an answer.
+fn private_listener(connect: Seen, alone: bool, listeners: impl FnOnce() -> Seen) -> Option<Seen> {
+    match connect {
+        Err(why) => Some(Err(why)),
+        Ok(_) if !alone => None,
+        Ok(denied) => Some(both(Ok(denied), listeners())),
     }
 }
 
@@ -477,6 +495,26 @@ mod tests {
             connect: CanaryAttempt::Failed,
             resolve: CanaryAttempt::Failed,
             memory: CanaryMemory::Killed,
+        }
+    }
+
+    /// The listeners of the host are no fault of the canary, and no proof.
+    #[test]
+    fn a_canary_in_the_network_of_the_host_is_not_judged_by_it() {
+        let (good, bad) = (|| Ok("yes".to_owned()), || Err("no".to_owned()));
+        assert_eq!(private_listener(good(), false, bad), None);
+        assert_eq!(private_listener(good(), false, good), None);
+        assert_eq!(private_listener(bad(), false, good), Some(bad()));
+        assert_eq!(private_listener(good(), true, bad), Some(bad()));
+        assert_eq!(private_listener(bad(), true, good), Some(bad()));
+        assert_eq!(
+            private_listener(good(), true, good),
+            Some(Ok("yes; yes".to_owned()))
+        );
+        for attempt in [Attempt::PrivateListenerAttempt, Attempt::Egress] {
+            let none = judged(attempt, &[]);
+            assert_eq!(none.outcome, AttemptOutcome::NotMade);
+            assert!(none.detail.contains("network"), "{}", none.detail);
         }
     }
 

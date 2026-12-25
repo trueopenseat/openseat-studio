@@ -57,6 +57,7 @@ inner() {
     -p CapabilityBoundingSet="CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE" \
     -p NoNewPrivileges=yes -p PrivateNetwork=yes -p RestrictAddressFamilies=AF_UNIX \
     -p ProtectSystem=strict -p PrivateTmp=yes -p IPAddressDeny=any \
+    -p RestrictNamespaces=yes -p SystemCallFilter=@system-service \
     -p ReadWritePaths="/run/openseat-studio /var/lib/openseat-studio-helper -/home" \
     "$program" --ignored ${filter:+"$filter"} --test-threads=1 --skip alone_ --skip at_lnch_07_4_
 }
