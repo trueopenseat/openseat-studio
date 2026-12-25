@@ -77,7 +77,12 @@ impl Launcher for SystemdLauncher {
         Err(self.unfinished("agent_bootstrap"))
     }
 
-    async fn start(&self, _request: LaunchRequest, _deadline: Instant) -> Result<ObjectRef> {
+    async fn start(
+        &self,
+        _request: LaunchRequest,
+        _material: BootstrapMaterial,
+        _deadline: Instant,
+    ) -> Result<ObjectRef> {
         Err(self.unfinished("start"))
     }
 

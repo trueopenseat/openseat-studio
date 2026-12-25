@@ -886,9 +886,10 @@ contract! {
     /// Another call for the same object replaces it.
     fn agent_bootstrap(&self, object: ObjectName, material: BootstrapMaterial, deadline: Instant) -> Result<Delivered>;
 
-    /// Starts the agent of the session. A call for an object that exists
-    /// already returns the one that exists.
-    fn start(&self, request: LaunchRequest, deadline: Instant) -> Result<ObjectRef>;
+    /// Starts the agent of the session with this material. A call for an
+    /// object that exists already replaces its material and returns the one
+    /// that exists.
+    fn start(&self, request: LaunchRequest, material: BootstrapMaterial, deadline: Instant) -> Result<ObjectRef>;
 
     /// Stops the object with a grace, and then by force. An object that is
     /// not there is a success.

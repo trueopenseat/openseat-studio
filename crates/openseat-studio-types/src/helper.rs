@@ -196,12 +196,13 @@ operations! {
         user_name: String,
         authority: Authority,
     };
-    /// Make one attempt against the canary sessions.
+    /// Start one canary session, make attempts against it and remove it.
     Probe => "probe", 90, {
         backend: String,
+        installation_id: InstallationId,
         canary_user_a: String,
         canary_user_b: String,
-        attempt: Attempt,
+        attempts: Vec<Attempt>,
         profile: Resources,
         network: NetworkRule,
     };
@@ -246,6 +247,21 @@ pub enum Attempt {
     SurvivesRestart,
     /// A session with no outbound network connects out.
     Egress,
+}
+
+impl Attempt {
+    /// Every attempt, in the order of the cases.
+    pub const ALL: [Self; 9] = [
+        Self::StopEndsAll,
+        Self::BootstrapPrivate,
+        Self::DistinctIdentityAttempt,
+        Self::FsIsolationAttempt,
+        Self::PeerIsolationAttempt,
+        Self::PrivateListenerAttempt,
+        Self::ResourceLimitsAttempt,
+        Self::SurvivesRestart,
+        Self::Egress,
+    ];
 }
 
 fn read_members<T: DeserializeOwned>(members: Value) -> Result<T> {
@@ -360,6 +376,9 @@ impl Operation {
                 backend(&o.backend)?;
                 user(&o.canary_user_a)?;
                 user(&o.canary_user_b)?;
+                if o.attempts.is_empty() || o.attempts.len() > Attempt::ALL.len() {
+                    return Err(bad_request("attempts"));
+                }
                 resources(&o.profile)
             }
             Self::CheckHost(o) => {
@@ -500,7 +519,7 @@ pub enum AttemptOutcome {
     NotMade,
 }
 
-/// The answer to [`Probe`].
+/// How one attempt of [`Probe`] ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(missing_docs)]
 pub struct Attempted {
@@ -511,7 +530,31 @@ pub struct Attempted {
     pub reason: Option<ProbeReason>,
 }
 
-/// The answer to [`CheckHost`]: facts by name, as part 33 lists them.
+/// The answer to [`Probe`]: the attempts that were asked for, in that order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct Attempts {
+    pub attempts: Vec<Attempted>,
+}
+
+/// The names of the facts in [`HostFacts`] that the units of the host give.
+/// A fact that could not be read is null.
+pub mod fact {
+    /// Text: the version of systemd, such as `255.4`.
+    pub const SYSTEMD_VERSION: &str = "systemd_version";
+    /// Number: 2 for the unified hierarchy of control groups, else 1.
+    pub const CGROUP_VERSION: &str = "cgroup_version";
+    /// List of text: the controllers that a session unit can have.
+    pub const CONTROLLERS: &str = "controllers";
+    /// Text: how sessions are started, `no_pam_session` in this version.
+    pub const BRANCH: &str = "branch";
+    /// List of text: the modules in the PAM session file, null without one.
+    pub const PAM_SESSION_MODULES: &str = "pam_session_modules";
+    /// Text: the version of the installed agent.
+    pub const AGENT_VERSION: &str = "agent_version";
+}
+
+/// The answer to [`CheckHost`]: facts by name, see [`fact`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(missing_docs)]
 pub struct HostFacts {
@@ -548,7 +591,7 @@ calls! {
     SessionLogs => Lines,
     PrepareHome => HomePrepared,
     RemoveHome => HomeRemoved,
-    Probe => Attempted,
+    Probe => Attempts,
     CheckHost => HostFacts,
 }
 

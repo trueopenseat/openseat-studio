@@ -32,6 +32,10 @@ pub const BOOTSTRAP_FILE: &str = "bootstrap.json";
 pub const BRIDGE_SECRET_FILE: &str = "bridge.secret";
 /// The socket of the product inside the runtime directory.
 pub const PRODUCT_SOCKET: &str = "product.sock";
+/// The directory with one scratch directory per canary.
+pub const CANARY_ROOT: &str = "/run/openseat-studio/canary";
+/// The directory with the evidence of the canary, one file per backend.
+pub const EVIDENCE_DIR: &str = "/var/lib/openseat-studio-helper/check-evidence";
 /// The program that runs inside a session.
 pub const AGENT_PROGRAM: &str = "/usr/lib/openseat-studio/openseat-studio-agent";
 /// The slice of every session unit.
@@ -91,6 +95,13 @@ pub fn session_runtime_dir(object: &crate::handle::ObjectName) -> std::path::Pat
         object.handle(),
         object.generation()
     ))
+}
+
+/// The `XDG_RUNTIME_DIR` of the sessions of one account, which the helper
+/// makes with the first and removes with the last of them.
+#[must_use]
+pub fn user_runtime_dir(uid: u32) -> std::path::PathBuf {
+    format!("/run/openseat-studio/user-{uid}").into()
 }
 
 /// Whether the text can name a backend, a preset or a resource profile:

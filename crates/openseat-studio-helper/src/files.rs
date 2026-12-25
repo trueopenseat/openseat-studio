@@ -1,8 +1,9 @@
 //! Files and directories in places that a person can write. Every step goes
 //! through a directory that is already open and follows no link (HLPR-05).
 
+use openseat_studio_types::agent::BootstrapFile;
 use openseat_studio_types::error::{Error, Result};
-use openseat_studio_types::helper::{Bootstrap, HomePrepared, HomeRemoved, Placement};
+use openseat_studio_types::helper::{HomePrepared, HomeRemoved, Placement};
 use openseat_studio_types::identity::PosixIdentity;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,7 @@ pub fn make_runtime_dir(dir: &Path, owner: &PosixIdentity) -> Result<()> {
 pub fn place_bootstrap(
     dir: &Path,
     owner: &PosixIdentity,
-    material: &Bootstrap,
+    material: &BootstrapFile,
 ) -> Result<Placement> {
     let _ = (dir, owner, material);
     Err(Error::unfinished("The bootstrap file"))

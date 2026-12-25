@@ -8,7 +8,7 @@
 
 use openseat_studio_types::error::{Error, Result};
 use openseat_studio_types::handle::ObjectName;
-use openseat_studio_types::helper::{Attempt, Attempted, Ended, HostFacts, Lines, Resources};
+use openseat_studio_types::helper::{Attempts, Ended, HostFacts, Lines, Probe, Resources};
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::launcher::{
     BoxFuture, Labels, Listing, LogQuery, NetworkRule, ObjectRef, ObjectStatus,
@@ -51,8 +51,12 @@ pub struct UnitSpec {
 
 /// The systemd of a host.
 pub trait Units: Send + Sync {
-    /// Starts a unit, or gives the one that a start with the same labels made
-    /// at or after the intent.
+    /// The unit that an earlier start of the same launch made. A unit that
+    /// has the name and is another one is `launcher.object_conflict`.
+    /// Nothing is placed or made for a launch before this was asked.
+    fn find<'a>(&'a self, spec: &'a UnitSpec) -> BoxFuture<'a, Result<Option<ObjectRef>>>;
+    /// Starts a unit, or gives the one that [`Units::find`] would. An error
+    /// leaves no unit behind.
     fn start(&self, spec: UnitSpec, deadline: Instant) -> BoxFuture<'_, Result<ObjectRef>>;
     /// Asks for an end, and forces it after the grace.
     fn stop(
@@ -70,14 +74,16 @@ pub trait Units: Send + Sync {
     fn status(&self, object: ObjectRef) -> BoxFuture<'_, Result<ObjectStatus>>;
     /// Its lines in the journal.
     fn logs(&self, object: ObjectRef, query: LogQuery) -> BoxFuture<'_, Result<Lines>>;
-    /// Runs one attempt of the canary between two accounts.
+    /// Starts a canary as `a`, makes the attempts with `b` as the other
+    /// account, removes the canary and keeps the evidence of what passed.
+    /// Both accounts have passed the same refusals as for a launch.
     fn attempt(
         &self,
-        attempt: Attempt,
+        probe: Probe,
         a: PosixIdentity,
         b: PosixIdentity,
         deadline: Instant,
-    ) -> BoxFuture<'_, Result<Attempted>>;
+    ) -> BoxFuture<'_, Result<Attempts>>;
     /// What the host has.
     fn facts(&self) -> BoxFuture<'_, Result<HostFacts>>;
 }
@@ -90,6 +96,9 @@ fn later<T>(what: &'static str) -> BoxFuture<'static, Result<T>> {
 }
 
 impl Units for Systemd {
+    fn find<'a>(&'a self, _: &'a UnitSpec) -> BoxFuture<'a, Result<Option<ObjectRef>>> {
+        later("The search for a unit")
+    }
     fn start(&self, _: UnitSpec, _: Instant) -> BoxFuture<'_, Result<ObjectRef>> {
         later("The start of a unit")
     }
@@ -110,11 +119,11 @@ impl Units for Systemd {
     }
     fn attempt(
         &self,
-        _: Attempt,
+        _: Probe,
         _: PosixIdentity,
         _: PosixIdentity,
         _: Instant,
-    ) -> BoxFuture<'_, Result<Attempted>> {
+    ) -> BoxFuture<'_, Result<Attempts>> {
         later("The attempt of a canary")
     }
     fn facts(&self) -> BoxFuture<'_, Result<HostFacts>> {
