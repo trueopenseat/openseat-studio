@@ -1,0 +1,27 @@
+# A server for development on one host, without TLS of its own:
+#
+#   openseat-studio serve --config crates/openseat-studio-server/studio.example.toml
+#   curl -H 'Host: studio.localhost' http://127.0.0.1:8490/api/v1/errors/request.invalid
+#
+# Nothing but the launch helper is needed to start sessions. The server also
+# starts without it.
+
+[server]
+host = "studio.localhost"
+listen = "127.0.0.1:8490"
+data_dir = "/tmp/openseat-studio/data"
+keys_dir = "/tmp/openseat-studio/keys"
+
+[store]
+path = "/tmp/openseat-studio/data/studio.db"
+
+[agent]
+unix_socket = "/tmp/openseat-studio/data/agent.sock"
+
+[content]
+domain = "sessions.localhost"
+
+[[backends]]
+name = "host"
+kind = "systemd"
+default = true

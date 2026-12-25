@@ -1,0 +1,107 @@
+//! The listener over real connections: hosts, TLS and what is refused below
+//! the operations.
+
+mod common;
+
+use common::Studio;
+
+const HEALTHY: &str = "/api/v1/errors/request.invalid";
+
+/// A request with this host and more header lines, as bytes on the wire.
+fn get(host: &str, path: &str, more: &str) -> String {
+    format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{more}\r\n")
+}
+
+#[tokio::test]
+async fn only_the_hosts_of_the_studio_are_served() {
+    let studio = Studio::start(|_| {}).await;
+    for (host, served) in [
+        ("studio.example.org", true),
+        ("STUDIO.example.org:8490", true),
+        ("127.0.0.1", false),
+        ("example.org", false),
+        ("a.b.sessions.example.net", false),
+        ("sessions.example.net", false),
+    ] {
+        let answer = studio.raw(&get(host, "/api/v1/me", "")).await;
+        let expected = if served { "401" } else { "400" };
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {expected} ")),
+            "{host}: {answer}"
+        );
+        let id = answer
+            .lines()
+            .find_map(|l| l.strip_prefix("x-openseat-studio-request-id: "));
+        assert!(answer.contains(&format!("\"request_id\":\"{}\"", id.unwrap())));
+    }
+    studio.stop().await;
+}
+
+/// AT-INTF-04-4: the Studio makes the request id and takes none.
+#[tokio::test]
+async fn at_intf_04_4_a_request_id_is_never_adopted() {
+    let studio = Studio::start(|_| {}).await;
+    let sent = "0123456789abcdef0123456789abcdef";
+    let header = format!("X-OpenSeat-Studio-Request-Id: {sent}\r\n");
+    let answer = studio
+        .raw(&get("studio.example.org", "/api/v1/me", &header))
+        .await;
+    assert!(answer.starts_with("HTTP/1.1 401 "));
+    assert!(!answer.contains(sent));
+    studio.stop().await;
+}
+
+/// REQP-04: what the guard finds is refused on the Studio host too, and ends
+/// the connection.
+#[tokio::test]
+async fn a_smuggled_request_is_refused() {
+    let studio = Studio::start(|_| {}).await;
+    let request = "POST /api/v1/sessions HTTP/1.1\r\nHost: studio.example.org\r\n\
+        Content-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n\
+        GET /api/v1/me HTTP/1.1\r\nHost: studio.example.org\r\n\r\n";
+    let answer = studio.raw(request).await;
+    assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+    assert_eq!(answer.matches("HTTP/1.1 ").count(), 1, "{answer}");
+    studio.stop().await;
+}
+
+/// The certificate follows the name, and a connection for one name does not
+/// serve another.
+#[tokio::test]
+async fn tls_is_chosen_by_name() {
+    let studio = Studio::start(common::with_tls).await;
+    let (name, answer) = studio
+        .tls(
+            "studio.example.org",
+            &get("studio.example.org", "/api/v1/me", ""),
+        )
+        .await;
+    assert_eq!(name, "studio");
+    assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+    let host = "s1.sessions.example.net";
+    let (name, _) = studio.tls(host, &get(host, "/", "")).await;
+    assert_eq!(name, "content");
+    let (_, answer) = studio
+        .tls(host, &get("studio.example.org", HEALTHY, ""))
+        .await;
+    assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+    studio.stop().await;
+}
+
+#[tokio::test]
+async fn an_address_in_use_is_a_refused_start() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap();
+    let studio = Studio::prepare(|c| c.server.listen = address).await;
+    let error =
+        openseat_studio_server::serve::drive(studio.app.clone(), std::future::pending(), None)
+            .await
+            .unwrap_err();
+    assert_eq!(error.code.as_str(), "listener.address_in_use");
+}
+
+#[test]
+fn the_example_configuration_is_valid() {
+    let config = include_str!("../studio.example.toml");
+    openseat_studio_types::config::Config::parse(config).unwrap();
+}

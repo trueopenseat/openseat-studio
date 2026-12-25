@@ -6,26 +6,28 @@ mod account;
 mod admin;
 mod audit;
 mod catalogue;
+pub mod description;
+pub mod request;
 mod sessions;
 mod users;
 
-use crate::{App, Client};
+use crate::App;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodFilter, on};
-use http::{HeaderValue, StatusCode, header, request};
-use openseat_studio_auth::{Admitted, Origin};
+use axum::routing::{MethodFilter, any, on};
+use http::{HeaderValue, StatusCode, header};
+use openseat_studio_auth::Admitted;
 use openseat_studio_types::api::Problem;
-use openseat_studio_types::authz::Access;
+use openseat_studio_types::authz::{Access, Target};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::RequestId;
 use openseat_studio_types::names::{REQUEST_ID_HEADER, SESSION_COOKIE};
 use openseat_studio_types::ops::{self, Method, Operation};
 use openseat_studio_types::secret::Secret;
 use std::collections::HashMap;
-use std::net::Ipv4Addr;
+use std::sync::Mutex;
 
 /// A request to one operation.
 pub struct Call {
@@ -38,9 +40,36 @@ pub struct Call {
     /// The parts of the path in braces.
     pub path: HashMap<String, String>,
     /// The head of the request.
-    pub head: request::Parts,
-    /// Its body, not read yet.
-    pub body: Body,
+    pub head: http::request::Parts,
+    /// Its body until [`Call::json`] or [`Call::no_body`] reads it. The lock
+    /// only lets a `&Call` cross an await.
+    body: Mutex<Body>,
+    /// The origin of the Studio host.
+    studio_origin: String,
+}
+
+impl Call {
+    /// A request. Until it is told the origin of the Studio host, a change by
+    /// a cookie is refused.
+    #[must_use]
+    pub fn new(
+        operation: &'static Operation,
+        request_id: RequestId,
+        who: Option<Admitted>,
+        path: HashMap<String, String>,
+        head: http::request::Parts,
+        body: Body,
+    ) -> Self {
+        Self {
+            operation,
+            request_id,
+            who,
+            path,
+            head,
+            body: Mutex::new(body),
+            studio_origin: String::new(),
+        }
+    }
 }
 
 /// The answer of a success.
@@ -53,7 +82,18 @@ pub enum Answer {
     Response(Response),
 }
 
-/// The routes of the operations of this stage.
+/// An answer with this body.
+pub(crate) fn json(body: &impl serde::Serialize) -> Result<Answer> {
+    serde_json::to_value(body)
+        .map(Answer::Json)
+        .map_err(|_| Error::of(ErrorCode::InternalUnexpected))
+}
+
+/// The routes of the operations of this stage, and the refusal of every
+/// other path under `/api`. They answer JSON. The pages put a layer in front
+/// that turns their forms into such requests.
+///
+/// A request carries a `RequestId` and a [`crate::Client`] in its extensions.
 pub fn routes() -> Router<App> {
     let mut router = Router::new();
     for operation in ops::current() {
@@ -67,6 +107,34 @@ pub fn routes() -> Router<App> {
         }
     }
     router
+        .method_not_allowed_fallback(nothing_here)
+        .route("/api", any(nothing_here))
+        .route("/api/{*rest}", any(nothing_here))
+}
+
+/// The answer for a path or a method that no operation has. It names none
+/// that exists.
+async fn nothing_here(request: Request) -> Response {
+    let version = request
+        .uri()
+        .path()
+        .strip_prefix("/api/v")
+        .and_then(|p| p.split('/').next());
+    let other =
+        version.is_some_and(|v| v != "1" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()));
+    let error = if other {
+        Error::of(ErrorCode::ApiVersionUnsupported)
+    } else {
+        request::invalid("The API has no operation with this path and method.")
+    };
+    problem(&error, request_id(request.extensions()))
+}
+
+fn request_id(extensions: &http::Extensions) -> RequestId {
+    extensions
+        .get::<RequestId>()
+        .copied()
+        .unwrap_or_else(RequestId::new)
 }
 
 const fn filter(method: Method) -> MethodFilter {
@@ -87,11 +155,9 @@ async fn serve(
     request: Request,
 ) -> Response {
     let (head, body) = request.into_parts();
-    let request_id = head
-        .extensions
-        .get::<RequestId>()
-        .copied()
-        .unwrap_or_else(RequestId::new);
+    let request_id = request_id(&head.extensions);
+    let cookie = !head.headers.contains_key(header::AUTHORIZATION)
+        && head.headers.contains_key(header::COOKIE);
     let status = match (method, operation.routes.len()) {
         (Method::Delete, 2..) => 204,
         _ => operation.success,
@@ -99,26 +165,39 @@ async fn serve(
     let answer = async {
         let who = match operation.access {
             Access::Public => None,
-            _ => Some(admit(&app, &head, request_id).await?),
+            _ => Some(admit(&app, &head.headers).await?),
         };
-        let call = Call {
-            operation,
-            request_id,
-            who,
-            path,
-            head,
-            body,
-        };
+        let mut call = Call::new(operation, request_id, who, path, head, body);
+        call.studio_origin = app.config.studio_origin();
         dispatch(&app, call).await
     };
     let mut response = match answer.await {
         Ok(Answer::Json(body)) => axum::Json(body).into_response(),
         Ok(Answer::Empty) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Answer::Response(response)) => return response,
-        Err(error) => return problem(&error, request_id),
+        Ok(Answer::Response(response)) => return with_id(response, request_id),
+        Err(error) => {
+            let mut response = problem(&error, request_id);
+            if cookie && error.code == ErrorCode::AuthSessionExpired {
+                // The browser need not send again what is worth nothing.
+                let gone =
+                    format!("{SESSION_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax");
+                if let Ok(gone) = HeaderValue::from_str(&gone) {
+                    response.headers_mut().insert(header::SET_COOKIE, gone);
+                }
+            }
+            return response;
+        }
     };
     if let Ok(status) = StatusCode::from_u16(status) {
         *response.status_mut() = status;
+    }
+    with_id(response, request_id)
+}
+
+/// Names the request in an answer.
+fn with_id(mut response: Response, request_id: RequestId) -> Response {
+    if let Ok(id) = HeaderValue::from_str(&request_id.to_string()) {
+        response.headers_mut().insert(REQUEST_ID_HEADER, id);
     }
     response
 }
@@ -126,17 +205,13 @@ async fn serve(
 /// Finds out who asks: a token in `Authorization`, else the cookie of a
 /// browser. Whether they may is decided by the area with
 /// `openseat_studio_types::authz::authorize`.
-async fn admit(app: &App, head: &request::Parts, request_id: RequestId) -> Result<Admitted> {
-    let headers = &head.headers;
+pub async fn admit(app: &App, headers: &http::HeaderMap) -> Result<Admitted> {
     if let Some(value) = headers.get(header::AUTHORIZATION) {
+        let second = headers.get_all(header::AUTHORIZATION).iter().nth(1);
         let token = value.to_str().ok().and_then(|v| v.strip_prefix("Bearer "));
+        let token = token.filter(|_| second.is_none());
         let token = token.ok_or_else(|| Error::of(ErrorCode::AuthInvalidToken))?;
-        let client = head.extensions.get::<Client>();
-        let origin = Origin {
-            address: client.map_or(Ipv4Addr::UNSPECIFIED.into(), |c| c.address),
-            request_id,
-        };
-        return app.auth.admit_token(&Secret::new(token), origin).await;
+        return app.auth.admit_token(&Secret::new(token)).await;
     }
     let mut found = headers
         .get_all(header::COOKIE)
@@ -148,17 +223,40 @@ async fn admit(app: &App, head: &request::Parts, request_id: RequestId) -> Resul
     // Two cookies of the name cannot both be ours: neither is believed.
     match (found.next(), found.next()) {
         (Some((_, cookie)), None) => app.auth.admit_cookie(&Secret::new(cookie)).await,
-        _ => Err(Error::of(ErrorCode::AuthSessionExpired)),
+        (Some(_), Some(_)) => Err(request::invalid(
+            "The sign-in cookie stands more than once.",
+        )),
+        (None, _) => Err(Error::of(ErrorCode::AuthSessionExpired)),
     }
+}
+
+/// The troubleshooting entry of a code, for anybody.
+fn error_entry(call: &Call) -> Result<Answer> {
+    call.query(&[], &[])?;
+    let code: ErrorCode = call
+        .path
+        .get("code")
+        .and_then(|code| code.parse().ok())
+        .ok_or_else(|| request::invalid("There is no error code of this name."))?;
+    json(&code.entry())
 }
 
 async fn dispatch(app: &App, call: Call) -> Result<Answer> {
     let id = call.operation.id;
+    match id {
+        "error.get" => return error_entry(&call),
+        "api.description.get" => {
+            call.authorize(app, Target::None)?;
+            call.query(&[], &[])?;
+            return Ok(Answer::Json(description::document()));
+        }
+        _ => {}
+    }
     match id.split('.').next().unwrap_or(id) {
         "me" | "token" | "sign_in_session" | "password" => account::answer(app, call).await,
         "user" => users::answer(app, call).await,
         "session" => sessions::answer(app, call).await,
-        "preset" | "session_type" | "resource_profile" | "backend" | "error" | "api" => {
+        "preset" | "session_type" | "resource_profile" | "backend" => {
             catalogue::answer(app, call).await
         }
         "audit" => audit::answer(app, call).await,
@@ -181,13 +279,10 @@ pub fn problem(error: &Error, request_id: RequestId) -> Response {
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/problem+json"),
     );
-    if let Ok(id) = HeaderValue::from_str(&request_id.to_string()) {
-        headers.insert(REQUEST_ID_HEADER, id);
-    }
     if let Some(seconds) = error.retry_after {
         headers.insert(header::RETRY_AFTER, seconds.into());
     }
-    response
+    with_id(response, request_id)
 }
 
 #[cfg(test)]
@@ -228,6 +323,10 @@ mod tests {
         for operation in ops::current() {
             for (method, path) in operation.routes {
                 let request = Request::builder()
+                    .extension(crate::Client {
+                        address: [127, 0, 0, 1].into(),
+                        https: true,
+                    })
                     .method(method.as_str())
                     .uri(path.replace(['{', '}'], ""));
                 let response = router
@@ -236,8 +335,9 @@ mod tests {
                     .await
                     .unwrap();
                 let status = response.status().as_u16();
+                // `code` is no error code.
                 let expected = if operation.access == Access::Public {
-                    500
+                    400
                 } else {
                     401
                 };
@@ -248,6 +348,28 @@ mod tests {
                 );
                 assert!(response.headers().contains_key(REQUEST_ID_HEADER));
             }
+        }
+        // AT-INTF-04-2: what no row names is refused, and an unknown version
+        // by its name.
+        for (method, path, code) in [
+            ("GET", "/api/v1/nothing", "request.invalid"),
+            ("PUT", "/api/v1/sessions", "request.invalid"),
+            ("OPTIONS", "/api/v1/sessions", "request.invalid"),
+            ("GET", "/api", "request.invalid"),
+            ("GET", "/api/openapi.json", "request.invalid"),
+            ("GET", "/api/v2/sessions", "api.version_unsupported"),
+            ("POST", "/api/v10", "api.version_unsupported"),
+        ] {
+            let request = Request::builder().method(method).uri(path);
+            let response = router
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 4096).await;
+            let body: Problem = serde_json::from_slice(&body.unwrap()).unwrap();
+            assert_eq!(body.code.as_str(), code, "{method} {path}");
+            assert!(!body.detail.contains("/api/"));
         }
         store.close().await;
         std::fs::remove_dir_all(dir).unwrap();

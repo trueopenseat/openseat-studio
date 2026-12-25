@@ -10,6 +10,7 @@ pub mod api;
 pub mod catalogue;
 pub mod check;
 pub mod lifecycle;
+pub mod listener;
 pub mod serve;
 pub mod web;
 
@@ -54,6 +55,8 @@ pub struct App {
     pub lifecycle: Arc<lifecycle::Lifecycle>,
     /// The session hosts.
     pub proxy: Arc<Proxy>,
+    /// The creates with an idempotency key that run now.
+    pub running: api::request::Running,
 }
 
 impl App {
@@ -100,6 +103,7 @@ impl App {
             agents,
             lifecycle,
             proxy,
+            running: api::request::Running::default(),
         }
     }
 }

@@ -181,14 +181,15 @@ mod tests {
     fn call(query: &str) -> Call {
         let request = Request::get(format!("/api/v1/presets{query}"));
         let (head, body) = request.body(Body::empty()).unwrap().into_parts();
-        Call {
-            operation: ops::current().find(|o| o.id == "preset.list").unwrap(),
-            request_id: RequestId::new(),
-            who: None,
-            path: std::collections::HashMap::new(),
+        let operation = ops::find("preset.list").unwrap();
+        Call::new(
+            operation,
+            RequestId::new(),
+            None,
+            Default::default(),
             head,
             body,
-        }
+        )
     }
 
     fn page(query: &str) -> Result<serde_json::Value> {
