@@ -498,8 +498,9 @@ fn check_as_root_goes_on_as_the_server() {
         }
     }
     let run = |more: &str| {
+        // Whoever runs the tests may have left files open too.
         let script = format!(
-            "mount --bind {0}/passwd /etc/passwd && mount --bind {0}/group /etc/group && exec {1} check --json --config {0}/studio.toml {more}",
+            "exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; mount --bind {0}/passwd /etc/passwd && mount --bind {0}/group /etc/group && exec {1} check --json --config {0}/studio.toml {more}",
             host.dir.display(),
             env!("CARGO_BIN_EXE_openseat-studio"),
         );
