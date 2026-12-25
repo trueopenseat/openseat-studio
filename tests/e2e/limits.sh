@@ -115,30 +115,7 @@ rm -r $run/s/e2e-*
 answer() { printf '%s' "$ping" | as $account python3 -c "$asker" "$1"; }
 starts() { journalctl -u "$1" --since "$since" -o cat | grep -c "^Starting " || true; }
 
-stand_in=no
 systemctl start openseat-studio-helper.service
-sleep 5
-if journalctl -u openseat-studio-helper.service --since -10s -o cat | grep "not implemented in this build"; then
-    echo "A stand-in that answers each request takes the place of the helper."
-    stand_in=yes
-    cat >/usr/local/lib/e2e-helper.py <<'PY'
-import socket
-listener = socket.socket(fileno=3)
-while True:
-    stream, _ = listener.accept()
-    try:
-        stream.recv(65536)
-        stream.sendall(b"\0\0\0\4pong")
-    except OSError:
-        pass  # A caller who went away while nobody answered.
-    stream.close()
-PY
-    mkdir -p /run/systemd/system/openseat-studio-helper.service.d
-    printf '[Service]\nExecStart=\nExecStart=/usr/bin/python3 /usr/local/lib/e2e-helper.py\n' \
-        >/run/systemd/system/openseat-studio-helper.service.d/a-stand-in.conf
-    systemctl daemon-reload
-    systemctl restart openseat-studio-helper.service
-fi
 
 for name in helper pamd; do
     unit=openseat-studio-$name
@@ -168,10 +145,6 @@ for name in helper pamd; do
     timeout 15 tail --pid=$waiting -f /dev/null || fail "it did not come back"
     is "the answer" "$good" "$(cat "$work/answer")"
 
-    if [ "$name $stand_in" = "helper yes" ]; then
-        echo "Not tried: a helper.toml that cannot be used. This build has no helper to read it."
-        continue
-    fi
     step "$name.toml cannot be used"
     cp -p /etc/openseat-studio/$name.toml "$work/$name.toml"
     echo 'no_such_key = 1' >>/etc/openseat-studio/$name.toml
@@ -250,7 +223,7 @@ systemctl start "$mount"
 systemd-tmpfiles --create openseat-studio.conf
 has "check" "its own, with a limit for each account" "$(directories)"
 cp -p "$work/studio.toml" $config
-rm -rf "$work" /usr/local/lib/e2e-helper.py /run/systemd/system/openseat-studio-{helper,pamd}.service.d
+rm -rf "$work" /run/systemd/system/openseat-studio-{helper,pamd}.service.d
 systemctl daemon-reload
 echo
 echo "The limits hold. No session of the Studio was started."

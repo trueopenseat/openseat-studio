@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The installed server and broker with real accounts, those of the host and
 # those of a directory: the sign-in (AT-AUTH-03-1, -2, -4, -6, -7, -8) and the
-# question at each start (AT-IDEN-02-9), as far as they need no session that
-# runs. A module that hangs is in broker.sh.
+# question at each start (AT-IDEN-02-9). A start that is allowed runs as the
+# account. A module that hangs is in broker.sh.
 #
 # usage: pam.sh
 #   The package has to be installed. See lib.sh for the host, and
@@ -26,6 +26,13 @@ done
 chage -d 0 e2e-old-one
 chage -E 1 e2e-expired-one
 passwd -q -l e2e-locked-one
+# The canary with which `check` proves the protections. Without that the
+# backend starts nothing.
+for name in studio-canary-a studio-canary-b; do
+    id $name >/dev/null 2>&1 || useradd --create-home --shell /bin/bash $name
+done
+# The helper makes no home here, and the directory brings none.
+install -d -m 700 -o 5500 -g 5600 /home/e2e-dir
 
 step "the server"
 apt-get install -y -q --no-install-recommends ttyd tmux >/dev/null
@@ -45,6 +52,8 @@ throttle_address_failures = 500
 name = "host"
 kind = "systemd"
 default = true
+canary_user_a = "studio-canary-a"
+canary_user_b = "studio-canary-b"
 [[profiles]]
 name = "small"
 [[presets]]
@@ -89,14 +98,41 @@ start() {
     visit "$1" /api/v1/sessions -H 'Content-Type: application/json' --data '{"session_type":"terminal",
         "environment":{"kind":"preset","name":"team"},"resource_profile":"small"}'
 }
-# The account is good, and the start goes on to the helper. The helper of this
-# version starts nothing yet, which is a refusal of its own.
+# member PATH: a member of the last answer, such as `id` or `reason.code`.
+member() {
+    python3 -c 'import json, sys
+found = json.load(open(sys.argv[1]))
+for name in sys.argv[2].split("."):
+    found = found.get(name) if isinstance(found, dict) else None
+print("" if found is None else found)' "$work/body" "$1" 2>/dev/null || true
+}
+# The account is good: its session runs, as the account, and is taken away.
 starts() {
-    start "$1"
-    case "$status $code" in
-    "202 " | "503 launcher.unavailable") ;;
-    *) fail "the start of $1: $status $code" ;;
-    esac
+    local id unit state=
+    for _ in $(seq 60); do
+        start "$1"
+        # The Studio still asks a product for its version.
+        [ "$status $(member details.undecided)" = "503 True" ] || break
+        sleep 2
+    done
+    [ "$status" = 202 ] || fail "the start of $1: $status $(cat "$work/body")"
+    id=$(member id)
+    unit=openseat-studio-s-$(member handle)-g1.service
+    for _ in $(seq 180); do
+        visit "$1" "/api/v1/sessions/$id"
+        state=$(member state)
+        case $state in running | failed) break ;; esac
+        sleep 1
+    done
+    is "the session of $1" running "$state"
+    is "the account of its unit" "$(id -u "$1")" "$(prop "$unit" User)"
+    visit "$1" "/api/v1/sessions/$id" -X DELETE
+    told "the deletion" "204 "
+    for _ in $(seq 60); do
+        [ "$(prop "$unit" LoadState)" != not-found ] || return 0
+        sleep 1
+    done
+    fail "$unit is left"
 }
 no_start() { start "$1"; told "the start of $1" "$2"; }
 # rows QUERY: of the store of the server.
@@ -118,6 +154,8 @@ step "check"
 found=$(as $account openseat-studio check 2>&1 || true)
 has "check" "PAM broker: answers, uid range 1000 to 59999" "$found"
 has "check" "PAM service file: /etc/pam.d/openseat-studio ok" "$found"
+found=$(as $account openseat-studio check --probe-external 2>&1 || true)
+has "check" "backend host: canary created and removed" "$found"
 
 step "who signs in"
 enters e2e-good-one
@@ -175,6 +213,10 @@ cp "$work/keep.jar" "$work/e2e-dir.jar"
 # SSSD judges from what it kept, which is the decision of the host.
 start e2e-dir
 echo "the start: $status $code"
+if [ "$status" = 202 ]; then
+    visit e2e-dir "/api/v1/sessions/$(member id)" -X DELETE
+    told "the deletion" "204 "
+fi
 # With nothing kept it calls everybody unknown.
 sssd_anew
 no_start e2e-dir "403 identity.no_account"
@@ -192,8 +234,14 @@ failed auth.broker_unavailable" "$(rows "SELECT outcome, reason FROM audit_event
 journal=$(journalctl --since "$since" -o cat -u $service -u openseat-studio-pamd.service)
 case "$journal" in *pw-*) fail "a password is in the journal" ;; esac
 
+units() { systemctl list-units --all --plain --no-legend 'openseat-studio-s-*'; }
+for _ in $(seq 60); do
+    [ -n "$(units)" ] || break
+    sleep 1
+done
+is "the units that are left" "" "$(units)"
 systemctl stop $service
 cp -p "$work/studio.toml" $config
 rm -rf "$work"
 echo
-echo "The accounts of the host and of the directory behave. No session ran."
+echo "The accounts of the host and of the directory behave."
