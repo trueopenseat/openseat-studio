@@ -1,22 +1,50 @@
 //! The endpoint that agents dial, and the channels that are open now
 //! (part 23, the server's side).
+//!
+//! [`listener`] has the socket and the HTTP request, [`admission`] decides
+//! who may connect, and [`connection`] is one agent after its upgrade.
 
+mod admission;
+mod connection;
+mod listener;
+mod refusals;
+
+use connection::End;
+use openseat_studio_agent::channel::{self, ChannelStream, Mux};
 use openseat_studio_proxy::{ByteStream, Channels};
 use openseat_studio_store::Store;
-use openseat_studio_types::agent::{AgentFrame, StopOrder, StreamOpen};
+use openseat_studio_types::agent::{AgentFrame, RefusalReason, StopOrder, StreamOpen};
+use openseat_studio_types::audit::NewAuditEvent;
 use openseat_studio_types::config::Config;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::SessionId;
 use openseat_studio_types::launcher::{BoxFuture, Plan};
 use openseat_studio_types::session::Session;
-use openseat_studio_types::time::Clock;
-use std::sync::Arc;
+use openseat_studio_types::time::{Clock, Timestamp};
+use refusals::Refusals;
+use std::collections::HashMap;
+use std::io;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
+
+/// How long the opening of a data stream may take (part 41).
+const OPEN_WAIT: Duration = Duration::from_secs(10);
 
 /// What the lifecycle learns from agents. The endpoint calls it in the order
-/// of the frames of one agent.
+/// of the frames of one agent, and never for two connections of one session
+/// at the same time.
+///
+/// An error from [`Self::connected`] or [`Self::reported`] says that the
+/// event was not taken, and ends the connection: the agent comes back and
+/// reports again. A report that came too late to matter is not an error.
 pub trait Events: Send + Sync {
     /// An agent was admitted. The answer is the session after the change
     /// that this makes, and the plan where the session still waits for one.
+    /// Its channel opens after the answer.
     fn connected(
         &self,
         session: SessionId,
@@ -29,60 +57,255 @@ pub trait Events: Send + Sync {
         generation: u32,
         frame: AgentFrame,
     ) -> BoxFuture<'_, Result<()>>;
-    /// The last channel of a generation ended.
+    /// The channel of a generation ended. It follows every [`Self::connected`],
+    /// also one that failed, unless the endpoint itself was dropped.
     fn disconnected(&self, session: SessionId, generation: u32) -> BoxFuture<'_, Result<()>>;
 }
 
 /// The agents of this server.
 pub struct Agents {
-    #[allow(dead_code)] // The endpoint uses all three.
+    shared: Arc<Shared>,
+}
+
+struct Shared {
     config: Arc<Config>,
-    #[allow(dead_code)]
     store: Arc<dyn Store>,
-    #[allow(dead_code)]
     clock: Arc<dyn Clock>,
+    /// The one connection of each session, from before its upgrade.
+    entries: Mutex<HashMap<SessionId, Entry>>,
+    /// The highest number of a report of each agent process. It outlives
+    /// the connection, because an agent goes on counting.
+    seen: Mutex<HashMap<SessionId, Seen>>,
+    refusals: Mutex<Refusals>,
+    /// Whether [`Agents::shut_down`] was called.
+    ending: watch::Sender<bool>,
+}
+
+struct Entry {
+    generation: u32,
+    orders: mpsc::UnboundedSender<Order>,
+    /// Set while streams can be opened: from `welcome` to the end.
+    open: Option<Open>,
+}
+
+#[derive(Clone)]
+struct Open {
+    mux: Mux,
+    streams: Arc<Semaphore>,
+}
+
+struct Seen {
+    generation: u32,
+    started_at: Timestamp,
+    seq: u64,
+}
+
+/// What the rest of the server asks of a connection.
+enum Order {
+    Stop(StopOrder),
+    Close(End),
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The place of the one connection of a session. Dropping it frees the
+/// place, however the connection ended.
+struct Claim {
+    shared: Arc<Shared>,
+    session: SessionId,
+    orders: mpsc::UnboundedReceiver<Order>,
+}
+
+impl Claim {
+    /// Takes the place, or says `agent.already_connected`.
+    fn take(shared: &Arc<Shared>, session: SessionId, generation: u32) -> Result<Self> {
+        let mut entries = lock(&shared.entries);
+        if entries.contains_key(&session) {
+            return Err(Error::of(ErrorCode::AgentAlreadyConnected));
+        }
+        let (sender, orders) = mpsc::unbounded_channel();
+        let entry = Entry {
+            generation,
+            orders: sender,
+            open: None,
+        };
+        entries.insert(session, entry);
+        Ok(Self {
+            shared: shared.clone(),
+            session,
+            orders,
+        })
+    }
+
+    /// Lets others open streams, or ends that.
+    fn set_open(&self, open: Option<Open>) {
+        if let Some(entry) = lock(&self.shared.entries).get_mut(&self.session) {
+            entry.open = open;
+        }
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        lock(&self.shared.entries).remove(&self.session);
+    }
 }
 
 impl Agents {
     /// No agent is connected at first.
     #[must_use]
-    pub const fn new(config: Arc<Config>, store: Arc<dyn Store>, clock: Arc<dyn Clock>) -> Self {
+    pub fn new(config: Arc<Config>, store: Arc<dyn Store>, clock: Arc<dyn Clock>) -> Self {
         Self {
-            config,
-            store,
-            clock,
+            shared: Arc::new(Shared {
+                config,
+                store,
+                clock,
+                entries: Mutex::default(),
+                seen: Mutex::default(),
+                refusals: Mutex::default(),
+                ending: watch::Sender::new(false),
+            }),
         }
     }
 
-    /// Serves the agent socket while this instance holds the lease.
+    /// Serves the agent socket while this instance holds the lease. It ends
+    /// after [`Self::shut_down`], or with an error where the socket cannot be
+    /// made. Dropping it ends every connection at once and removes the
+    /// socket; [`Events::disconnected`] is not called then.
     pub async fn serve(&self, events: Arc<dyn Events>) -> Result<()> {
-        let _ = events;
-        Err(Error::unfinished("The endpoint of the agents"))
+        listener::serve(&self.shared, &events).await
     }
 
-    /// Whether an agent of the generation is connected.
+    /// Ends [`Self::serve`] in order: no agent is admitted any more, and
+    /// each connected one is told. It does not wait for the end of `serve`,
+    /// which comes within a few seconds.
+    pub fn shut_down(&self) {
+        self.shared.ending.send_replace(true);
+        for entry in lock(&self.shared.entries).values() {
+            // A connection that is ending already needs no order.
+            let _ = entry.orders.send(Order::Close(End::GOING_AWAY));
+        }
+    }
+
+    /// Whether an agent of the generation is connected, from its `welcome`
+    /// to the end of the connection.
     #[must_use]
     pub fn is_connected(&self, session: SessionId, generation: u32) -> bool {
-        let _ = (session, generation);
-        false
+        lock(&self.shared.entries)
+            .get(&session)
+            .is_some_and(|e| e.generation == generation && e.open.is_some())
     }
 
-    /// Asks the product of a session to end.
+    /// Asks the product of a session to end. The order is written before
+    /// anything that is asked later, so a [`Self::revoke`] may follow at once.
     pub async fn stop(&self, session: SessionId, order: StopOrder) -> Result<()> {
-        let _ = (session, order);
-        Err(Error::unfinished("The stop order to an agent"))
+        lock(&self.shared.entries)
+            .get(&session)
+            .filter(|e| e.open.is_some())
+            .and_then(|e| e.orders.send(Order::Stop(order)).ok())
+            .ok_or_else(|| Error::of(ErrorCode::AgentNotConnected))
     }
 
-    /// Closes the channel of a session and revokes its credentials.
+    /// Closes the channel of a session and revokes its credentials. It does
+    /// not wait for the close, so a caller may hold what [`Events`] needs.
     pub async fn revoke(&self, session: SessionId) -> Result<()> {
-        let _ = session;
-        Err(Error::unfinished("The revocation of an agent"))
+        self.end(session, Vec::new(), End::NORMAL).await
+    }
+
+    /// [`Self::revoke`] on the word of an administrator, with the audit
+    /// event of it.
+    pub async fn revoke_by(&self, session: SessionId, event: NewAuditEvent) -> Result<()> {
+        let end = End::refused(ErrorCode::AgentCredentialRevoked);
+        self.end(session, vec![event], end).await
+    }
+
+    async fn end(&self, session: SessionId, events: Vec<NewAuditEvent>, end: End) -> Result<()> {
+        let now = self.shared.clock.now();
+        // The store first: an agent that is admitted at this moment reads
+        // its credential once more after it has its entry.
+        self.shared
+            .store
+            .revoke_agent_credentials(session, events, now)
+            .await?;
+        if let Some(entry) = lock(&self.shared.entries).get_mut(&session) {
+            entry.open = None;
+            let _ = entry.orders.send(Order::Close(end));
+        }
+        lock(&self.shared.seen).remove(&session);
+        Ok(())
+    }
+
+    async fn open_stream(&self, session: SessionId, open: StreamOpen) -> Result<Counted> {
+        let not_connected = || Error::of(ErrorCode::AgentNotConnected);
+        let (channel, orders) = lock(&self.shared.entries)
+            .get(&session)
+            .and_then(|e| Some((e.open.clone()?, e.orders.clone())))
+            .ok_or_else(not_connected)?;
+        // Counted here too: the agent refuses the stream above the limit,
+        // but yamux would end the whole connection some way above it.
+        let permit = channel.streams.try_acquire_owned().map_err(|_| {
+            Error::of(ErrorCode::AgentStreamRefused)
+                .with("reason", RefusalReason::LimitReached.as_str())
+        })?;
+        let opened = tokio::time::timeout(OPEN_WAIT, channel::open_stream(&channel.mux, &open));
+        match opened.await {
+            Ok(Ok(stream)) => Ok(Counted {
+                stream,
+                _permit: permit,
+            }),
+            Ok(Err(error)) if error.code == ErrorCode::AgentProtocolError => {
+                let _ = orders.send(Order::Close(error.into()));
+                Err(not_connected())
+            }
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(not_connected()),
+        }
     }
 }
 
 impl Channels for Agents {
-    fn open(&self, _: SessionId, _: StreamOpen) -> BoxFuture<'_, Result<Box<dyn ByteStream>>> {
-        // No endpoint admits an agent yet, so none is connected.
-        Box::pin(async { Err(Error::of(ErrorCode::AgentNotConnected)) })
+    fn open(
+        &self,
+        session: SessionId,
+        open: StreamOpen,
+    ) -> BoxFuture<'_, Result<Box<dyn ByteStream>>> {
+        Box::pin(async move {
+            let stream = self.open_stream(session, open).await?;
+            Ok(Box::new(stream) as Box<dyn ByteStream>)
+        })
+    }
+}
+
+/// A data stream that counts towards `agent.max_streams` until it is dropped.
+struct Counted {
+    stream: ChannelStream,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl AsyncRead for Counted {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Counted {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
