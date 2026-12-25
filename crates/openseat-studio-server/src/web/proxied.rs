@@ -8,7 +8,7 @@ use openseat_studio_auth::{Origin, SignedIn, kept_name};
 use openseat_studio_types::config::{NameFrom, ProxyHeader};
 use openseat_studio_types::error::Result;
 use openseat_studio_types::identity::{ExternalIdentity, SignInMethod};
-use openseat_studio_types::names::{PROXY_SECRET_HEADER, SESSION_COOKIE};
+use openseat_studio_types::names::{PROXY_SECRET_HEADER, SESSION_COOKIE, UNATTENDED_HEADER};
 
 /// The longest name of a person, in bytes.
 const MAX_USER: usize = 255;
@@ -62,9 +62,10 @@ pub async fn sign_in(
         person
     });
     let shown = cookie(headers, SESSION_COOKIE).ok().flatten();
+    let used = !headers.contains_key(UNATTENDED_HEADER);
     let done = app
         .auth
-        .sign_in_proxied(person, shown.as_ref(), origin)
+        .sign_in_proxied(person, shown.as_ref(), used, origin)
         .await?;
     if let Some(done) = &done {
         replace_cookie(headers, done);

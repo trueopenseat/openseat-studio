@@ -2,7 +2,7 @@
 #![allow(dead_code)] // Each test file uses a part of it.
 
 pub mod idp;
-pub mod web;
+pub mod visitor;
 
 use openseat_studio_auth::identity::{Accounts, ChildLookup};
 use openseat_studio_auth::users::{By, NewUser};

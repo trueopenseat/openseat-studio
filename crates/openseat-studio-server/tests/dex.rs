@@ -11,7 +11,7 @@
 mod common;
 
 use common::idp::{secret_file, with_auth};
-use common::web::Web;
+use common::visitor::Web;
 use common::{Reply, Studio, browser};
 use openseat_studio_types::audit::Outcome;
 use openseat_studio_types::identity::SignInMethod;

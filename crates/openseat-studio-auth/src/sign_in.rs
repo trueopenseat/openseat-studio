@@ -375,15 +375,17 @@ impl Auth {
 
     /// Takes over what the authenticating proxy says with a request under a
     /// live sign-in session: the groups at once, and the time of the check
-    /// once in a minute. The roles stay as they are (SIGN-15).
+    /// once in a minute. The roles stay as they are (SIGN-15). A request that
+    /// nobody made is no `used` sign-in and moves no time.
     pub(crate) async fn follow_proxy(
         &self,
         mut session: SignInSession,
         groups: Vec<String>,
+        used: bool,
     ) -> Result<()> {
         let now = self.clock.now();
         let old = |at: Timestamp| now.seconds() - at.seconds() >= TOUCH_SECS;
-        let touch = old(session.auth_time) || old(session.last_active_at);
+        let touch = used && (old(session.auth_time) || old(session.last_active_at));
         if !touch && session.groups == groups {
             return Ok(());
         }

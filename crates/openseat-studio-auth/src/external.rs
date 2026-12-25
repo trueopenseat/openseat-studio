@@ -338,11 +338,13 @@ impl Auth {
 
     /// Signs in whom the authenticating proxy names (SIGN-06). `None` as the
     /// person is a header that breaks its rule. `None` as the answer is a
-    /// live sign-in session of the same person, which goes on.
+    /// live sign-in session of the same person, which goes on. `used` is
+    /// whether a person made the request.
     pub async fn sign_in_proxied(
         &self,
         person: Option<ExternalIdentity>,
         cookie: Option<&Secret>,
+        used: bool,
         origin: Origin,
     ) -> Result<Option<SignedIn>> {
         let Some(mut person) = person else {
@@ -360,7 +362,7 @@ impl Auth {
             && let Some((session, holder)) = self.live(cookie).await?
             && holder.id == user.id
         {
-            self.follow_proxy(session, person.groups).await?;
+            self.follow_proxy(session, person.groups, used).await?;
             return Ok(None);
         }
         let browser = Browser {

@@ -5,14 +5,14 @@
 mod common;
 
 use common::idp::{secret_file, with_auth};
-use common::web::Web;
+use common::visitor::Web;
 use common::{Studio, browser, program};
 use openseat_studio_auth::{By, NewUser};
 use openseat_studio_types::audit::Outcome;
 use openseat_studio_types::authz::Scope;
 use openseat_studio_types::config::Config;
 use openseat_studio_types::identity::SignInMethod;
-use openseat_studio_types::names::SESSION_COOKIE;
+use openseat_studio_types::names::{SESSION_COOKIE, UNATTENDED_HEADER};
 use openseat_studio_types::secret::{Secret, SecretHash};
 use serde_json::json;
 use std::time::Duration;
@@ -257,6 +257,11 @@ async fn a_request_of_the_proxy_is_a_fresh_check() {
     web.get("/").await;
     assert_eq!(row().await.auth_time, made.auth_time);
     studio.time.advance(Duration::from_secs(1));
+    // A page that reads itself again moves nothing.
+    web.headers.push((UNATTENDED_HEADER, "1".to_owned()));
+    assert_eq!(web.get("/").await.status, 200);
+    assert_eq!(row().await.expires_at, made.expires_at);
+    web.headers.pop();
     web.get("/").await;
     let later = row().await;
     assert_eq!(

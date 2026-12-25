@@ -6,7 +6,7 @@
 mod common;
 
 use common::idp::{Idp, Instead, Signature, with_oauth2, with_provider};
-use common::web::Web;
+use common::visitor::Web;
 use common::{Person, Studio, browser};
 use openseat_studio_auth::{By, NewUser};
 use openseat_studio_types::audit::{AuditEvent, Outcome};
