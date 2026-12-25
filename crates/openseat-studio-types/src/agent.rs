@@ -131,6 +131,27 @@ pub struct Welcome {
     /// Without the member the agent takes the careful reading.
     #[serde(default = "yes")]
     pub shared_loopback: bool,
+    /// What the SSH server of the agent follows. Absent where SSH is refused,
+    /// and then the agent opens no such stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshRules>,
+}
+
+/// The rules of the SSH server of an agent (SSH-02, SSH-03).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshRules {
+    /// The one user name that is let in, compared as it stands.
+    pub user: String,
+    /// Whether the key agent of the client may be forwarded.
+    pub agent_forwarding: bool,
+    /// Whether a channel may lead to a listener of the session.
+    pub allow_direct_tcpip: bool,
+    /// The most channels of one connection.
+    pub max_channels: u32,
+    /// How long a client may take to sign in.
+    pub auth_timeout: Duration,
+    /// How long a connection may carry nothing in its channels.
+    pub idle_timeout: Option<Duration>,
 }
 
 const fn yes() -> bool {
@@ -284,6 +305,47 @@ pub struct Close {
     pub reason: String,
 }
 
+/// The public host key of the generation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshHostKey {
+    /// The number of the report.
+    pub seq: u64,
+    /// The key as one line, `ssh-ed25519 <base64>`.
+    pub public_key: String,
+}
+
+/// The longest name in an [`SshEvent`], in characters.
+pub const MAX_SSH_USER: usize = 64;
+
+/// What happened on an SSH connection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshEvent {
+    /// The number of the report.
+    pub seq: u64,
+    /// The request id of the stream.
+    pub request_id: RequestId,
+    /// What it was.
+    pub event: SshHappened,
+    /// The code of a refusal.
+    pub code: Option<ErrorCode>,
+    /// The kind of channel or request that was refused.
+    pub channel: Option<String>,
+    /// The user name that the client gave, cut at [`MAX_SSH_USER`].
+    pub ssh_user: Option<String>,
+}
+
+/// The kinds of an [`SshEvent`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshHappened {
+    /// The client signed in.
+    Authenticated,
+    /// The connection or a channel of it was refused.
+    Refused,
+    /// The connection ended.
+    Closed,
+}
+
 /// A frame from the agent to the server.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -298,6 +360,8 @@ pub enum AgentFrame {
     Exit(ExitReport),
     Heartbeat(Seq),
     CredentialAck {},
+    SshHostKey(SshHostKey),
+    SshEvent(SshEvent),
     Close(Close),
 }
 
@@ -312,6 +376,8 @@ impl AgentFrame {
         "exit",
         "heartbeat",
         "credential_ack",
+        "ssh_host_key",
+        "ssh_event",
         "close",
     ];
 
@@ -326,6 +392,8 @@ impl AgentFrame {
             Self::Log(r) => Some(r.seq),
             Self::Exit(r) => Some(r.seq),
             Self::Heartbeat(r) => Some(r.seq),
+            Self::SshHostKey(r) => Some(r.seq),
+            Self::SshEvent(r) => Some(r.seq),
             Self::Hello(_) | Self::CredentialAck {} | Self::Close(_) => None,
         }
     }
@@ -434,11 +502,8 @@ pub enum StreamTarget {
         /// Whether to go on.
         follow: bool,
     },
-    /// The SSH server of the agent. Stage 3.
-    Ssh {
-        /// The key of the client.
-        client_public_key: String,
-    },
+    /// The SSH server of the agent.
+    Ssh {},
 }
 
 /// The target of a `pty` stream.
@@ -785,6 +850,7 @@ mod tests {
             "an unknown loopback is taken as shared"
         );
         assert!(welcome.credential.is_none());
+        assert!(welcome.ssh.is_none(), "SSH is offered in so many words");
     }
 
     #[test]
@@ -870,6 +936,9 @@ mod tests {
                 .target,
             StreamTarget::Pty(PtyTarget::Resize { .. })
         ));
+        // The SSH server takes no argument.
+        assert_eq!(read("ssh", json!({})).unwrap().target, StreamTarget::Ssh {});
+        assert_eq!(read("ssh", Value::Null), Err(RefusalReason::BadTarget));
         assert_eq!(read("udp", json!({})), Err(RefusalReason::KindUnsupported));
         assert_eq!(
             read("tcp", json!({"host": "::1"})),

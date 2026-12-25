@@ -568,9 +568,8 @@ async fn streams_lead_to_the_session_and_nowhere_else() {
         channel.refusal(unix(&host.dir.join("none"))).await,
         "connect_failed"
     );
-    let ssh = StreamTarget::Ssh {
-        client_public_key: "ssh-ed25519 AAAA".into(),
-    };
+    // This server offers no SSH.
+    let ssh = StreamTarget::Ssh {};
     assert_eq!(channel.refusal(ssh).await, "connect_failed");
 }
 

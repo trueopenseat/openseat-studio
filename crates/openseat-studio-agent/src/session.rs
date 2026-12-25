@@ -8,6 +8,7 @@ use crate::bootstrap::Places;
 use crate::http::Injection;
 use crate::logs::Ring;
 use crate::processes::{Children, end_all, signal_of};
+use crate::ssh::HostKey;
 use crate::streams::Traffic;
 use crate::{link, product};
 use openseat_studio_types::agent::{BootstrapFile, ExitReason};
@@ -77,6 +78,8 @@ pub(crate) struct Agent {
     /// The output of the product.
     pub output: Ring,
     pub children: Children,
+    /// The key of the SSH server.
+    pub host_key: HostKey,
     pub accepted: OnceLock<Accepted>,
     pub phase: watch::Sender<Phase>,
     /// Whether the product was ready at any time.
@@ -154,6 +157,7 @@ pub async fn run(start: Start) -> Result<u8> {
         lines,
         output: Ring::default(),
         children: Children::default(),
+        host_key: HostKey::generate()?,
         accepted: OnceLock::new(),
         phase: watch::Sender::new(Phase::Starting),
         was_ready: watch::Sender::new(false),

@@ -184,7 +184,6 @@ fn a_part_of_a_later_stage_is_refused_by_name() {
         ("[auth]\nmethods = [\"local\", \"saml\"]", 6),
         ("[auth]\nmethods = [\"ldap\"]", 6),
         ("[telemetry]\notlp_endpoint = \"http://localhost:4317\"", 6),
-        ("[ssh]\nagent_forwarding = true", 3),
         ("[repositories]\nenabled = true", 5),
         ("[agent]\nurl = \"https://studio.example.com\"", 4),
         (
@@ -200,6 +199,36 @@ fn a_part_of_a_later_stage_is_refused_by_name() {
         let (code, text) = only(more);
         assert_eq!(code, ErrorCode::ConfigBadValue, "{more}");
         assert!(text.contains(&format!("stage {stage}")), "{more}: {text}");
+    }
+}
+
+#[test]
+fn the_ssh_section_is_read_and_has_ranges() {
+    let read = |more: &str| Config::parse(&format!("{BASE}{more}")).unwrap();
+    let ssh = read("").ssh;
+    assert!(ssh.enabled && ssh.allow_direct_tcpip && !ssh.agent_forwarding);
+    assert_eq!(ssh.max_connections_per_session, 8);
+    assert_eq!(ssh.max_channels_per_connection, 32);
+    assert_eq!(ssh.auth_timeout.millis(), 30_000);
+    assert_eq!(ssh.idle_timeout, None);
+    assert!(!read("[ssh]\nenabled = false").offers_ssh());
+    for more in [
+        "max_connections_per_session = 0",
+        "max_connections_per_session = 257",
+        "max_channels_per_connection = 1025",
+        "auth_timeout = \"500ms\"",
+        "auth_timeout = \"11m\"",
+    ] {
+        assert_eq!(only(&format!("[ssh]\n{more}")).0, ErrorCode::ConfigBadValue);
+    }
+}
+
+/// AT-SSHX-01-8: there is one SSH server, so no key chooses another.
+#[test]
+fn no_key_chooses_another_ssh_server() {
+    for value in ["agent", "anything"] {
+        let (code, _) = only(&format!("[ssh]\nserver_form = \"{value}\""));
+        assert_eq!(code, ErrorCode::ConfigUnknownKey);
     }
 }
 

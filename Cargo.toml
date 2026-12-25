@@ -54,6 +54,10 @@ nonstick = { version = "=0.1.2", default-features = false, features = ["link"] }
 pty-process = { version = "0.5", features = ["async"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
+# The SSH server of the agent. An older one stops every channel beside a
+# program that does not read.
+russh = { version = "=0.67.1", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem"] }
+russh-sftp = { version = "4.0", features = ["raw-string"] }
 rustix = { version = "1", features = ["fs", "process", "net", "pty", "termios"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde = { version = "1", features = ["derive"] }

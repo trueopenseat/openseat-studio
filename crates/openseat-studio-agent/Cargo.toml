@@ -16,6 +16,8 @@ session = [
     "dep:httparse",
     "dep:openseat-shim",
     "dep:pty-process",
+    "dep:russh",
+    "dep:russh-sftp",
     "dep:rustix",
     "dep:serde",
     "dep:serde_json",
@@ -39,6 +41,8 @@ yamux.workspace = true
 httparse = { workspace = true, optional = true }
 openseat-shim = { workspace = true, optional = true }
 pty-process = { workspace = true, optional = true }
+russh = { workspace = true, optional = true }
+russh-sftp = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

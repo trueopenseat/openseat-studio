@@ -41,11 +41,25 @@ impl Drop for Listed<'_> {
     }
 }
 
-fn is_term(text: &str) -> bool {
+/// Whether a name can be the type of a terminal.
+pub(crate) fn is_term(text: &str) -> bool {
     (1..=64).contains(&text.len())
         && text
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"+-._".contains(&b))
+}
+
+/// The shell of the person.
+pub(crate) fn login_shell() -> PathBuf {
+    std::env::var_os("SHELL")
+        .map(PathBuf::from)
+        .filter(|s| s.is_absolute())
+        .unwrap_or_else(|| "/bin/sh".into())
+}
+
+/// The home directory of the person.
+pub(crate) fn home() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from)
 }
 
 impl Terminal {
@@ -99,7 +113,7 @@ impl Terminal {
         let _listed = Listed(agent, id);
         accept(&mut stream).await?;
         let (mut from_shell, mut to_shell) = pty.split();
-        let (mut from_server, mut to_server) = tokio::io::split(Noted(stream, &agent.traffic));
+        let (mut from_server, mut to_server) = tokio::io::split(Noted(stream, agent));
         let input = async {
             let mut buffer = [0; 4096];
             loop {
@@ -138,19 +152,15 @@ fn start(rows: u16, cols: u16, term: &str, id: RequestId) -> io::Result<(Termina
     pty.resize(Size::new(rows, cols))
         .map_err(io::Error::other)?;
     let control = pty.as_fd().try_clone_to_owned()?;
-    let shell = std::env::var_os("SHELL")
-        .map(PathBuf::from)
-        .filter(|s| s.is_absolute())
-        .unwrap_or_else(|| "/bin/sh".into());
+    let shell = login_shell();
     // A leading hyphen in its own name makes a shell a login shell.
     let mut name = std::ffi::OsString::from("-");
     name.push(shell.file_name().unwrap_or_default());
-    let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
     let command = Command::new(&shell)
         .arg0(name)
         .env_remove(BOOTSTRAP_ENV)
         .env("TERM", term)
-        .current_dir(home);
+        .current_dir(home());
     let shell = first_to_go(|| command.spawn(pts).map_err(io::Error::other))?;
     Ok((Terminal { pty, shell, id }, control))
 }

@@ -31,6 +31,8 @@ pub mod session;
 #[cfg(feature = "session")]
 mod sockets;
 #[cfg(feature = "session")]
+mod ssh;
+#[cfg(feature = "session")]
 mod streams;
 #[cfg(feature = "session")]
 mod terminal;

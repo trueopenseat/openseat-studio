@@ -8,10 +8,11 @@ use crate::channel::{
 };
 use crate::product::{self, CREDENTIAL_FILE};
 use crate::session::{Accepted, Agent, Phase};
-use crate::{bootstrap, files, processes, streams};
+use crate::{bootstrap, files, processes, ssh, streams};
 use openseat_studio_types::agent::{
     self, AgentFrame, AgentLogSource, AgentLogStream, Close, Credential, Dial, ExitReport, Hello,
-    LogReport, MAX_LOG_FRAME, MAX_STREAMS, ReadyReport, Seq, ServerFrame, StopOrder, Welcome,
+    LogReport, MAX_LOG_FRAME, MAX_STREAMS, ReadyReport, Seq, ServerFrame, SshHostKey, StopOrder,
+    Welcome,
     close,
 };
 use openseat_studio_types::error::{Error, ErrorCode, Result};
@@ -330,6 +331,12 @@ impl Link {
         }
         let (reader, writer) = tokio::io::split(control);
         let (send, to_send) = mpsc::unbounded_channel();
+        if welcome.ssh.is_some() {
+            let _ = send.send(Out::Report(AgentFrame::SshHostKey(SshHostKey {
+                seq: 0,
+                public_key: agent.host_key.public.clone(),
+            })));
+        }
         let mut good = false;
         let mut writing = std::pin::pin!(write(agent, writer, to_send, &welcome));
         let ended = {
@@ -337,7 +344,7 @@ impl Link {
             tokio::select! {
                 end = read(agent, reader, &welcome, &send, held, &mut good) => end,
                 _ = &mut writing => Reading::End(LOST),
-                () = accept(agent, &mut inbound, &welcome) => Reading::End(LOST),
+                () = accept(agent, &mut inbound, &welcome, &send) => Reading::End(LOST),
                 () = activity::report(agent, &welcome, &send) => Reading::End(LOST),
                 () = activity::ports(agent, &welcome, &send) => Reading::End(LOST),
                 _ = finished.wait_for(|f| *f) =>
@@ -455,17 +462,28 @@ fn stop(agent: &Agent, order: &StopOrder) {
 }
 
 /// Takes the streams that the server opens.
-async fn accept(agent: &Arc<Agent>, inbound: &mut Inbound, welcome: &Welcome) {
+async fn accept(
+    agent: &Arc<Agent>,
+    inbound: &mut Inbound,
+    welcome: &Welcome,
+    send: &mpsc::UnboundedSender<Out>,
+) {
     let limit = usize::try_from(welcome.limits.max_streams).unwrap_or(usize::MAX);
-    let places = Arc::new(Semaphore::new(limit.min(Semaphore::MAX_PERMITS)));
+    let terms = Arc::new(streams::Terms {
+        places: Semaphore::new(limit.min(Semaphore::MAX_PERMITS)),
+        shared_loopback: welcome.shared_loopback,
+        ssh: welcome.ssh.clone().map(|rules| ssh::Offer {
+            rules: Arc::new(rules),
+            shared_loopback: welcome.shared_loopback,
+            reports: send.clone(),
+        }),
+    });
     while let Some(stream) = inbound.recv().await {
-        let serving = streams::serve(
+        tokio::spawn(streams::serve(
             Arc::clone(agent),
             stream,
-            Arc::clone(&places),
-            welcome.shared_loopback,
-        );
-        tokio::spawn(serving);
+            Arc::clone(&terms),
+        ));
     }
 }
 
@@ -572,6 +590,8 @@ async fn send(
         | AgentFrame::Heartbeat(Seq { seq }) => *seq = next,
         AgentFrame::Activity(report) => report.seq = next,
         AgentFrame::Ports(report) => report.seq = next,
+        AgentFrame::SshHostKey(report) => report.seq = next,
+        AgentFrame::SshEvent(report) => report.seq = next,
         AgentFrame::Hello(_) | AgentFrame::CredentialAck {} | AgentFrame::Close(_) => {}
     }
     write_control(control, &frame).await

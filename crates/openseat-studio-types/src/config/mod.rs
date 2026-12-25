@@ -47,6 +47,7 @@ pub struct Config {
     pub limits: Limits,
     pub idle: Idle,
     pub sharing: Sharing,
+    pub ssh: Ssh,
     pub retention: Retention,
 }
 
@@ -64,6 +65,20 @@ pub struct Idle {
     pub keep_alive_max_steps: u32,
     /// Of one processor.
     pub cpu_busy_percent: u32,
+}
+
+/// `[ssh]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct Ssh {
+    pub enabled: bool,
+    pub agent_forwarding: bool,
+    pub allow_direct_tcpip: bool,
+    pub max_connections_per_session: u32,
+    pub max_channels_per_connection: u32,
+    pub auth_timeout: Duration,
+    /// Without it a connection may be silent for as long as it wants.
+    pub idle_timeout: Option<Duration>,
 }
 
 /// `[server]`.
@@ -320,6 +335,15 @@ impl Config {
                 cpu_busy_percent: d.number("idle.cpu_busy_percent"),
             },
             sharing: sharing(&mut d),
+            ssh: Ssh {
+                enabled: d.flag("ssh.enabled"),
+                agent_forwarding: d.flag("ssh.agent_forwarding"),
+                allow_direct_tcpip: d.flag("ssh.allow_direct_tcpip"),
+                max_connections_per_session: d.number("ssh.max_connections_per_session"),
+                max_channels_per_connection: d.number("ssh.max_channels_per_connection"),
+                auth_timeout: d.span("ssh.auth_timeout"),
+                idle_timeout: d.opt_span("ssh.idle_timeout"),
+            },
             retention: Retention {
                 audit: d.span("retention.audit"),
                 audit_hold: d.flag("retention.audit_hold"),
@@ -386,6 +410,13 @@ impl Config {
             )
         });
         server.chain(content).chain(auth).chain(header).collect()
+    }
+
+    /// Whether a session can be reached over SSH: the operator allows it, and
+    /// session content has origins of its own (SSH-02, checks 1 and 2).
+    #[must_use]
+    pub fn offers_ssh(&self) -> bool {
+        self.ssh.enabled && self.content.level != Level::Path
     }
 
     /// The settings that weaken a protection, for the warnings of `serve` and

@@ -10,7 +10,7 @@ use crate::authz::Access;
 pub const STAGE: u8 = 2;
 
 /// The operations of the next stage that this build has already.
-const AHEAD: &[&str] = &["port.list", "port.share", "port.unshare"];
+const AHEAD: &[&str] = &["port.list", "port.share", "port.unshare", "ssh.connect"];
 
 /// An HTTP method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

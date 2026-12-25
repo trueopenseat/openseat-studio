@@ -356,6 +356,7 @@ pub fn welcome(first: bool) -> Welcome {
         },
         server_time: SystemClock.now(),
         shared_loopback: true,
+        ssh: None,
     }
 }
 

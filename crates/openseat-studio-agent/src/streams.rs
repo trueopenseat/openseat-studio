@@ -9,7 +9,7 @@ use crate::logs::Ring;
 use crate::product::{self, Io};
 use crate::session::Agent;
 use crate::sockets::Tables;
-use crate::terminal;
+use crate::{ssh, terminal};
 use openseat_studio_types::agent::{
     LogRing, RefusalReason, StreamOpen, StreamResult, StreamTarget,
 };
@@ -19,6 +19,7 @@ use openseat_studio_types::names::PRODUCT_SOCKET;
 use openseat_studio_types::time::{Clock, SystemClock, Timestamp};
 use std::io;
 use std::net::IpAddr;
+use std::ops::Deref;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -95,10 +96,11 @@ impl Drop for Open<'_> {
     }
 }
 
-/// A stream that notes when bytes cross it.
-pub(crate) struct Noted<'a, S>(pub S, pub &'a Traffic);
+/// A stream that notes when bytes cross it. The agent is a reference or an
+/// `Arc`.
+pub(crate) struct Noted<S, A>(pub S, pub A);
 
-impl<S: AsyncRead + Unpin> AsyncRead for Noted<'_, S> {
+impl<S: AsyncRead + Unpin, A: Deref<Target = Agent> + Unpin> AsyncRead for Noted<S, A> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -107,13 +109,13 @@ impl<S: AsyncRead + Unpin> AsyncRead for Noted<'_, S> {
         let before = buf.filled().len();
         let polled = Pin::new(&mut self.0).poll_read(cx, buf);
         if buf.filled().len() > before {
-            self.1.note();
+            self.1.traffic.note();
         }
         polled
     }
 }
 
-impl<S: AsyncWrite + Unpin> AsyncWrite for Noted<'_, S> {
+impl<S: AsyncWrite + Unpin, A: Deref<Target = Agent> + Unpin> AsyncWrite for Noted<S, A> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -121,7 +123,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Noted<'_, S> {
     ) -> Poll<io::Result<usize>> {
         let polled = Pin::new(&mut self.0).poll_write(cx, buf);
         if matches!(polled, Poll::Ready(Ok(n)) if n > 0) {
-            self.1.note();
+            self.1.traffic.note();
         }
         polled
     }
@@ -135,19 +137,23 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Noted<'_, S> {
     }
 }
 
+/// What holds for every stream of one connection.
+pub(crate) struct Terms {
+    pub places: Semaphore,
+    /// Whether other accounts share the loopback address.
+    pub shared_loopback: bool,
+    /// Without it there is no SSH.
+    pub ssh: Option<ssh::Offer>,
+}
+
 /// Serves one stream of the server to its end. A stream that fails is reset
 /// by its drop and says nothing about the others.
-pub(crate) async fn serve(
-    agent: Arc<Agent>,
-    mut stream: ChannelStream,
-    places: Arc<Semaphore>,
-    shared_loopback: bool,
-) {
+pub(crate) async fn serve(agent: Arc<Agent>, mut stream: ChannelStream, terms: Arc<Terms>) {
     let _open = Open::new(&agent.traffic);
     let Ok(Ok(body)) = timeout(OPEN_WAIT, read_body(&mut stream)).await else {
         return;
     };
-    let _place = match timeout(PLACE_WAIT, places.acquire_owned()).await {
+    let _place = match timeout(PLACE_WAIT, terms.places.acquire()).await {
         Ok(Ok(place)) => place,
         _ => return refuse(stream, RefusalReason::LimitReached).await,
     };
@@ -173,7 +179,17 @@ pub(crate) async fn serve(
             Ok(None) => finish(stream).await,
             Err(reason) => return refuse(stream, reason).await,
         },
-        target => match open_local(&agent, target, shared_loopback).await {
+        StreamTarget::Ssh {} => match terms.ssh.clone() {
+            Some(offer) => match accept(&mut stream).await {
+                Ok(()) => {
+                    ssh::serve(&agent, offer, request_id, stream).await;
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            },
+            None => return refuse(stream, RefusalReason::ConnectFailed).await,
+        },
+        target => match open_local(&agent, target, terms.shared_loopback).await {
             Ok(local) => relay(&agent, stream, local).await,
             Err(reason) => {
                 tracing::info!(%request_id, reason = reason.as_str(), "A stream was refused.");
@@ -234,19 +250,7 @@ async fn open_local(
                 "::1" => std::net::Ipv6Addr::LOCALHOST.into(),
                 _ => return Err(RefusalReason::TargetNotAllowed),
             };
-            if shared_loopback {
-                may_reach(address, port, agent.uid)?;
-            }
-            let io = TcpStream::connect((address, port))
-                .await
-                .map_err(|_| RefusalReason::ConnectFailed)?;
-            // The port could have changed hands before the connection.
-            if shared_loopback {
-                may_reach(address, port, agent.uid)?;
-            }
-            // Keystrokes and small answers must not wait for more bytes.
-            io.set_nodelay(true)
-                .map_err(|_| RefusalReason::ConnectFailed)?;
+            let io = reach(address, port, shared_loopback, agent.uid).await?;
             Ok(Local {
                 io: Box::new(io),
                 is_product: matches!(listen, Some(Listen::Port(p)) if *p == port)
@@ -290,14 +294,37 @@ async fn open_local(
                 Err(_) => Err(RefusalReason::ConnectFailed),
             }
         }
-        // `welcome` offers no SSH before stage 3.
-        StreamTarget::Ssh { .. } => Err(RefusalReason::ConnectFailed),
-        StreamTarget::Pty(_) | StreamTarget::Log { .. } => Err(RefusalReason::BadTarget),
+        StreamTarget::Ssh {} | StreamTarget::Pty(_) | StreamTarget::Log { .. } => {
+            Err(RefusalReason::BadTarget)
+        }
     }
 }
 
 fn is_same(path: &Path, real: &Path) -> bool {
     path.canonicalize().is_ok_and(|p| p == real)
+}
+
+/// Connects to a port of the session on a loopback address.
+pub(crate) async fn reach(
+    address: IpAddr,
+    port: u16,
+    shared_loopback: bool,
+    uid: u32,
+) -> std::result::Result<TcpStream, RefusalReason> {
+    if shared_loopback {
+        may_reach(address, port, uid)?;
+    }
+    let io = TcpStream::connect((address, port))
+        .await
+        .map_err(|_| RefusalReason::ConnectFailed)?;
+    // The port could have changed hands before the connection.
+    if shared_loopback {
+        may_reach(address, port, uid)?;
+    }
+    // Keystrokes and small answers must not wait for more bytes.
+    io.set_nodelay(true)
+        .map_err(|_| RefusalReason::ConnectFailed)?;
+    Ok(io)
 }
 
 /// Whether only listeners of this account can answer on the address. The
@@ -328,7 +355,7 @@ async fn relay(agent: &Agent, mut stream: ChannelStream, local: Local) -> io::Re
         _ => None,
     };
     accept(&mut stream).await?;
-    let mut stream = Noted(stream, &agent.traffic);
+    let mut stream = Noted(stream, agent);
     let mut io = local.io;
     match injection {
         Some(injection) => http::bridge(stream, io, injection).await,
