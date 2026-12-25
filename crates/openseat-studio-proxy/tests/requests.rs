@@ -500,6 +500,48 @@ async fn a_silent_product_is_given_up_after_thirty_seconds() {
     .await;
 }
 
+/// A body that never arrives: without a right it is not waited for, and with
+/// one it is given up after a time.
+#[tokio::test]
+async fn a_body_that_never_arrives_is_given_up() {
+    let (studio, _, session, cookie) = opened().await;
+    let clock = Hold::clock();
+    let begin = |cookie: &str| {
+        let head = format!(
+            "POST / HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nCookie: {cookie}\r\n\
+             Content-Length: 100\r\n\r\nfirst",
+            session.host(),
+            session.origin()
+        );
+        let addr = studio.addr;
+        async move {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream.write_all(head.as_bytes()).await.unwrap();
+            stream
+        }
+    };
+    let mut raw = Vec::new();
+    let mut stream = begin("a=1").await;
+    // The clock stands still: this answer waits for nothing.
+    stream.read_to_end(&mut raw).await.unwrap();
+    parse_reply(&raw).assert(403, "access.denied");
+    assert!(studio.product.opened.lock().unwrap().is_empty());
+
+    let mut stream = begin(&cookie).await;
+    let open = || studio.product.open.load(Ordering::SeqCst);
+    eventually("the stream opens", || open() == 1).await;
+    clock.pass(20).await;
+    // Bytes that move give it more time.
+    stream.write_all(b"more").await.unwrap();
+    clock.pass(20).await;
+    assert_eq!(open(), 1);
+    clock.pass(12).await;
+    raw.clear();
+    stream.read_to_end(&mut raw).await.unwrap();
+    parse_reply(&raw).assert(502, "agent.stream_refused");
+    eventually("the stream ends", || open() == 0).await;
+}
+
 /// A product that ends before or within its answer.
 #[tokio::test]
 async fn a_broken_answer_is_never_a_whole_one() {
