@@ -576,11 +576,15 @@ impl SignIns for SqliteStore {
         &self,
         user: UserId,
         reason: String,
+        by: Option<Proof>,
         events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<u32>> {
         Box::pin(async move {
             let mut tx = self.begin().await?;
+            if let Some(by) = &by {
+                still_admitted(&mut tx, by, now).await?;
+            }
             let mut written = Events::new();
             let cause = events.first();
             let count =

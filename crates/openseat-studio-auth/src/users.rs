@@ -60,7 +60,7 @@ impl By {
 
     /// What the store judges again: nothing for a command of the server host.
     /// A request without it is a mistake of the caller, and changes nothing.
-    fn proof(&self) -> Result<Option<Proof>> {
+    pub(crate) fn proof(&self) -> Result<Option<Proof>> {
         if self.origin.is_some() && self.proof.is_none() {
             tracing::error!("a change of a user without what the person showed");
             return Err(Error::of(ErrorCode::InternalUnexpected));

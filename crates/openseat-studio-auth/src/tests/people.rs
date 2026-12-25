@@ -1,6 +1,10 @@
 //! AT-ACCS-01, and what an administrator does with users.
 
 use super::*;
+use crate::identity::{Accounts, Clearer, Lookup};
+use openseat_studio_store::model::IdentityPin;
+use openseat_studio_types::identity::{Account, IdentitySource, LookupAnswer};
+use openseat_studio_types::launcher::BoxFuture;
 
 /// What a method of stage 2 reports about a person.
 fn external(key: &str, groups: &[&str]) -> ExternalIdentity {
@@ -280,6 +284,7 @@ async fn an_ended_administrator_changes_no_user() {
         .unwrap();
     let identity = auth.store.login_identities(ana).await.unwrap()[0].id;
     let users = "SELECT COUNT(*) + SUM(row_version) FROM users";
+    let of_ana = studio.sign_in("ana").await.cookie;
     let before = studio.count(users).await;
     for (who, refusal) in [
         (&signed_out, ErrorCode::AuthSessionExpired),
@@ -304,12 +309,77 @@ async fn an_ended_administrator_changes_no_user() {
             code(auth.unlink_identity(ana, identity, by()).await),
             code(auth.reset_password(ana, by()).await),
             code(auth.delete_user(ana, by()).await),
+            code(auth.end_sign_ins(ana, by()).await),
         ];
-        assert_eq!(refusals, [refusal; 9]);
+        assert_eq!(refusals, [refusal; 10]);
     }
     assert_eq!(studio.count(users).await, before);
-    studio.sign_in("ana").await;
+    assert!(!studio.is_out(&of_ana).await);
     // An actor without what they showed is a mistake of the caller.
     let bare = auth.disable_user(ana, By::user(eve, here())).await;
     assert_eq!(code(bare), ErrorCode::InternalUnexpected);
+}
+
+/// The same for the token and the host account of another person, which only a
+/// browser takes away.
+#[tokio::test]
+async fn an_ended_administrator_revokes_no_token_and_clears_no_pin() {
+    let studio = Studio::new().await;
+    let auth = &studio.auth;
+    let root = studio.enrol(NewUser::local_administrator("root")).await;
+    studio.person("ana").await;
+    let ana = studio.browser("ana").await;
+    let (row, token) = studio.token(&ana, &[Scope::Read], None).await.unwrap();
+    let user = ana.caller.user;
+    let now = auth.clock.now();
+    let pin = IdentityPin {
+        user_id: user,
+        backend: "host".to_owned(),
+        account: Account {
+            uid: 1001,
+            gid: 1001,
+            name: "ana".to_owned(),
+        },
+        source: IdentitySource::Host,
+        pinned_at: now,
+    };
+    auth.store.pin_identity(pin, vec![], now).await.unwrap();
+    let accounts = Accounts::new(
+        auth.config.clone(),
+        auth.store.clone(),
+        auth.clock.clone(),
+        Arc::new(Nobody),
+    );
+    let clear = |who| accounts.clear_pin(Clearer::Caller(who), user, "host", "moved", None);
+
+    let who = studio.browser("root").await;
+    auth.sign_out_everywhere(root.id, here()).await.unwrap();
+    let revoked = auth.revoke_token(&who, row.id.clone(), here()).await;
+    assert_eq!(code(revoked), ErrorCode::AuthSessionExpired);
+    assert_eq!(code(clear(&who).await), ErrorCode::AuthSessionExpired);
+    auth.admit_token(&token, here()).await.unwrap();
+    assert_eq!(auth.store.pins(user).await.unwrap().len(), 1);
+    let refusal = ["auth.session_expired"];
+    assert_eq!(studio.reasons("token.revoked", "denied").await, refusal);
+    assert_eq!(
+        studio.reasons("identity.pin_cleared", "denied").await,
+        refusal
+    );
+
+    let who = studio.browser("root").await;
+    auth.revoke_token(&who, row.id, here()).await.unwrap();
+    clear(&who).await.unwrap();
+    assert!(auth.admit_token(&token, here()).await.is_err());
+    assert!(auth.store.pins(user).await.unwrap().is_empty());
+}
+
+struct Nobody;
+
+impl Lookup for Nobody {
+    fn lookup(
+        &self,
+        _: String,
+    ) -> BoxFuture<'_, openseat_studio_types::error::Result<LookupAnswer>> {
+        Box::pin(async { Ok(LookupAnswer::NotFound) })
+    }
 }

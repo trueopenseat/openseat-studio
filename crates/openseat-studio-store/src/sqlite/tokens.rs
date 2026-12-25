@@ -229,11 +229,15 @@ impl Tokens for SqliteStore {
         &self,
         user: UserId,
         id: ApiTokenId,
+        by: Option<Proof>,
         events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
             let mut tx = self.begin().await?;
+            if let Some(by) = &by {
+                still_admitted(&mut tx, by, now).await?;
+            }
             let done = sqlx::query(
                 "UPDATE api_tokens SET revoked_at = ?
                  WHERE id = ? AND user_id = ? AND revoked_at IS NULL",

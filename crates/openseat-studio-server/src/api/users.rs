@@ -236,7 +236,7 @@ async fn clear_pin(app: &App, call: &Call, who: &Admitted, user: UserId) -> Resu
     let body: ClearPin = call.json().await?;
     let user = app.auth.present(user).await?;
     let backend: String = call.part("backend")?;
-    let by = Clearer::Caller(&who.caller);
+    let by = Clearer::Caller(who);
     app.accounts
         .clear_pin(by, user.id, &backend, &body.reason, Some(call.request_id))
         .await?;

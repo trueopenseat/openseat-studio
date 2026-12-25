@@ -5,7 +5,7 @@ use openseat_studio_store::model::ApiTokenRow;
 use openseat_studio_types::authz::Credential;
 
 impl Studio {
-    async fn token(
+    pub(super) async fn token(
         &self,
         by: &Admitted,
         wanted: &[Scope],

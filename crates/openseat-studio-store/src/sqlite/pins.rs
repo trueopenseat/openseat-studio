@@ -1,7 +1,8 @@
 //! Host accounts of users.
 
+use super::sign_ins::still_admitted;
 use super::{SqliteStore, db, finish};
-use crate::model::IdentityPin;
+use crate::model::{IdentityPin, Proof};
 use crate::repo::{Events, Pins, unavailable};
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
@@ -112,11 +113,15 @@ impl Pins for SqliteStore {
         &self,
         user: UserId,
         backend: String,
+        by: Option<Proof>,
         events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
             let mut tx = self.begin().await?;
+            if let Some(by) = &by {
+                still_admitted(&mut tx, by, now).await?;
+            }
             let gone = sqlx::query("DELETE FROM identity_pins WHERE user_id = ? AND backend = ?")
                 .bind(user.to_string())
                 .bind(backend)
@@ -210,6 +215,7 @@ mod tests {
             store.clear_pin(
                 user,
                 "host".into(),
+                None,
                 event(AuditKind::IdentityPinCleared),
                 NOW,
             )

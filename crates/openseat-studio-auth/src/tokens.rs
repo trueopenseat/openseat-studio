@@ -240,12 +240,13 @@ impl Auth {
                 None => return Err(Error::of(ErrorCode::AccessDenied)),
             };
             let owner = owner.ok_or_else(|| Error::of(ErrorCode::AccessDenied))?;
+            let proof = if own { None } else { Some(by.proof(true)?) };
             let event = By::user(by.caller.user, origin)
                 .event(AuditKind::TokenRevoked, Outcome::Success)
                 .about(&token)
                 .because(reason);
             self.store
-                .revoke_token(owner, token.clone(), vec![event], now)
+                .revoke_token(owner, token.clone(), proof, vec![event], now)
                 .await
                 .map(drop)
         };

@@ -5,8 +5,8 @@ use crate::throttle::is_user_name;
 use crate::users::By;
 use crate::{Admitted, Auth, Browser, Origin, SignIn, SignedIn, password};
 use openseat_studio_store::model::{
-    FlowStep, FlowStepKind, LoginIdentity, NewPassword, NewSignIn, PasswordChange, SignInSession,
-    ThrottleKind, User,
+    FlowStep, FlowStepKind, LoginIdentity, NewPassword, NewSignIn, PasswordChange, Proof,
+    SignInSession, ThrottleKind, User,
 };
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::authz::{Caller, Credential, Role};
@@ -500,7 +500,7 @@ impl Auth {
 
     /// Ends every sign-in session of a person at their own wish.
     pub async fn sign_out_everywhere(&self, user: UserId, origin: Origin) -> Result<()> {
-        self.end_all(user, "sign_out", &By::user(user, origin))
+        self.end_all(user, "sign_out", &By::user(user, origin), None)
             .await
             .map(drop)
     }
@@ -536,13 +536,26 @@ impl Auth {
     /// how many there were.
     pub async fn end_sign_ins(&self, user: UserId, by: By) -> Result<u32> {
         self.present(user).await?;
-        self.end_all(user, "revocation", &by).await
+        let proof = by.proof()?;
+        self.end_all(user, "revocation", &by, proof).await
     }
 
-    async fn end_all(&self, user: UserId, reason: &str, by: &By) -> Result<u32> {
+    async fn end_all(
+        &self,
+        user: UserId,
+        reason: &str,
+        by: &By,
+        proof: Option<Proof>,
+    ) -> Result<u32> {
         let event = by.event(AuditKind::SignInSessionEnded, Outcome::Success);
         self.store
-            .end_sign_ins(user, reason.to_owned(), vec![event], self.clock.now())
+            .end_sign_ins(
+                user,
+                reason.to_owned(),
+                proof,
+                vec![event],
+                self.clock.now(),
+            )
             .await
     }
 

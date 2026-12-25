@@ -687,7 +687,7 @@ async fn an_ended_sign_in_starts_no_session() {
     let ana = world.ana.caller.user;
     let end = world
         .store
-        .end_sign_ins(ana, "sign_out".to_owned(), vec![], world.now());
+        .end_sign_ins(ana, "sign_out".to_owned(), None, vec![], world.now());
     assert_eq!(end.await.unwrap(), 1);
     let started = world.life.start(&world.ana, request(), None, origin());
     assert_eq!(

@@ -121,8 +121,9 @@ repository! {
         fn end_sign_in(user: UserId, id: SignInSessionId, reason: String, events: Events, now: Timestamp) -> Option<bool>;
         /// Ends every live session of a user, and denies the device grants
         /// that the user approved. The one event that is given is
-        /// written for each of them.
-        fn end_sign_ins(user: UserId, reason: String, events: Events, now: Timestamp) -> u32;
+        /// written for each of them. `by` is judged again where somebody else
+        /// asks for it.
+        fn end_sign_ins(user: UserId, reason: String, by: Option<Proof>, events: Events, now: Timestamp) -> u32;
         /// The live sessions of a user, the newest first.
         fn sign_ins(user: UserId, now: Timestamp, page: Page<SignInSessionId>) -> Vec<SignInSession>;
         /// Computes the stored end of every session that has not ended again,
@@ -164,7 +165,8 @@ repository! {
         /// Notes a use.
         fn touch_token(id: ApiTokenId, at: Timestamp) -> ();
         /// Revokes a token of a user. `false` where it was revoked before.
-        fn revoke_token(user: UserId, id: ApiTokenId, events: Events, now: Timestamp) -> bool;
+        /// `by` is judged again where it is not the owner who asks.
+        fn revoke_token(user: UserId, id: ApiTokenId, by: Option<Proof>, events: Events, now: Timestamp) -> bool;
         /// The tokens of a user, the newest first.
         fn tokens(user: UserId, page: Page<ApiTokenId>) -> Vec<ApiTokenRow>;
         /// Adds a device grant, within a cap for all and one for an address.
@@ -193,8 +195,9 @@ repository! {
         /// than the pinned one is `identity.changed`; an account of
         /// another user is `identity.mapping_conflict`.
         fn pin_identity(pin: IdentityPin, events: Events, now: Timestamp) -> IdentityPin;
-        /// Removes a pin. `false` where there was none.
-        fn clear_pin(user: UserId, backend: String, events: Events, now: Timestamp) -> bool;
+        /// Removes a pin. `false` where there was none. `by` is judged again,
+        /// and is none for a command of the server host.
+        fn clear_pin(user: UserId, backend: String, by: Option<Proof>, events: Events, now: Timestamp) -> bool;
     }
 
     /// Sessions, their objects and their history. Every write stands under

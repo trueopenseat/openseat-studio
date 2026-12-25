@@ -1,10 +1,12 @@
 //! From a user to the account that their sessions run as (SIGN-12, SIGN-13,
 //! SIGN-14). The Studio makes no account.
 
+use crate::Admitted;
+use crate::sign_in::outcome_of;
 use openseat_studio_store::Store;
 use openseat_studio_store::model::{IdentityPin, LoginIdentity};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
-use openseat_studio_types::authz::{Access, Caller, Target, authorize};
+use openseat_studio_types::authz::{Access, Target, authorize};
 use openseat_studio_types::config::{Config, Mapping};
 use openseat_studio_types::error::{Error, ErrorCode, Fault, Result};
 use openseat_studio_types::id::{RequestId, UserId};
@@ -58,8 +60,9 @@ pub fn lookup_here(name: &str) -> LookupAnswer {
 /// Who clears a pin.
 #[derive(Clone, Copy, Debug)]
 pub enum Clearer<'a> {
-    /// A caller of the API.
-    Caller(&'a Caller),
+    /// A caller of the API. The pin goes only where that sign-in and the role
+    /// still hold.
+    Caller(&'a Admitted),
     /// The operator, with the command on the server host.
     Command,
 }
@@ -179,7 +182,7 @@ impl Accounts {
         let now = self.clock.now();
         let event = |outcome| {
             let actor = match by {
-                Clearer::Caller(caller) => Actor::user(caller.user),
+                Clearer::Caller(who) => Actor::user(who.caller.user),
                 Clearer::Command => Actor::ANONYMOUS,
             };
             let mut event = NewAuditEvent::new(AuditKind::IdentityPinCleared, actor, outcome)
@@ -191,8 +194,9 @@ impl Accounts {
                 Clearer::Command => event.with("via", "command"),
             }
         };
-        if let Clearer::Caller(caller) = by
-            && let Err(error) = authorize(caller, Access::AdministratorFresh, Target::None, now)
+        if let Clearer::Caller(who) = by
+            && let Err(error) =
+                authorize(&who.caller, Access::AdministratorFresh, Target::None, now)
         {
             if error.code == ErrorCode::AccessDenied {
                 let denied = event(Outcome::Denied).because(error.code.as_str());
@@ -220,14 +224,21 @@ impl Accounts {
             .with("uid", pin.account.uid)
             .with("gid", pin.account.gid)
             .with("name", pin.account.name);
-        if self
+        let proof = match by {
+            Clearer::Caller(who) => Some(who.proof(true)?),
+            Clearer::Command => None,
+        };
+        let cleared = self
             .store
-            .clear_pin(user, backend.to_owned(), vec![done], now)
-            .await?
-        {
-            Ok(())
-        } else {
-            Err(no_pin())
+            .clear_pin(user, backend.to_owned(), proof, vec![done], now);
+        match cleared.await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(no_pin()),
+            Err(error) => {
+                let refused = event(outcome_of(&error)).because(error.code.as_str());
+                self.store.record(vec![refused], now).await?;
+                Err(error)
+            }
         }
     }
 }
@@ -285,11 +296,13 @@ pub fn shared_accounts(mapping: &[Mapping]) -> Vec<(&Mapping, &Mapping)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Auth, Browser, By, NewUser, Origin, SignIn};
     use openseat_studio_store::SqliteStore;
     use openseat_studio_store::repo::Pins;
     use openseat_studio_types::Timestamp;
-    use openseat_studio_types::authz::{Credential, Scope};
-    use openseat_studio_types::id::LoginIdentityId;
+    use openseat_studio_types::authz::{Caller, Credential, Scope};
+    use openseat_studio_types::id::{LoginIdentityId, SignInSessionId};
+    use openseat_studio_types::secret::Secret;
     use openseat_studio_types::time::FakeClock;
     use sqlx::ConnectOptions;
     use std::sync::Mutex;
@@ -430,14 +443,45 @@ mod tests {
         }
     }
 
-    fn caller(administrator: bool, credential: Credential) -> Caller {
-        Caller {
-            user: UserId::new(),
-            name: "boss".into(),
-            groups: vec![],
-            administrator,
-            credential,
+    /// Somebody whom the store does not know.
+    fn caller(administrator: bool, credential: Credential) -> Admitted {
+        Admitted {
+            caller: Caller {
+                user: UserId::new(),
+                name: "boss".into(),
+                groups: vec![],
+                administrator,
+                credential,
+            },
+            sign_in: Some(SignInSessionId::new()),
+            token: None,
         }
+    }
+
+    /// An administrator who just signed in.
+    async fn administrator(world: &World) -> Admitted {
+        let accounts = &world.accounts;
+        let auth = Auth::new(
+            accounts.config.clone(),
+            accounts.store.clone(),
+            accounts.clock.clone(),
+        );
+        let from = Origin {
+            address: [192, 0, 2, 1].into(),
+            request_id: RequestId::new(),
+        };
+        let new = NewUser::local_administrator("boss");
+        let made = auth.create_user(new, By::command()).await.unwrap();
+        let first = made.one_time.unwrap().0;
+        let step = auth.sign_in_local("boss", first, Browser::default(), from);
+        let SignIn::ChangePassword { step } = step.await.unwrap() else {
+            panic!("no change step")
+        };
+        let password = Secret::new("a good password");
+        let done = auth.finish_password_change(&step, password, None, from);
+        auth.admit_cookie(&done.await.unwrap().cookie)
+            .await
+            .unwrap()
     }
 
     /// AT-IDEN-01-1, AT-IDEN-01-2, AT-IDEN-01-6: without the session.
@@ -537,7 +581,7 @@ mod tests {
         let token = Credential::Token {
             scopes: [Scope::Admin].into(),
         };
-        let boss = caller(true, signed_in(1));
+        let boss = administrator(&world).await;
         let long = "x".repeat(501);
         for (who, note, want) in [
             (&caller(false, signed_in(1)), "why", ErrorCode::AccessDenied),
@@ -571,7 +615,7 @@ mod tests {
         clear(Clearer::Caller(&boss)).await.unwrap();
         let done = of(&world.events().await, "success");
         assert_eq!(done.len(), 1);
-        assert_eq!(done[0].actor_id, Some(boss.user.to_string()));
+        assert_eq!(done[0].actor_id, Some(boss.caller.user.to_string()));
         assert_eq!(done[0].detail["note"], "moved");
         assert_eq!(done[0].detail["uid"], 1001);
         let again = clear(Clearer::Caller(&boss)).await.unwrap_err();
