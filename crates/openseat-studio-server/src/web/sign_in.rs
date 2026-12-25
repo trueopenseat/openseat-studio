@@ -124,10 +124,12 @@ fn no_form(error: &Error) -> Html {
 #[derive(Default)]
 pub struct SignInForm<'a> {
     pub local: bool,
+    pub pam: bool,
     pub provider: bool,
     pub next: Option<&'a str>,
     pub again: bool,
-    pub name: &'a str,
+    /// The form that was sent, with the name in it.
+    pub sent: Option<(SignInMethod, &'a str)>,
     pub refused: Option<&'a Error>,
 }
 
@@ -137,59 +139,89 @@ impl SignInForm<'_> {
         let auth = &visit.site.app.config.auth;
         Self {
             local: auth.lists(SignInMethod::Local),
+            pam: auth.lists(SignInMethod::Pam),
             provider: auth.lists(SignInMethod::Oidc),
             ..Self::default()
         }
     }
 
     const fn is_any(&self) -> bool {
-        self.local || self.provider
+        self.has_form() || self.provider
+    }
+
+    const fn has_form(&self) -> bool {
+        self.local || self.pam
     }
 
     pub fn page(&self) -> Html {
         let body = html!(
             r#"<h1>Sign in</h1>
 {why}{refused}
-{provider}{local}"#,
+{provider}{pam}{local}"#,
             why = self.again.then(|| html!(
                 r#"<p class="note">For your protection, what you asked for needs a sign-in of the last five minutes. Sign in again, then repeat it.</p>"#
             )),
             refused = self.refused.map(refusal),
             provider = self.provider.then(|| html!(
                 r#"<div class="actions"><a class="btn wide{first}" href="/auth/oidc/start{next}">Sign in with your organisation</a></div>"#,
-                first = if self.local { "" } else { " p" },
+                first = if self.has_form() { "" } else { " p" },
                 next = self.next.map(|next| format!("?next={}", encode(next))).unwrap_or_default(),
             )),
-            local = self.local.then(|| self.password_form()),
+            pam = self.pam.then(|| self.password_form(SignInMethod::Pam)),
+            local = self.local.then(|| self.password_form(SignInMethod::Local)),
         );
         plain("Sign in", &Html::default(), &body)
     }
 
-    fn password_form(&self) -> Html {
+    /// A form for a name and a password. The browser of a person who has both
+    /// keeps the two apart by the title.
+    fn password_form(&self, method: SignInMethod) -> Html {
+        let host = method == SignInMethod::Pam;
+        let first = host || !self.pam;
+        let sent = self.sent.filter(|(of, _)| *of == method);
+        let name = sent.map_or("", |(_, name)| name);
+        let title = match (self.local && self.pam, host) {
+            (false, _) => None,
+            (true, true) => Some("With your account on this server"),
+            (true, false) => Some("With a password of the Studio"),
+        };
+        // An id stands once on a page.
+        let (id, password) = if first {
+            ("name", "password")
+        } else {
+            ("name-2", "password-2")
+        };
         html!(
-            r#"<form method="post" action="/auth/sign-in"><input type="hidden" name="method" value="local">{next}
-<div class="field"><label for="name">Name</label><input id="name" name="name" value="{name}" required maxlength="256" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"{on_name}></div>
+            r#"<form method="post" action="/auth/sign-in">{title}<input type="hidden" name="method" value="{method}">{next}
+<div class="field"><label for="{id}">Name</label><input id="{id}" name="name" value="{name}" required maxlength="{longest}" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"{on_name}></div>
 {password}
-<div class="actions"><button class="p wide">Sign in</button></div></form>"#,
+<div class="actions"><button class="{primary}wide">Sign in</button></div></form>"#,
+            title = title.map(|title| html!("<h2>{title}</h2>", title = title)),
+            method = method.as_str(),
             next = self.next.map(|next| html!(
                 r#"<input type="hidden" name="next" value="{next}">"#,
                 next = next
             )),
-            name = self.name,
-            on_name = self.name.is_empty().then(|| Html::fixed(" autofocus")),
+            id = id,
+            name = name,
+            longest = if host { "64" } else { "256" },
+            on_name = (self.sent.is_none() && first).then(|| Html::fixed(" autofocus")),
             password = password_field(
+                password,
                 "password",
                 "Password",
                 "current-password",
                 &Html::default(),
-                !self.name.is_empty(),
+                sent.is_some(),
             ),
+            primary = if first { "p " } else { "" },
         )
     }
 }
 
 /// A field for a password with a button that shows what was typed.
 fn password_field(
+    id: &'static str,
     name: &'static str,
     label: &'static str,
     kind: &'static str,
@@ -197,7 +229,8 @@ fn password_field(
     focus: bool,
 ) -> Html {
     html!(
-        r#"<div class="field"><label for="{name}">{label}</label><div class="reveal"><input id="{name}" name="{name}" type="password" required autocomplete="{kind}"{focus}><button type="button" data-reveal="{name}" aria-pressed="false" hidden>Show</button></div>{more}</div>"#,
+        r#"<div class="field"><label for="{id}">{label}</label><div class="reveal"><input id="{id}" name="{name}" type="password" required autocomplete="{kind}"{focus}><button type="button" data-reveal="{id}" aria-pressed="false" hidden>Show</button></div>{more}</div>"#,
+        id = id,
         name = name,
         label = label,
         kind = kind,
@@ -234,6 +267,24 @@ const fn typed(code: ErrorCode) -> bool {
         code,
         ErrorCode::AuthInvalidCredentials | ErrorCode::AuthRateLimited | ErrorCode::RequestInvalid
     )
+}
+
+/// The same for the password of a host account. The person can act on all
+/// that the host says of it, or try again.
+const fn typed_for_host(code: ErrorCode) -> bool {
+    typed(code)
+        || matches!(
+            code,
+            ErrorCode::AuthBrokerUnavailable
+                | ErrorCode::AuthNotPermitted
+                | ErrorCode::AuthPamTimeout
+                | ErrorCode::AuthPasswordExpired
+                | ErrorCode::IdentityAccountLocked
+                | ErrorCode::IdentityChanged
+                | ErrorCode::IdentityDirectoryUnavailable
+                | ErrorCode::IdentityNoAccount
+                | ErrorCode::IdentityUnmapped
+        )
 }
 
 /// `POST /auth/sign-in`: the password, or the new password of a forced
@@ -273,14 +324,18 @@ async fn signed_in(visit: &Visit, request: Request) -> Page {
     .await?;
     let methods = SignInForm::of(visit);
     // The other methods are not signed in with by a form.
-    if fields.get("method") != Some("local") || !methods.local {
-        return Err(Error::new(
-            ErrorCode::RequestInvalid,
-            "This Studio does not offer that way to sign in.",
-        )
-        .into());
-    }
-    if fields.get("new_password").is_some() {
+    let method = match fields.get("method") {
+        Some("local") if methods.local => SignInMethod::Local,
+        Some("pam") if methods.pam => SignInMethod::Pam,
+        _ => {
+            return Err(Error::new(
+                ErrorCode::RequestInvalid,
+                "This Studio does not offer that way to sign in.",
+            )
+            .into());
+        }
+    };
+    if method == SignInMethod::Local && fields.get("new_password").is_some() {
         return changed(visit, &fields).await;
     }
     let (Some(name), Some(password)) = (fields.get("name"), fields.get("password")) else {
@@ -293,9 +348,17 @@ async fn signed_in(visit: &Visit, request: Request) -> Page {
         next: next.as_deref(),
     };
     let auth = &visit.site.app.auth;
-    let done = auth
-        .sign_in_local(name, Secret::new(password), browser, visit.origin())
-        .await;
+    let (password, origin) = (Secret::new(password), visit.origin());
+    let done = if method == SignInMethod::Pam {
+        let done = auth.sign_in_pam(name, password, browser, origin).await;
+        done.map(SignIn::Done)
+    } else {
+        auth.sign_in_local(name, password, browser, origin).await
+    };
+    let shown = match method {
+        SignInMethod::Pam => typed_for_host,
+        _ => typed,
+    };
     match done {
         Ok(SignIn::Done(done)) => Ok(welcome(visit, &done)),
         Ok(SignIn::ChangePassword { step }) => {
@@ -303,10 +366,10 @@ async fn signed_in(visit: &Visit, request: Request) -> Page {
             set_cookie(&mut response, FLOW_COOKIE, step.expose(), STEP_LIFE);
             Ok(response)
         }
-        Err(error) if typed(error.code) => {
+        Err(error) if shown(error.code) => {
             let form = SignInForm {
                 next: next.as_deref(),
-                name,
+                sent: Some((method, name)),
                 refused: Some(&error),
                 ..methods
             };
@@ -341,8 +404,16 @@ fn change_page(visit: &Visit, refused: Option<&Error>) -> Html {
 {new}{again}
 <div class="actions"><button class="p wide">Save the password and sign in</button></div></form>"#,
         refused = refused.map(refusal),
-        new = password_field("new_password", "New password", "new-password", &help, true),
+        new = password_field(
+            "new_password",
+            "new_password",
+            "New password",
+            "new-password",
+            &help,
+            true
+        ),
         again = password_field(
+            "again",
             "again",
             "The same password again",
             "new-password",

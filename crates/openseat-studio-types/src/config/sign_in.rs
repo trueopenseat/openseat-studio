@@ -17,6 +17,12 @@ pub struct Auth {
     pub methods: Vec<SignInMethod>,
     /// `[auth.oidc]`, where `oidc` is listed.
     pub oidc: Option<Oidc>,
+    /// `[auth.pam]`, where `pam` is listed.
+    pub pam: Option<External>,
+    /// How long the server waits for an answer of the PAM broker
+    /// (`auth.pam.broker_timeout`). The check of an account at a start needs
+    /// it too, so it is there whether `pam` is listed or not.
+    pub broker_timeout: Duration,
     /// `[auth.header]`, where `header` is listed.
     pub header: Option<ProxyHeader>,
     pub session_idle: Duration,
@@ -126,7 +132,7 @@ pub struct Mapping {
 const METHODS: [(&str, u8); 6] = [
     ("local", 1),
     ("oidc", 1),
-    ("pam", 2),
+    ("pam", 1),
     ("header", 1),
     ("saml", 6),
     ("ldap", 6),
@@ -164,6 +170,7 @@ impl Auth {
         match method {
             SignInMethod::Oidc => self.oidc.as_ref().map(|o| &o.people),
             SignInMethod::Header => self.header.as_ref().map(|h| &h.people),
+            SignInMethod::Pam => self.pam.as_ref(),
             _ => None,
         }
     }
@@ -222,7 +229,7 @@ fn listed(d: &Document<'_>) -> Vec<SignInMethod> {
 }
 
 /// The rules of a method. `attribute` is the key that names the claim or the
-/// header with the host account name.
+/// header with the host account name, and "" for a method that has none.
 fn external(d: &mut Document<'_>, table: &str, attribute: &str) -> External {
     let at = |key: &str| format!("{table}.{key}");
     let mut administrator_groups = Vec::new();
@@ -370,11 +377,17 @@ pub(super) fn auth(d: &mut Document<'_>) -> Auth {
     // asked of it.
     for (word, _) in METHODS {
         if word != "local" && !methods.iter().any(|m| m.as_str() == word) {
-            d.ignore_values(&format!("auth.{word}."));
+            let used = ["auth.pam.broker_timeout"];
+            d.ignore_values(&format!("auth.{word}."), &used);
         }
     }
     let auth = Auth {
         oidc: methods.contains(&SignInMethod::Oidc).then(|| oidc(d)),
+        // The name of the account comes with the sign-in itself.
+        pam: methods
+            .contains(&SignInMethod::Pam)
+            .then(|| external(d, "auth.pam", "")),
+        broker_timeout: d.span("auth.pam.broker_timeout"),
         header: methods.contains(&SignInMethod::Header).then(|| header(d)),
         methods,
         session_idle: d.span("auth.session_idle"),

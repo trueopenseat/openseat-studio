@@ -92,7 +92,9 @@ fn outcome_of(error: &Error) -> Outcome {
     let undecided = is_undecided(error)
         || matches!(
             error.code,
-            ErrorCode::IdentityDirectoryUnavailable
+            ErrorCode::AuthBrokerUnavailable
+                | ErrorCode::AuthPamTimeout
+                | ErrorCode::IdentityDirectoryUnavailable
                 | ErrorCode::LauncherUnavailable
                 | ErrorCode::StoreUnavailable
                 | ErrorCode::StoreLeaseHeld

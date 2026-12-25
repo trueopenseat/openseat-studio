@@ -1,6 +1,7 @@
 //! A whole server on a port of its own, with the fake launcher.
 #![allow(dead_code)] // Each test file uses a part of it.
 
+pub mod broker;
 pub mod idp;
 pub mod visitor;
 
@@ -19,7 +20,7 @@ use openseat_studio_types::config::{Config, Tls};
 use openseat_studio_types::error::Result;
 use openseat_studio_types::handle::Handle;
 use openseat_studio_types::id::{RequestId, SessionId, UserId};
-use openseat_studio_types::identity::{LookupAnswer, PosixIdentity};
+use openseat_studio_types::identity::{LookupAnswer, PosixIdentity, Resolution};
 use openseat_studio_types::secret::Secret;
 use openseat_studio_types::time::{Clock, FakeClock, SystemClock};
 use std::net::SocketAddr;
@@ -41,6 +42,9 @@ pub struct Studio {
     stop: Option<oneshot::Sender<()>>,
     server: Option<JoinHandle<Result<()>>>,
 }
+
+/// How long the server waits for the broker of a test.
+pub const BROKER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The uid of the first person.
 pub const FIRST_UID: u32 = 20_001;
@@ -82,6 +86,8 @@ impl Studio {
         let host = FakeHost::new(time.clone());
         let mut backends = Backends::default();
         backends.insert("host", Arc::new(host.launcher("host", installation)));
+        // No broker of the host is ever asked. A test starts one of its own.
+        let broker = openseat_studio_auth::Broker::new(dir.join("pamd.sock"), BROKER_TIMEOUT);
         let accounts = Accounts::new(
             config.clone(),
             shared.clone(),
@@ -90,9 +96,11 @@ impl Studio {
                 program: name_service,
                 timeout: Duration::from_secs(20),
             }),
-        );
+        )
+        .with_broker(broker.clone());
         let suffixes = SuffixList::parse("net\norg\n").unwrap();
-        let app = App::with_suffixes(config, shared, clock, accounts, backends, &suffixes);
+        let mut app = App::with_suffixes(config, shared, clock, accounts, backends, &suffixes);
+        app.auth = app.auth.with_broker(broker);
         app.catalogue.assume_installed();
         Self {
             app,
@@ -312,6 +320,16 @@ impl Studio {
         let Some(uid) = uid else {
             return std::fs::remove_file(file).unwrap();
         };
+        self.account_of(name, uid, true);
+    }
+
+    /// The same for an account that a directory has.
+    pub fn directory_account(&self, name: &str, uid: u32) {
+        self.account_of(name, uid, false);
+    }
+
+    fn account_of(&self, name: &str, uid: u32, local: bool) {
+        let file = self.dir.join("accounts").join(name);
         let answer = LookupAnswer::Found(PosixIdentity {
             uid,
             gid: uid,
@@ -320,7 +338,11 @@ impl Studio {
             shell: "/bin/sh".into(),
             name: name.to_owned(),
         });
-        std::fs::write(file, serde_json::to_vec(&answer).unwrap()).unwrap();
+        std::fs::write(
+            file,
+            serde_json::to_vec(&Resolution { answer, local }).unwrap(),
+        )
+        .unwrap();
     }
 
     /// Makes a user with an account on the host and signs them in.

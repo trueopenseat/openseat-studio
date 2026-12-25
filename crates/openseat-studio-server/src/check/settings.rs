@@ -2,8 +2,8 @@
 //! the session types and of the operation: CHK-CFG, CHK-SIGN, CHK-STYP and
 //! CHK-OPS.
 
-use super::Surroundings;
 use super::report::{Area, Probe, with_code};
+use super::{Surroundings, pam};
 use crate::api::description;
 use crate::catalogue::Catalogue;
 use crate::catalogue::products::Installed;
@@ -49,7 +49,7 @@ pub(super) async fn probes(
         Area::Telemetry,
         "telemetry: no collector configured",
     ));
-    sign_in(config, external, out).await;
+    sign_in(config, around, external, out).await;
     out.push(mapping(config, around).await);
     out.push(first_administrator(config, around).await);
     out.push(definitions(around));
@@ -488,7 +488,7 @@ async fn store(config: &Config, around: &Surroundings) -> Probe {
 
 /// The settings of `[auth]` and `[identity]`. Their ranges are judged when the
 /// file is read, so a file that gets here is right.
-async fn sign_in(config: &Config, external: bool, out: &mut Vec<Probe>) {
+async fn sign_in(config: &Config, around: &Surroundings, external: bool, out: &mut Vec<Probe>) {
     let (auth, identity) = (&config.auth, &config.identity);
     let mut ok = |id: &str, line: String| out.push(Probe::ok(id, Area::SignIn, line));
     let methods: Vec<_> = auth.methods.iter().map(|m| m.as_str()).collect();
@@ -497,17 +497,13 @@ async fn sign_in(config: &Config, external: bool, out: &mut Vec<Probe>) {
         format!("sign-in methods: {}", methods.join(", ")),
     );
     out.push(provider(config, external).await);
-    for (id, name) in [
-        ("CHK-SIGN-03", "PAM broker"),
-        ("CHK-SIGN-04", "PAM service file"),
-        ("CHK-SIGN-05", "SAML"),
-    ] {
-        out.push(Probe::ok(
-            id,
-            Area::SignIn,
-            format!("{name}: not configured"),
-        ));
-    }
+    out.push(pam::broker(config, around).await);
+    out.push(pam::service_file(config, around));
+    out.push(Probe::ok(
+        "CHK-SIGN-05",
+        Area::SignIn,
+        "SAML: not configured",
+    ));
     out.push(proxy(config));
     let mut ok = |id: &str, line: String| out.push(Probe::ok(id, Area::SignIn, line));
     ok("CHK-SIGN-07", "LDAP: not configured".into());
@@ -544,13 +540,16 @@ async fn sign_in(config: &Config, external: bool, out: &mut Vec<Probe>) {
             }
         ),
     );
-    ok(
-        "CHK-SIGN-10",
-        format!(
-            "identity names: lookup timeout {}, allocated uids {} to {}",
-            identity.lookup_timeout, identity.allocated_uid_min, identity.allocated_uid_max
-        ),
-    );
+    out.push(pam::overlap(config, around).unwrap_or_else(|| {
+        Probe::ok(
+            "CHK-SIGN-10",
+            Area::SignIn,
+            format!(
+                "identity names: lookup timeout {}, allocated uids {} to {}",
+                identity.lookup_timeout, identity.allocated_uid_min, identity.allocated_uid_max
+            ),
+        )
+    }));
 }
 
 async fn provider(config: &Config, external: bool) -> Probe {
@@ -628,6 +627,7 @@ fn sign_in_probe(error: &Error) -> Option<&'static str> {
         _ if is_method && error.code == ErrorCode::ConfigMissingKey => "CHK-SIGN-01",
         _ if table == "auth.oidc" => "CHK-SIGN-02",
         _ if table == "auth.header" => "CHK-SIGN-06",
+        _ if table == "auth.pam" => "CHK-SIGN-03",
         _ => return None,
     })
 }
@@ -669,7 +669,7 @@ async fn mapping(config: &Config, around: &Surroundings) -> Probe {
     }
     let (mut missing, mut unknown) = (Vec::new(), Vec::new());
     for account in accounts.keys() {
-        match around.lookup.lookup((*account).to_owned()).await {
+        match (around.lookup.lookup((*account).to_owned()).await).map(|r| r.answer) {
             Ok(LookupAnswer::Found(_)) => {}
             Ok(LookupAnswer::NotFound) => missing.push(*account),
             Ok(LookupAnswer::Failed) | Err(_) => unknown.push(*account),

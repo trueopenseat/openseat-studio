@@ -33,7 +33,7 @@ use openseat_studio_types::audit::AuditEvent;
 use openseat_studio_types::authz::{Caller, Credential};
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::id::{InstanceId, LoginIdentityId, RequestId, SignInSessionId, UserId};
-use openseat_studio_types::identity::{LookupAnswer, PosixIdentity, SignInMethod};
+use openseat_studio_types::identity::{PosixIdentity, Resolution, SignInMethod};
 use openseat_studio_types::secret::Secret;
 use openseat_studio_types::session::{Environment, ObjectRowStatus, Transition};
 use openseat_studio_types::time::FakeClock;
@@ -259,7 +259,7 @@ impl People for Known {
 struct Nobody;
 
 impl Lookup for Nobody {
-    fn lookup(&self, _name: String) -> BoxFuture<'_, Result<LookupAnswer>> {
+    fn lookup(&self, _name: String) -> BoxFuture<'_, Result<Resolution>> {
         Box::pin(async { Err(Error::of(ErrorCode::IdentityDirectoryUnavailable)) })
     }
 }

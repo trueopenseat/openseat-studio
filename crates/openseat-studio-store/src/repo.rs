@@ -77,6 +77,9 @@ repository! {
         fn user(id: UserId) -> Option<User>;
         /// The user and the identity of an account key.
         fn user_of_identity(method: SignInMethod, account_key: String) -> Option<(User, LoginIdentity)>;
+        /// Whether another account key of the method shares one of the two
+        /// parts `first|second` with this one.
+        fn half_known(method: SignInMethod, account_key: String) -> bool;
         /// Users by name.
         fn users(name: Option<String>, disabled: Option<bool>, page: Page<String>) -> Vec<User>;
         /// The login identities of a user.

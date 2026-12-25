@@ -68,6 +68,8 @@ fn the_shown_values_are_the_defaults() {
                 // Nothing reads the table of a method that is not listed.
                 "auth.oidc",
                 "[auth.oidc.group_map]",
+                "auth.pam",
+                "[auth.pam.group_map]",
                 "auth.header",
                 "identity",
                 "lifecycle",
@@ -84,7 +86,7 @@ fn the_shown_values_are_the_defaults() {
     assert!(less.len() < whole.len() / 2);
     assert_eq!(of(&whole), of(&less));
 
-    for (method, own) in [("oidc", 3), ("header", 1)] {
+    for (method, own) in [("oidc", 3), ("header", 1), ("pam", 0)] {
         let table = whole.split(&format!("[auth.{method}]\n")).nth(1).unwrap();
         let keys: Vec<_> = table.lines().take_while(|l| !l.starts_with('[')).collect();
         let listed = |keys: &[&str]| {

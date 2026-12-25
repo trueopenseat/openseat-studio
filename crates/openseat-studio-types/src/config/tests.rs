@@ -181,7 +181,7 @@ fn text_that_is_not_toml_is_one_error() {
 fn a_part_of_a_later_stage_is_refused_by_name() {
     for (more, stage) in [
         ("[store]\nkind = \"postgres\"", 4),
-        ("[auth]\nmethods = [\"local\", \"pam\"]", 2),
+        ("[auth]\nmethods = [\"local\", \"saml\"]", 6),
         ("[auth]\nmethods = [\"ldap\"]", 6),
         ("[telemetry]\notlp_endpoint = \"http://localhost:4317\"", 6),
         ("[sharing]\ndefault_ceiling = \"public\"", 3),
@@ -493,6 +493,46 @@ fn a_provider_is_read_with_its_rules() {
         c.secret_files(),
         [("auth.oidc.client_secret_file", Path::new("/etc/s"))]
     );
+}
+
+/// The keys of `[auth.pam]`. The time for an answer of the broker holds for
+/// the starts too, so it is read whether the method is listed or not.
+#[test]
+fn pam_is_read_with_its_rules() {
+    let c = Config::parse(&format!(
+        "{SMALL}[auth]\nmethods = [\"local\", \"pam\"]\n[auth.pam]\nbroker_timeout = \"30s\"\n\
+         allow_groups = [\"staff\"]\nprovision = \"preregistered\"\n\
+         [[auth.pam.group_map]]\ngroup = \"wheel\"\nrole = \"administrator\"\n"
+    ))
+    .unwrap();
+    let people = c.auth.external(SignInMethod::Pam).unwrap();
+    assert_eq!(
+        *people,
+        External {
+            preregistered: true,
+            allow_groups: vec!["staff".into()],
+            administrator_groups: vec!["wheel".into()],
+            posix_name_from: NameFrom::Mapping,
+        }
+    );
+    assert_eq!(c.auth.broker_timeout, Duration::secs(30));
+    assert!(c.auth.maps_administrators());
+
+    let off = |more: &str| Config::parse(&format!("{SMALL}[auth.pam]\n{more}\n"));
+    let c = off("broker_timeout = \"5s\"\nprovision = \"never\"").unwrap();
+    assert_eq!(
+        (c.auth.broker_timeout, &c.auth.pam),
+        (Duration::secs(5), &None)
+    );
+    assert_eq!(
+        Config::parse(SMALL).unwrap().auth.broker_timeout,
+        Duration::secs(20)
+    );
+    let (code, text) = only("[auth.pam]\nbroker_timeout = \"0s\"");
+    assert_eq!(code, ErrorCode::ConfigBadValue);
+    assert!(text.contains("auth.pam.broker_timeout"), "{text}");
+    let (code, _) = only("[auth]\nmethods = [\"pam\"]\n[auth.pam]\nposix_name_from = \"mapping\"");
+    assert_eq!(code, ErrorCode::ConfigUnknownKey);
 }
 
 /// DL-074: the table of a method that is off keeps the names of its keys, and

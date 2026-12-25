@@ -213,7 +213,16 @@ impl Auth {
         if !local {
             self.check_external_key(new.method, &new.account_key)?;
         }
-        if !is_user_name(&new.name) || (local && new.account_key != new.name) {
+        if new.method == SignInMethod::Pam {
+            // The first sign-in would give this name (DL-077), whatever it
+            // looks like.
+            if new.name != crate::pam::name_of_key(&new.account_key) {
+                return Err(Error::new(
+                    ErrorCode::RequestInvalid,
+                    "The name of a user of the method pam is that of the account, the second part of the account key.",
+                ));
+            }
+        } else if !is_user_name(&new.name) || (local && new.account_key != new.name) {
             return Err(Error::new(
                 ErrorCode::RequestInvalid,
                 "A user name has 1 to 64 lower-case letters, digits, dots, underscores and hyphens, and begins with a letter.",

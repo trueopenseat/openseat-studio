@@ -7,7 +7,7 @@ use openseat_studio_launch::fake::FakeHost;
 use openseat_studio_launch::{Established, ProbeOutcome, ProbeReason, ProbeResult, Protection};
 use openseat_studio_store::repo::Sessions;
 use openseat_studio_types::helper::{HostFacts, Operation, Pong, Request, encode_reply};
-use openseat_studio_types::identity::LookupAnswer;
+use openseat_studio_types::identity::{LookupAnswer, Resolution};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::time::FakeClock;
 use openseat_studio_types::time::Timestamp;
@@ -23,12 +23,16 @@ const OPEN_CONTENT: &str = "domain = \"content.example.org\"\n";
 struct Names;
 
 impl Lookup for Names {
-    fn lookup(&self, name: String) -> BoxFuture<'_, Result<LookupAnswer>> {
+    fn lookup(&self, name: String) -> BoxFuture<'_, Result<Resolution>> {
         Box::pin(async move {
-            Ok(match name.as_str() {
+            let answer = match name.as_str() {
                 "ana" | "bob" => LookupAnswer::Found(account(&name, 1001)),
                 "silent" => LookupAnswer::Failed,
                 _ => LookupAnswer::NotFound,
+            };
+            Ok(Resolution {
+                answer,
+                local: true,
             })
         })
     }
@@ -103,6 +107,41 @@ fn helper(socket: &Path, facts: Value) {
     });
 }
 
+/// A broker that is there, with the files of the package.
+fn pam_of(dir: &Path, owner: u32) -> pam::Pam {
+    let (socket, policy) = (dir.join("pamd.sock"), dir.join("pamd.toml"));
+    let service = dir.join("service");
+    std::fs::write(&policy, include_str!("../../../../packaging/etc/pamd.toml")).unwrap();
+    let stack = include_str!("../../../../packaging/etc/pam.d/openseat-studio");
+    std::fs::write(&service, stack).unwrap();
+    std::fs::set_permissions(&service, PermissionsExt::from_mode(0o644)).unwrap();
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut body = vec![0; stream.read_u32().await.unwrap() as usize];
+            stream.read_exact(&mut body).await.unwrap();
+            assert_eq!(body, br#"{"op":"ping"}"#);
+            stream
+                .write_all(b"\0\0\0\x0f{\"result\":\"ok\"}")
+                .await
+                .unwrap();
+        }
+    });
+    pam::Pam {
+        broker: openseat_studio_auth::Broker::new(socket.clone(), Duration::from_secs(5)),
+        socket,
+        policy,
+        service,
+        owner,
+        unit: || Box::pin(std::future::ready(Some(CLOSED.to_owned()))),
+    }
+}
+
+/// What systemd 255 says of the unit of the package.
+const CLOSED: &str = "PrivateNetwork=yes\nIPAddressDeny=::/0 0.0.0.0/0\n\
+                      RestrictAddressFamilies=AF_UNIX\nDropInPaths=\n";
+
 impl Host {
     async fn new() -> Self {
         Self::with(facts()).await
@@ -146,6 +185,7 @@ impl Host {
             clock: fake.clock(),
             store: Ok(None),
             uid,
+            pam: pam_of(&dir, uid),
             runtime: runtime::Runtime {
                 root: dir.join("run"),
                 mounts: dir.join("mountinfo"),
@@ -987,7 +1027,10 @@ async fn another_account_learns_that_it_may_not_ask() {
     let mut host = Host::new().await;
     host.around.server = Some(account(PRODUCT, 4_000_000));
     let report = host.report(OPEN_CONTENT, "").await;
-    let bad = report.to_fix();
+    let mut bad = report.to_fix();
+    // The PAM broker answers root as well.
+    let sign_in = bad.extract_if(.., |id| *id == "CHK-SIGN-03").count();
+    assert_eq!(sign_in, usize::from(host.around.uid != 0));
     assert_eq!(bad.len(), 8, "{bad:?}");
     assert!(bad.iter().all(|id| id.starts_with("CHK-HOST-")));
     let fix = report.probe("CHK-HOST-02").fix.as_deref().unwrap();
@@ -1150,4 +1193,149 @@ fn the_idle_policy_is_told_as_it_stands() {
     assert_eq!(lines.len(), 3, "{lines:?}");
     assert!(lines[1].contains("not below idle.max_lifetime, 5m"));
     assert!(lines[2].contains("the idle_timeout of the preset"));
+}
+
+const WITH_PAM: &str = "[auth]\nmethods = [\"local\", \"pam\"]\n";
+
+/// CHK-SIGN-03 (AT-AUTH-03-4, AT-AUTH-03-10, AT-IDEN-08-3): the broker is
+/// needed for the sign-in, and for the starts of a directory's accounts.
+#[tokio::test]
+async fn the_pam_broker_is_asked() {
+    use ProbeOutcome::{NotAttempted, Ok, Problem, Warning};
+    const ID: &str = "CHK-SIGN-03";
+    let mut host = Host::new().await;
+    for more in ["", WITH_PAM] {
+        let report = host.report(OPEN_CONTENT, more).await;
+        assert_eq!(
+            report.message(ID),
+            "PAM broker: answers, uid range 1000 to 59999"
+        );
+        assert_eq!((report.outcome(ID), report.to_fix().len()), (Ok, 0));
+    }
+
+    let policy = host.around.pam.policy.clone();
+    let shipped = std::fs::read(&policy).unwrap();
+    for (text, outcome, says) in [
+        ("min_uuid = 5", Problem, "min_uuid"),
+        ("min_uid = 0", Problem, "min_uid"),
+        (
+            "deadline = \"19s\"",
+            Problem,
+            "is not below auth.pam.broker_timeout",
+        ),
+        (
+            "peer_user = \"bob\"",
+            Warning,
+            "peer_user bob is not the owner",
+        ),
+        ("max_uid = 70000", Ok, "1000 to 70000"),
+    ] {
+        std::fs::write(&policy, text).unwrap();
+        let more = "[auth.pam]\nbroker_timeout = \"18s\"";
+        let report = host.report(OPEN_CONTENT, more).await;
+        assert_eq!(report.outcome(ID), outcome, "{text}");
+        assert!(report.message(ID).contains(says), "{}", report.message(ID));
+        assert!(outcome != Problem || report.message(ID).contains("config.bad_value"));
+    }
+    std::fs::write(&policy, shipped).unwrap();
+
+    std::fs::remove_file(&host.around.pam.socket).unwrap();
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!((report.outcome(ID), report.to_fix().len()), (Warning, 0));
+    assert!(
+        report
+            .message(ID)
+            .contains("accounts of a directory cannot start")
+    );
+    let report = host.report(OPEN_CONTENT, WITH_PAM).await;
+    assert_eq!(report.outcome(ID), Problem);
+    assert!(report.message(ID).contains("auth.broker_unavailable"));
+
+    host.around.uid += 1;
+    let report = host.report(OPEN_CONTENT, WITH_PAM).await;
+    assert_eq!(report.outcome(ID), NotAttempted);
+    assert!(report.to_fix().contains(&ID));
+    assert!(
+        report
+            .message(ID)
+            .contains("root and the account openseat-studio")
+    );
+    assert!(!report.message(ID).contains("auth.broker_unavailable"));
+}
+
+/// AT-AUTH-03-12, the part of `check`: the file that opens the network is
+/// named, and what does not is not.
+#[tokio::test]
+async fn an_opened_network_of_the_broker_is_a_warning() {
+    use std::sync::Mutex;
+    static SHOWN: Mutex<Option<String>> = Mutex::new(None);
+    let mut host = Host::new().await;
+    let (opens, other) = (host.dir.join("network.conf"), host.dir.join("other.conf"));
+    std::fs::write(&opens, "[Service]\nPrivateNetwork=no\n").unwrap();
+    std::fs::write(&other, "[Service]\nNice=5\n").unwrap();
+    let files = format!("{} {}", other.display(), opens.display());
+    let open = "IPAddressDeny=\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\n";
+    let open = format!("PrivateNetwork=no\n{open}DropInPaths={files}\n");
+    host.around.pam.unit = || Box::pin(std::future::ready(SHOWN.lock().unwrap().clone()));
+    for (shown, says) in [
+        (
+            Some(CLOSED.replace("Paths=", &format!("Paths={files}"))),
+            None,
+        ),
+        (Some(open), Some(opens.display().to_string())),
+        (
+            Some(CLOSED.replace("::/0 ", "")),
+            Some(format!("the unit {}", "openseat")),
+        ),
+        (None, Some("systemd did not say".to_owned())),
+    ] {
+        *SHOWN.lock().unwrap() = shown;
+        let report = host.report(OPEN_CONTENT, "").await;
+        let message = report.message("CHK-SIGN-03");
+        let warned = report.outcome("CHK-SIGN-03") == ProbeOutcome::Warning;
+        assert_eq!(warned, says.is_some(), "{message}");
+        assert!(message.contains(&says.unwrap_or_default()), "{message}");
+        assert!(!message.contains("other.conf") && report.to_fix().is_empty());
+    }
+}
+
+/// CHK-SIGN-04, and the part of CHK-SIGN-10 about the range of the broker.
+#[tokio::test]
+async fn the_pam_service_file_is_looked_at() {
+    use ProbeOutcome::{Ok, Problem, Warning};
+    const ID: &str = "CHK-SIGN-04";
+    let host = Host::new().await;
+    let file = host.around.pam.service.clone();
+    let report = host.report(OPEN_CONTENT, WITH_PAM).await;
+    let good = format!("PAM service file: {} ok", file.display());
+    assert_eq!((report.outcome(ID), report.message(ID)), (Ok, good));
+    for (text, says) in [
+        ("@include common-auth\n", "common-auth"),
+        ("auth substack sshd\n", "sshd"),
+        ("auth required pam_faillock.so preauth\n", "pam_faillock"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let report = host.report(OPEN_CONTENT, WITH_PAM).await;
+        assert_eq!(report.outcome(ID), Warning, "{text}");
+        assert!(report.message(ID).contains(says), "{}", report.message(ID));
+    }
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o666)).unwrap();
+    let report = host.report(OPEN_CONTENT, WITH_PAM).await;
+    assert_eq!(report.to_fix(), [ID]);
+    std::fs::remove_file(&file).unwrap();
+    let report = host.report(OPEN_CONTENT, WITH_PAM).await;
+    assert_eq!(report.outcome(ID), Problem);
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.message(ID), "PAM service file: not configured");
+
+    let more =
+        format!("{WITH_PAM}[identity]\nallocated_uid_min = 65536\nallocated_uid_max = 99999");
+    std::fs::write(&host.around.pam.policy, "max_uid = 70000").unwrap();
+    let report = host.report(OPEN_CONTENT, &more).await;
+    assert_eq!(report.outcome("CHK-SIGN-10"), Problem);
+    assert!(report.message("CHK-SIGN-10").contains("config.bad_value"));
+    let report = host
+        .report(OPEN_CONTENT, &more.replace(", \"pam\"", ""))
+        .await;
+    assert_eq!(report.outcome("CHK-SIGN-10"), Ok);
 }

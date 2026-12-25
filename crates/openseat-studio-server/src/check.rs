@@ -8,6 +8,7 @@
 mod backends;
 mod content;
 mod host;
+mod pam;
 mod report;
 mod runtime;
 mod settings;
@@ -66,6 +67,7 @@ struct Surroundings {
     store: Result<Option<Arc<dyn Store>>>,
     uid: u32,
     runtime: runtime::Runtime,
+    pam: pam::Pam,
 }
 
 /// Runs the probes in their order. It changes nothing but the evidence of a
@@ -109,6 +111,7 @@ pub async fn run(options: Options) -> Report {
         },
         uid: rustix::process::geteuid().as_raw(),
         runtime: runtime::Runtime::of_this_host(),
+        pam: pam::Pam::of_this_host(&config),
     };
     let report = examine(&config, &around, options.probe_external).await;
     if let Ok(Some(store)) = opened {

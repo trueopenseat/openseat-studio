@@ -130,8 +130,7 @@ pub struct KeptName {
     pub value: String,
 }
 
-/// The answer of `openseat-studio resolve-identity <name>`: one JSON object
-/// of at most 64 KiB on standard output (SIGN-12).
+/// What the name service says of a name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum LookupAnswer {
@@ -141,6 +140,18 @@ pub enum LookupAnswer {
     NotFound,
     /// The name service could not answer. It is never read as "not found".
     Failed,
+}
+
+/// The answer of `openseat-studio resolve-identity <name>`: one JSON object
+/// of at most 64 KiB on standard output (SIGN-12).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resolution {
+    /// The answer of the name service.
+    pub answer: LookupAnswer,
+    /// Whether the account stands in `/etc/passwd`. One that does not is of a
+    /// directory, and only PAM knows whether it is still good (DL-355).
+    pub local: bool,
 }
 
 /// The most bytes that the resolver child may write.

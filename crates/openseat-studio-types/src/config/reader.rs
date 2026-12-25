@@ -244,10 +244,11 @@ impl<'t> Document<'t> {
 
     /// Takes back what was said about the values below a table. An unknown key
     /// stays wrong.
-    pub(super) fn ignore_values(&mut self, prefix: &str) {
+    pub(super) fn ignore_values(&mut self, prefix: &str, but: &[&str]) {
         self.problems.retain(|(_, e)| {
             let key = e.detail.get("key").and_then(|k| k.as_str());
-            e.code != ErrorCode::ConfigBadValue || !key.is_some_and(|k| k.starts_with(prefix))
+            e.code != ErrorCode::ConfigBadValue
+                || !key.is_some_and(|k| k.starts_with(prefix) && !but.contains(&k))
         });
     }
 

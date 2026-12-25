@@ -1,8 +1,8 @@
 //! From a user to the account that their sessions run as (SIGN-12, SIGN-13,
 //! SIGN-14). The Studio makes no account.
 
-use crate::Admitted;
 use crate::sign_in::outcome_of;
+use crate::{Admitted, Broker};
 use openseat_studio_store::Store;
 use openseat_studio_store::model::{IdentityPin, LoginIdentity};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
@@ -10,11 +10,13 @@ use openseat_studio_types::authz::{Access, Target, authorize};
 use openseat_studio_types::config::{Config, Mapping, NameFrom};
 use openseat_studio_types::error::{Error, ErrorCode, Fault, Result};
 use openseat_studio_types::id::{RequestId, UserId};
-use openseat_studio_types::identity::{IdentitySource, LookupAnswer, PosixIdentity};
-use openseat_studio_types::launcher::BoxFuture;
+use openseat_studio_types::identity::{
+    IdentitySource, LookupAnswer, PosixIdentity, Resolution, SignInMethod,
+};
+use openseat_studio_types::launcher::{BackendKind, BoxFuture};
 use openseat_studio_types::time::Clock;
 use openseat_studio_types::{names, nss};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,9 +25,9 @@ const MAX_NOTE: usize = 500;
 
 /// Asks the name service for an account.
 pub trait Lookup: Send + Sync {
-    /// The account of a name. No answer in time is
-    /// `identity.directory_unavailable`.
-    fn lookup(&self, name: String) -> BoxFuture<'_, Result<LookupAnswer>>;
+    /// The account of a name, and whether this host has it itself. No answer
+    /// in time is `identity.directory_unavailable`.
+    fn lookup(&self, name: String) -> BoxFuture<'_, Result<Resolution>>;
 }
 
 /// The lookup in a child process, `openseat-studio resolve-identity <name>`,
@@ -39,7 +41,7 @@ pub struct ChildLookup {
 }
 
 impl Lookup for ChildLookup {
-    fn lookup(&self, name: String) -> BoxFuture<'_, Result<LookupAnswer>> {
+    fn lookup(&self, name: String) -> BoxFuture<'_, Result<Resolution>> {
         let mut command = std::process::Command::new(&self.program);
         command.arg("resolve-identity").arg(name);
         let limit = Instant::now() + self.timeout;
@@ -53,8 +55,8 @@ impl Lookup for ChildLookup {
 
 /// What the child does: it asks the name service, and may block.
 #[must_use]
-pub fn lookup_here(name: &str) -> LookupAnswer {
-    nss::lookup(name)
+pub fn lookup_here(name: &str) -> Resolution {
+    nss::resolve(name, Path::new("/etc/passwd"))
 }
 
 /// Who clears a pin.
@@ -74,23 +76,40 @@ pub struct Accounts {
     store: Arc<dyn Store>,
     clock: Arc<dyn Clock>,
     lookup: Arc<dyn Lookup>,
+    broker: Broker,
 }
 
 impl Accounts {
-    /// Over these parts.
+    /// Over these parts, with the PAM broker of this host.
     #[must_use]
-    pub const fn new(
+    pub fn new(
         config: Arc<Config>,
         store: Arc<dyn Store>,
         clock: Arc<dyn Clock>,
         lookup: Arc<dyn Lookup>,
     ) -> Self {
+        let broker = Broker::of_this_host(&config);
         Self {
             config,
             store,
             clock,
             lookup,
+            broker,
         }
+    }
+
+    /// With another broker, for a test.
+    #[must_use]
+    pub fn with_broker(mut self, broker: Broker) -> Self {
+        self.broker = broker;
+        self
+    }
+
+    /// Whether the PAM of this host judges the accounts of a backend: their
+    /// sessions run on this host.
+    fn is_on_this_host(&self, backend: &str) -> bool {
+        let kind = self.config.backends.iter().find(|b| b.name == backend);
+        !kind.is_some_and(|b| matches!(b.kind, BackendKind::Kubernetes | BackendKind::External))
     }
 
     /// The identity for a start on a backend. The first one is pinned, and
@@ -116,7 +135,8 @@ impl Accounts {
         let (name, mapped) = account_name(&self.config, logins).inspect_err(|error| {
             tracing::warn!(%user, backend, reason = error.code.as_str(), "{NO_ACCOUNT_HELP}");
         })?;
-        let identity = match self.lookup.lookup(name.clone()).await? {
+        let Resolution { answer, local } = self.lookup.lookup(name.clone()).await?;
+        let identity = match answer {
             LookupAnswer::Found(identity) => identity,
             LookupAnswer::NotFound => {
                 tracing::warn!(%user, backend, account = name, "the host has no such account; {NO_ACCOUNT_HELP}");
@@ -134,6 +154,14 @@ impl Accounts {
                 error
             }
         })?;
+        // The name service does not say that an account of a directory has
+        // expired (DL-355). The helper judges those of the host itself.
+        if !local && self.is_on_this_host(backend) {
+            let good = self.broker.check_account(identity.name.clone()).await;
+            good.inspect_err(|error| {
+                tracing::warn!(%user, backend, account = identity.name, reason = error.code.as_str(), "the host does not let this account start a session");
+            })?;
+        }
         let now = self.clock.now();
         let account = identity.account();
         let event = |outcome| {
@@ -253,6 +281,15 @@ fn name_of(
     config: &Config,
     login: &LoginIdentity,
 ) -> std::result::Result<(String, bool), &'static str> {
+    // The host gave this one its name at the sign-in.
+    if login.method == SignInMethod::Pam {
+        let name = crate::pam::name_of_key(&login.account_key);
+        return if names::is_account_name(name) {
+            Ok((name.to_owned(), false))
+        } else {
+            Err("value fails the pattern")
+        };
+    }
     let entry = config
         .identity
         .mapping
@@ -326,25 +363,26 @@ mod tests {
     use openseat_studio_types::Timestamp;
     use openseat_studio_types::authz::{Caller, Credential, Scope};
     use openseat_studio_types::id::{LoginIdentityId, SignInSessionId};
-    use openseat_studio_types::identity::SignInMethod;
     use openseat_studio_types::secret::Secret;
     use openseat_studio_types::time::FakeClock;
     use sqlx::ConnectOptions;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     const NOW: Timestamp = Timestamp::from_millis(1_800_000_000_000);
 
-    struct Directory(Mutex<Option<PosixIdentity>>, Mutex<Vec<String>>);
+    struct Directory(Mutex<Option<PosixIdentity>>, Mutex<Vec<String>>, AtomicBool);
 
     impl Lookup for Directory {
-        fn lookup(&self, name: String) -> BoxFuture<'_, Result<LookupAnswer>> {
+        fn lookup(&self, name: String) -> BoxFuture<'_, Result<Resolution>> {
             self.1.lock().unwrap().push(name.clone());
             let found = self.0.lock().unwrap().clone();
             let answer = match found {
                 Some(who) if who.name == name => LookupAnswer::Found(who),
                 _ => LookupAnswer::NotFound,
             };
-            Box::pin(async move { Ok(answer) })
+            let local = self.2.load(Ordering::SeqCst);
+            Box::pin(async move { Ok(Resolution { answer, local }) })
         }
     }
 
@@ -401,7 +439,11 @@ mod tests {
         let store = SqliteStore::open(&file, Duration::from_secs(5), NOW)
             .await
             .unwrap();
-        let directory = Arc::new(Directory(Mutex::new(Some(ana())), Mutex::default()));
+        let directory = Arc::new(Directory(
+            Mutex::new(Some(ana())),
+            Mutex::default(),
+            AtomicBool::new(true),
+        ));
         let config = Config::parse(&format!("{SMALL}{more}")).unwrap();
         let accounts = Accounts::new(
             Arc::new(config),
@@ -547,6 +589,25 @@ mod tests {
         assert!(world.directory.1.lock().unwrap().is_empty());
         assert!(world.store.pins(user).await.unwrap().is_empty());
         assert!(world.events().await.is_empty());
+    }
+
+    /// A login identity of the method `pam` has the name with it (SIGN-13).
+    #[tokio::test]
+    async fn a_host_account_has_its_own_name() {
+        let world = world("[auth]\nmethods = [\"pam\"]\n").await;
+        let login = |key: &str| LoginIdentity {
+            id: LoginIdentityId::new(),
+            user_id: UserId::new(),
+            method: SignInMethod::Pam,
+            account_key: key.into(),
+            posix_name_proposals: vec![],
+            password_hash: None,
+            one_time_expires_at: None,
+        };
+        let name = |key: &str| account_name(&world.accounts.config, &[login(key)]);
+        assert_eq!(name("1001|ana").unwrap(), ("ana".to_owned(), false));
+        let error = name("1001|ana@example.org").unwrap_err();
+        assert_eq!(error.code, ErrorCode::IdentityNoAccount);
     }
 
     #[tokio::test]

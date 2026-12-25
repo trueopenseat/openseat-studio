@@ -10,6 +10,7 @@ use openseat_studio_store::model::{FlowStep, FlowStepKind, LoginIdentity, User};
 use openseat_studio_types::audit::{Actor, Outcome};
 use openseat_studio_types::config::{Config, External};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::id::UserId;
 use openseat_studio_types::identity::{ExternalIdentity, KeptName, SignInMethod};
 use openseat_studio_types::secret::{Secret, SecretHash, is_base64url};
 use sha2::{Digest, Sha256};
@@ -384,6 +385,25 @@ impl Auth {
         self.config.auth.external(method).ok_or_else(not_listed)
     }
 
+    /// Makes the user of a first sign-in. One of the host has the name of the
+    /// account, and everybody else a derived one (DL-077).
+    async fn add_named(&self, identity: &ExternalIdentity, origin: Origin) -> Result<UserId> {
+        let key = &identity.account_key;
+        if identity.method != SignInMethod::Pam {
+            let name = derived_name(identity.method, key);
+            return self.add_external_user(identity, name, origin).await;
+        }
+        let name = crate::pam::name_of_key(key).to_owned();
+        let added = self.add_external_user(identity, name, origin).await;
+        added.map_err(|error| match error.code {
+            ErrorCode::RequestInvalid => Error::new(
+                ErrorCode::RequestInvalid,
+                "Another user of this Studio has the name of your host account. Ask your administrator to link the account to that user.",
+            ),
+            _ => error,
+        })
+    }
+
     /// Signs in whom another method accepted, and makes the user where the
     /// rules of the method allow it.
     pub async fn sign_in_external(
@@ -403,10 +423,7 @@ impl Auth {
             admits(people, &identity, known.as_ref().map(|(user, _)| user))?;
             let user = match &known {
                 Some((user, _)) => user.id,
-                None => {
-                    let name = derived_name(method, &account_key);
-                    self.add_external_user(&identity, name, origin).await?
-                }
+                None => self.add_named(&identity, origin).await?,
             };
             actor = Actor::user(user);
             let administrator = in_group(&identity, &people.administrator_groups);

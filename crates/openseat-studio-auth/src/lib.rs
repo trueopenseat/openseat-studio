@@ -1,14 +1,18 @@
-//! Who a person is: the sign-in with a password of the Studio, through a
-//! provider or behind an authenticating proxy, sign-in sessions, API tokens, the device flow, and the host account of a user.
+//! Who a person is: the sign-in with a password of the Studio, with an
+//! account of the host, through a provider or behind an authenticating proxy,
+//! sign-in sessions, API tokens, the device flow, and the host account of a
+//! user.
 //!
 //! [`Auth`] is what the server holds. Every method decides against the
 //! current rows of the store.
 
 #![warn(missing_docs)]
 
+mod broker;
 mod external;
 pub mod identity;
 mod oidc;
+mod pam;
 mod password;
 mod provider;
 mod sign_in;
@@ -16,6 +20,7 @@ mod throttle;
 mod tokens;
 pub mod users;
 
+pub use broker::Broker;
 pub use external::{
     Departure, Methods, Return, client_secret, kept_name, probe_provider, proxy_secret,
 };
@@ -139,6 +144,8 @@ pub struct Auth {
     warnings: Arc<throttle::Warnings>,
     /// What the methods beside `local` need, where the server gave it.
     methods: Option<Arc<Methods>>,
+    /// Asks the host about its accounts.
+    broker: Broker,
     #[cfg(test)]
     slots_taken: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -148,6 +155,7 @@ impl Auth {
     #[must_use]
     pub fn new(config: Arc<Config>, store: Arc<dyn Store>, clock: Arc<dyn Clock>) -> Self {
         password::prepare();
+        let broker = Broker::of_this_host(&config);
         let slots = Arc::new(Semaphore::new(config.auth.hash_slots as usize));
         Self {
             config,
@@ -157,9 +165,17 @@ impl Auth {
             refusals: Arc::default(),
             warnings: Arc::default(),
             methods: None,
+            broker,
             #[cfg(test)]
             slots_taken: Arc::default(),
         }
+    }
+
+    /// With another broker than the one of this host, for a test.
+    #[must_use]
+    pub fn with_broker(mut self, broker: Broker) -> Self {
+        self.broker = broker;
+        self
     }
 
     /// How many password hashes were begun. A test counts with it.

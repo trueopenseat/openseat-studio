@@ -5,7 +5,7 @@
 //! calls [`lookup`], and ends it at a limit with [`run_child`].
 
 use crate::error::{Error, ErrorCode, Result};
-use crate::identity::{LOOKUP_MAX_BYTES, LookupAnswer, PosixIdentity};
+use crate::identity::{LOOKUP_MAX_BYTES, LookupAnswer, PosixIdentity, Resolution};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -86,6 +86,31 @@ impl Drop for Group {
     }
 }
 
+/// Asks the name service, and says whether the account stands in the file
+/// `passwd`. Where that cannot be read the answer is a failure.
+#[must_use]
+pub fn resolve(name: &str, passwd: &std::path::Path) -> Resolution {
+    let answer = lookup(name);
+    let LookupAnswer::Found(account) = &answer else {
+        return Resolution {
+            answer,
+            local: false,
+        };
+    };
+    match std::fs::read(passwd) {
+        Ok(text) => {
+            let local = text
+                .split(|b| *b == b'\n')
+                .any(|line| line.split(|b| *b == b':').next() == Some(account.name.as_bytes()));
+            Resolution { answer, local }
+        }
+        Err(_) => Resolution {
+            answer: LookupAnswer::Failed,
+            local: false,
+        },
+    }
+}
+
 /// Runs a child for an answer of at most 64 KiB. No answer until `limit`, a
 /// crash and a longer answer are `identity.directory_unavailable`, and
 /// nothing of the child is left then.
@@ -140,6 +165,30 @@ mod tests {
         };
         assert_eq!((root.uid, root.gid), (0, 0));
         assert!(root.shell.is_absolute() && !root.groups.contains(&0));
+    }
+
+    /// The first field alone counts, and a file that cannot be read is no
+    /// answer.
+    #[test]
+    fn an_account_is_local_where_the_file_has_it() {
+        let file = std::env::temp_dir().join(format!("passwd-{}", std::process::id()));
+        for (text, local) in [
+            ("root:x:0:0:root:/root:/bin/sh\n", true),
+            (
+                "toor:x:0:0:root:/root:/bin/sh\nrootx:x:1:1::/:/bin/sh\n",
+                false,
+            ),
+            ("", false),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            let found = resolve("root", &file);
+            assert!(matches!(found.answer, LookupAnswer::Found(_)));
+            assert_eq!(found.local, local, "{text}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(resolve("root", &file).answer, LookupAnswer::Failed);
+        let absent = resolve("no-such-account-of-openseat", &file).answer;
+        assert_eq!(absent, LookupAnswer::NotFound);
     }
 
     fn sh(script: &str) -> std::process::Command {

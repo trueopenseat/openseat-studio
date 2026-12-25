@@ -41,7 +41,8 @@ impl Runtime {
                     "{shown}: is not on a file system of its own, so a person can fill /run \
                      and stop this host"
                 ),
-                "restart the host when its sessions may end; if that does not help, \
+                "end the sessions and install the package again, or restart the host; if that \
+                 does not help, \
                  `systemctl status 'run-openseat\\x2dstudio.mount'` says why it is not mounted",
             ));
         };

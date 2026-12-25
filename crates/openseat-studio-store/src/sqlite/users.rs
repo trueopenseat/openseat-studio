@@ -353,6 +353,26 @@ impl Users for SqliteStore {
         })
     }
 
+    fn half_known(&self, method: SignInMethod, account_key: String) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async move {
+            let (first, second) = account_key.split_once('|').unwrap_or((&account_key, ""));
+            let found: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM login_identities WHERE method = ?1 AND account_key <> ?2
+                     AND (substr(account_key, 1, instr(account_key, '|') - 1) = ?3
+                          OR substr(account_key, instr(account_key, '|') + 1) = ?4)
+                 LIMIT 1",
+            )
+            .bind(method.as_str())
+            .bind(&account_key)
+            .bind(first)
+            .bind(second)
+            .fetch_optional(&self.readers)
+            .await
+            .map_err(db)?;
+            Ok(found.is_some())
+        })
+    }
+
     fn users(
         &self,
         name: Option<String>,

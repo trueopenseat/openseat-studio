@@ -3,6 +3,7 @@
 
 mod common;
 
+use common::broker::Broker;
 use common::{Ask, Person, Reply, Studio, browser, program};
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
@@ -875,4 +876,144 @@ async fn a_demotion_and_a_disabling_end_what_is_open() {
         assert!(still.await.is_err(), "the log of the owner goes on");
         studio.stop().await;
     }
+}
+
+/// AT-IDEN-02-9 (DL-355): the host is asked about an account of a directory
+/// at each start and each resume. An account of the host itself is not.
+#[tokio::test]
+async fn at_iden_02_9_an_account_of_a_directory_is_asked_about() {
+    let studio = Studio::start(|c| c.content.auto_resume = true).await;
+    let broker = Broker::start(&studio);
+    let ana = studio.person("ana", false).await;
+    let ben = studio.person("ben", false).await;
+    studio.directory_account("ana", 1001);
+    let first = run(&studio, &ana).await;
+    let second = run(&studio, &ana).await;
+    let question = json!({ "op": "check_account", "user": "ana" });
+    assert_eq!(broker.asked(), [question.clone(), question.clone()]);
+    let ask = async |path: String| studio.ask(browser(&ana, "POST", &path)).await;
+    let start = async |who: &Person| {
+        let ask = browser(who, "POST", SESSIONS).with(start_body());
+        studio.ask(ask).await
+    };
+    assert_eq!(ask(second.path("/stop")).await.status, 202);
+    let is = async |session: &Running| state(&studio, &ana, session.id).await;
+    until("stopped", async || is(&second).await == "stopped").await;
+
+    let expired = "identity.account_expired";
+    broker.says("check_account", "ana", json!({ "result": expired }));
+    let token = studio.token(&ana, &[Scope::Read, Scope::Session]).await;
+    let starts = || {
+        let all = studio.host.operations();
+        all.into_iter().filter(|o| *o == "start").count()
+    };
+    assert_eq!(starts(), 2);
+    let by_browser = start(&ana).await;
+    let by_token = program(&token, "POST", SESSIONS).with(start_body());
+    let by_token = studio.ask(by_token).await;
+    let resume = ask(second.path("/resume")).await;
+    for reply in [by_browser, by_token, resume] {
+        assert_eq!((reply.status, reply.code().as_str()), (403, expired));
+    }
+    // The page has the sentence and does not load itself again.
+    broker.asked();
+    let page = format!("/open?host={}&path=%2F", second.handle);
+    let page = studio
+        .ask(browser(&ana, "GET", &page).header("accept", "text/html"))
+        .await;
+    assert_eq!(page.status, 403, "{}", page.text);
+    assert!(
+        page.text.contains("The host account has expired."),
+        "{}",
+        page.text
+    );
+    assert_eq!(broker.asked().len(), 1);
+    for asks_again in ["http-equiv", "data-live"] {
+        assert!(!page.text.contains(asks_again), "{}", page.text);
+    }
+    assert_eq!(
+        (is(&first).await, is(&second).await),
+        ("running".into(), "stopped".into())
+    );
+    let all = studio.ask(browser(&ana, "GET", SESSIONS)).await;
+    assert_eq!((all.items().len(), starts()), (2, 2));
+    let events = studio
+        .events(&["session.launched", "session.resumed"])
+        .await;
+    let refused = |outcome: Outcome, reason: &str| {
+        let is = |e: &&AuditEvent| e.outcome == outcome && e.reason.as_deref() == Some(reason);
+        events.iter().filter(is).count()
+    };
+    assert_eq!(refused(Outcome::Denied, expired), 4);
+
+    // It is good again.
+    broker.says("check_account", "ana", json!({ "result": "ok" }));
+    let resumed = ask(second.path("/resume")).await;
+    assert_eq!(resumed.status, 202, "{}", resumed.text);
+
+    for (answer, status, code) in [
+        (
+            json!({ "result": "identity.directory_unavailable" }),
+            503,
+            "identity.directory_unavailable",
+        ),
+        (
+            json!({ "result": "identity.no_account" }),
+            403,
+            "identity.no_account",
+        ),
+        (Value::Null, 503, "auth.pam_timeout"),
+    ] {
+        broker.says("check_account", "ana", answer);
+        let reply = start(&ana).await;
+        assert_eq!((reply.status, reply.code().as_str()), (status, code));
+    }
+    broker.stop().await;
+    let reply = start(&ana).await;
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (503, "auth.broker_unavailable")
+    );
+    let started = studio
+        .ask(browser(&ben, "POST", SESSIONS).with(start_body()))
+        .await;
+    assert_eq!(started.status, 202, "{}", started.text);
+    let events = studio.events(&["session.launched"]).await;
+    let failed = events.iter().filter(|e| e.outcome == Outcome::Failed);
+    let failed: Vec<_> = failed.map(|e| e.reason.as_deref().unwrap()).collect();
+    assert_eq!(
+        failed,
+        [
+            "identity.directory_unavailable",
+            "auth.pam_timeout",
+            "auth.broker_unavailable"
+        ]
+    );
+    assert_eq!(studio.app.store.pins(ana.id).await.unwrap().len(), 1);
+    studio.stop().await;
+}
+
+/// The check comes before the pin, so a refused start of a person who never
+/// had a session writes nothing but its event.
+#[tokio::test]
+async fn at_iden_02_9_a_refused_start_writes_no_pin() {
+    let studio = Studio::start(|_| {}).await;
+    let broker = Broker::start(&studio);
+    let ana = studio.person("ana", false).await;
+    studio.directory_account("ana", 1001);
+    broker.says(
+        "check_account",
+        "ana",
+        json!({ "result": "identity.account_locked" }),
+    );
+    let reply = studio
+        .ask(browser(&ana, "POST", SESSIONS).with(start_body()))
+        .await;
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (403, "identity.account_locked")
+    );
+    assert!(studio.app.store.pins(ana.id).await.unwrap().is_empty());
+    assert!(studio.events(&["identity.pinned"]).await.is_empty());
+    studio.stop().await;
 }

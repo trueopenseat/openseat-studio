@@ -3,7 +3,7 @@
 use super::*;
 use crate::identity::{Accounts, Clearer, Lookup};
 use openseat_studio_store::model::IdentityPin;
-use openseat_studio_types::identity::{Account, IdentitySource, LookupAnswer};
+use openseat_studio_types::identity::{Account, IdentitySource, LookupAnswer, Resolution};
 use openseat_studio_types::launcher::BoxFuture;
 
 /// What a method of stage 2 reports about a person.
@@ -361,10 +361,12 @@ async fn an_ended_administrator_revokes_no_token_and_clears_no_pin() {
 struct Nobody;
 
 impl Lookup for Nobody {
-    fn lookup(
-        &self,
-        _: String,
-    ) -> BoxFuture<'_, openseat_studio_types::error::Result<LookupAnswer>> {
-        Box::pin(async { Ok(LookupAnswer::NotFound) })
+    fn lookup(&self, _: String) -> BoxFuture<'_, openseat_studio_types::error::Result<Resolution>> {
+        Box::pin(async {
+            Ok(Resolution {
+                answer: LookupAnswer::NotFound,
+                local: false,
+            })
+        })
     }
 }

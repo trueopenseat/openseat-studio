@@ -120,6 +120,21 @@
 # "login_name" takes the name of a local user as the name of the host account.
 #posix_name_from = "mapping"
 
+# Sign-in with the accounts of this host and of the directory behind them:
+# methods = ["local", "pam"]. /etc/openseat-studio/pamd.toml says which uids
+# may, and /etc/pam.d/openseat-studio how a password is checked.
+#[auth.pam]
+# How long to wait for the host. Every start with an account of a directory
+# asks it too, so this holds without the method as well.
+#broker_timeout = "20s"
+# An empty list admits every account that pamd.toml admits.
+#allow_groups = []
+#provision = "on_first_sign_in"
+# The people of this group are administrators.
+#[[auth.pam.group_map]]
+#group = "studio-admins"
+#role = "administrator"
+
 # Sign-in at a provider: methods = ["local", "oidc"]. Register the address
 # https://<server.host>/auth/oidc/callback there.
 #[auth.oidc]
