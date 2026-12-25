@@ -10,11 +10,19 @@ use openseat_studio_types::authz::Access;
 use openseat_studio_types::error::Error;
 use openseat_studio_types::ops::{self, Method};
 use openseat_studio_types::secret::Secret;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, LOCATION};
+use reqwest::header::{
+    ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_TYPE, HeaderValue, LOCATION, SEC_WEBSOCKET_ACCEPT,
+    SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_PROTOCOL, SEC_WEBSOCKET_VERSION, UPGRADE,
+};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::time::Duration;
+use tokio_tungstenite::tungstenite::handshake::client::generate_key;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+
+/// A connection that has become a WebSocket.
+pub type Socket = reqwest::Upgraded;
 
 /// The longest answer that is held in memory. A stream has no limit.
 const MAX_BODY: usize = 32 << 20;
@@ -150,6 +158,43 @@ impl Client {
             return Ok(response);
         }
         Err(self.refusal(response, changes).await)
+    }
+
+    /// Opens a WebSocket for bytes at a path of the server. A refusal is the
+    /// same as that of any other request.
+    pub async fn socket(
+        &self,
+        path: &str,
+        protocol: &'static str,
+        (name, value): (&'static str, HeaderValue),
+    ) -> Result<Socket> {
+        let token = self.token.as_ref().ok_or_else(|| self.not_signed_in())?;
+        let key = generate_key();
+        let builder = self
+            .http
+            .get(format!("{}{path}", self.server))
+            .header(ACCEPT, "application/problem+json")
+            .header(AUTHORIZATION, bearer(token)?)
+            .header(CONNECTION, "Upgrade")
+            .header(UPGRADE, "websocket")
+            .header(SEC_WEBSOCKET_VERSION, "13")
+            .header(SEC_WEBSOCKET_KEY, &key)
+            .header(SEC_WEBSOCKET_PROTOCOL, protocol)
+            .header(name, value);
+        let response = self.send(builder, false).await?;
+        if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+            return Err(self.refusal(response, false).await);
+        }
+        let said = |name| response.headers().get(name).map(HeaderValue::as_bytes);
+        if said(SEC_WEBSOCKET_ACCEPT) != Some(derive_accept_key(key.as_bytes()).as_bytes())
+            || said(SEC_WEBSOCKET_PROTOCOL) != Some(protocol.as_bytes())
+        {
+            return Err(self.strange("its WebSocket is not the one that was asked for"));
+        }
+        response
+            .upgrade()
+            .await
+            .map_err(|e| self.no_answer(&e, false))
     }
 
     /// Asks, and reads the whole answer.

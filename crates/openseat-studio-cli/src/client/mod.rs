@@ -5,6 +5,7 @@ mod files;
 mod http;
 mod login;
 pub mod show;
+mod ssh;
 
 use crate::output::{Failure, Form, Result, can_ask, confirm, say, say_json};
 use files::{Credentials, token_of_env};
@@ -166,6 +167,12 @@ pub enum Command {
     /// See the ports of a session and share them.
     #[command(subcommand)]
     Port(Port),
+    /// Carry the bytes of an SSH client to a session. The lines for your SSH
+    /// configuration on the page of the session run this. [ssh.connect]
+    Ssh {
+        /// The id of the session.
+        id: SessionId,
+    },
     /// Work with API tokens.
     #[command(subcommand)]
     Token(Token),
@@ -591,6 +598,10 @@ pub async fn run(command: Command, options: &Options) -> Result<()> {
             act(options, "sign_in_session.end", &id.to_string(), done).await
         }
         Command::Audit(command) => audit(command, options).await,
+        Command::Ssh { .. } if options.json() => Err(Failure::usage(
+            "ssh passes bytes on and has no answer to show as JSON",
+        )),
+        Command::Ssh { id } => ssh::ssh(&options.client()?, id).await,
         Command::Error(Explain::Explain { code }) => explain(&code, options),
         Command::Api(Describe::Openapi) => {
             let request = Request::new("api.description.get", &[])?;

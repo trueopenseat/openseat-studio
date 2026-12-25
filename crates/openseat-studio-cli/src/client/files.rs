@@ -11,6 +11,7 @@ use openseat_studio_types::names::{CONFIG_DIR_ENV, PROFILE_ENV, SERVER_ENV, TOKE
 use openseat_studio_types::secret::Secret;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -206,16 +207,18 @@ impl Credentials {
     fn save_to(&self, path: &Path) -> Result<()> {
         let text = toml::to_string(self)
             .map_err(|_| Failure::usage("the credentials could not be written"))?;
-        let (beside, mut file) = private_file(path)?;
-        let written = file
-            .write_all(text.as_bytes())
-            .and_then(|()| file.sync_all())
-            .and_then(|()| std::fs::rename(&beside, path));
-        written.map_err(|e| {
-            let _ = std::fs::remove_file(&beside);
-            cannot_write(path, &e)
-        })
+        make_directory(path)
+            .and_then(|()| replace(path, text.as_bytes()))
+            .map_err(|e| cannot_write(path, &e))
     }
+}
+
+/// The file of the host keys of sessions. The block for the SSH client names
+/// this place, so the variable for the directory of this command does not
+/// move it.
+pub fn known_hosts() -> Result<PathBuf> {
+    let home = env("HOME").ok_or_else(|| Failure::usage("no home directory is set"))?;
+    Ok(Path::new(&home).join(".config/openseat-studio/known_hosts"))
 }
 
 fn cannot_write(path: &Path, error: &std::io::Error) -> Failure {
@@ -226,25 +229,52 @@ fn cannot_write(path: &Path, error: &std::io::Error) -> Failure {
     ))
 }
 
-/// A new empty file of mode 0600 beside `path`, in a directory that is made
-/// where it is absent.
-fn private_file(path: &Path) -> Result<(PathBuf, std::fs::File)> {
-    let dir = path.parent().unwrap_or(Path::new("/"));
+/// Makes the directory of a file, for this person alone.
+pub fn make_directory(path: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(dir)
-        .map_err(|e| cannot_write(path, &e))?;
-    let beside = dir.join(format!(".credentials.{}", std::process::id()));
+        .create(path.parent().unwrap_or(Path::new("/")))
+}
+
+/// Opens a file of mode 0600 that is made where it is absent.
+pub fn private(path: &Path, how: &mut OpenOptions) -> std::io::Result<File> {
+    how.create(true).mode(0o600).open(path)
+}
+
+/// Whether nobody else can read a file.
+pub fn is_private(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o077 == 0)
+}
+
+/// A new empty file of mode 0600 beside `path`, in a directory that is made
+/// where it is absent.
+fn private_file(path: &Path) -> Result<(PathBuf, File)> {
+    make_directory(path)
+        .and_then(|()| beside(path))
+        .map_err(|e| cannot_write(path, &e))
+}
+
+fn beside(path: &Path) -> std::io::Result<(PathBuf, File)> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let beside = path.with_file_name(format!(".{name}.{}", std::process::id()));
     // What a killed run of the same number left behind.
     let _ = std::fs::remove_file(&beside);
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&beside)
-        .map_err(|e| cannot_write(path, &e))?;
+    let file = private(&beside, OpenOptions::new().write(true).create_new(true))?;
     Ok((beside, file))
+}
+
+/// Puts a private file with these bytes in the place of `path` in one step.
+pub fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let (beside, mut file) = beside(path)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&beside, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    written
 }
 
 #[cfg(test)]

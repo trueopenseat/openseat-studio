@@ -194,6 +194,7 @@ pub(super) async fn connect(app: &App, mut call: Call) -> Result<Answer> {
     app.store.create_step(step).await?;
     json(&SshAnswer {
         generation: session.generation,
+        handle: session.handle,
         host_public_key: key.to_string(),
         ssh_user: identity.name,
         stream_token: token,

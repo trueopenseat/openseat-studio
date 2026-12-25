@@ -2068,7 +2068,9 @@ dependencies = [
 name = "openseat-studio-cli"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "clap",
+ "openseat-studio-agent",
  "openseat-studio-auth",
  "openseat-studio-server",
  "openseat-studio-store",
@@ -2079,6 +2081,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "toml",
  "uuid",
 ]

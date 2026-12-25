@@ -39,6 +39,9 @@ pub const CHANNELS: &[&str] = &[
 pub struct SshAnswer {
     /// The incarnation of the session.
     pub generation: u32,
+    /// The name of the session in addresses. The command line knows the id
+    /// alone, and [`alias`] is made of this.
+    pub handle: Handle,
     /// The host key as one line. It is text here, because the command line
     /// has a code of its own for one that is no key.
     #[serde(default)]

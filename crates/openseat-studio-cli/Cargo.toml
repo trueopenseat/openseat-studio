@@ -25,13 +25,16 @@ name = "openseat-studio"
 path = "src/main.rs"
 
 [dependencies]
+# Without its features: what both ends of an SSH connection do.
+openseat-studio-agent.workspace = true
 openseat-studio-types.workspace = true
 clap.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
+tokio-tungstenite.workspace = true
 toml.workspace = true
 openseat-studio-auth = { workspace = true, optional = true }
 openseat-studio-server = { workspace = true, optional = true }
@@ -39,6 +42,7 @@ openseat-studio-store = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["thread"], optional = true }
 
 [dev-dependencies]
+base64.workspace = true
 uuid.workspace = true
 
 [lints]
