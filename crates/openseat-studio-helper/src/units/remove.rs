@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn a_directory_is_set_aside_with_one_step() {
         use std::os::unix::fs::PermissionsExt;
-        let root = dir("aside");
+        let root = dir("set-aside");
         let (from, to) = (root.join("user"), root.join("aside"));
         std::fs::create_dir(&from).unwrap();
         std::fs::write(from.join("file"), "").unwrap();
