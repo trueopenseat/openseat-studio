@@ -187,6 +187,14 @@ impl ApiToken {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct ApiTokenId(String);
 
+impl std::str::FromStr for ApiTokenId {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        Self::parse(text)
+    }
+}
+
 impl ApiTokenId {
     /// Reads 8 characters of base64url.
     pub fn parse(text: &str) -> Result<Self> {
