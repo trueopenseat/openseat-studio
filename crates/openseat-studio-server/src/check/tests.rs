@@ -5,6 +5,7 @@ use super::*;
 use crate::catalogue::products::Products;
 use openseat_studio_launch::fake::FakeHost;
 use openseat_studio_launch::{Established, ProbeOutcome, ProbeReason, ProbeResult, Protection};
+use openseat_studio_store::repo::Sessions;
 use openseat_studio_types::helper::{HostFacts, Operation, Pong, Request, encode_reply};
 use openseat_studio_types::identity::LookupAnswer;
 use openseat_studio_types::launcher::BoxFuture;
@@ -183,9 +184,7 @@ impl Report {
     /// The ids of what is not good.
     fn to_fix(&self) -> Vec<&str> {
         let bad = self.probes.iter().filter(|p| p.counts_as_problem());
-        bad.map(|p| p.id.as_str())
-            .filter(|i| *i != UNFINISHED)
-            .collect()
+        bad.map(|p| p.id.as_str()).collect()
     }
 }
 
@@ -827,6 +826,9 @@ async fn the_dry_run_is_part_of_the_report() {
     host.fake.fail("list", ErrorCode::LauncherUnavailable, None);
     let report = host.report(OPEN_CONTENT, "").await;
     assert_eq!(report.to_fix(), ["CHK-LIFE-05"]);
-    assert!(store.findings().await.unwrap().is_empty(), "it writes nothing");
+    assert!(
+        store.findings().await.unwrap().is_empty(),
+        "it writes nothing"
+    );
     store.close().await;
 }

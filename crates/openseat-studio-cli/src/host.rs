@@ -6,7 +6,7 @@ use crate::output::{Failure, Form, Result, clean, confirm, opt, say, say_json, t
 use openseat_studio_auth::{Auth, By, NewUser};
 use openseat_studio_server::lifecycle::DryRun;
 use openseat_studio_server::{check, serve};
-use openseat_studio_store::model::{IdentityPin, LoginIdentity};
+use openseat_studio_store::model::{IdentityPin, LoginIdentity, User as StoredUser};
 use openseat_studio_store::repo::{Pins, Users};
 use openseat_studio_store::{SqliteStore, Store};
 use openseat_studio_types::api::{LoginIdentityView, OneTimePassword, PinView, UserView};
@@ -321,11 +321,17 @@ impl Studio {
         })
     }
 
+    /// Finds the user of a change, with the pins, which the change leaves as
+    /// they are. They are read before it, so that a change that is made does
+    /// not end in a failure to show it.
+    async fn find(&self, name: &str) -> Result<(UserId, Vec<IdentityPin>)> {
+        let user = self.auth.user_named(name).await?.id;
+        Ok((user, self.store.pins(user).await?))
+    }
+
     /// A user in the form of the API.
-    async fn view(&self, user: UserId) -> Result<UserView> {
-        let user = self.auth.present(user).await?;
+    async fn view(&self, user: StoredUser, pins: Vec<IdentityPin>) -> Result<UserView> {
         let identities = self.store.login_identities(user.id).await?;
-        let pins = self.store.pins(user.id).await?;
         let mut roles = BTreeSet::from([Role::User]);
         if user.administrator {
             roles.insert(Role::Administrator);
@@ -355,37 +361,31 @@ impl Studio {
         })
     }
 
-    async fn show(&self, user: UserId, form: Form) -> Result<()> {
-        let view = self.view(user).await?;
+    async fn show(&self, user: StoredUser, pins: Vec<IdentityPin>, form: Form) -> Result<()> {
+        let view = self.view(user, pins).await?;
         match form {
             Form::Json => say_json(&view)?,
             Form::Human => say(&show::user(&view)),
         }
         Ok(())
     }
+}
 
-    /// Prints a one-time password, the only time that anybody can read it.
-    async fn show_once(
-        &self,
-        user: UserId,
-        (password, ends): (Secret, Timestamp),
-        form: Form,
-    ) -> Result<()> {
-        let user = self.view(user).await?;
-        match form {
-            Form::Json => say_json(&OneTimePassword {
-                user,
-                one_time_password: password,
-                one_time_expires_at: ends,
-            })?,
-            Form::Human => say(&format!(
-                "{}\none-time password, shown only now and valid until {ends}: {}",
-                show::user(&user),
-                password.expose()
-            )),
-        }
-        Ok(())
+/// Prints a one-time password, the only time that anybody can read it.
+fn show_once(user: UserView, (password, ends): (Secret, Timestamp), form: Form) -> Result<()> {
+    match form {
+        Form::Json => say_json(&OneTimePassword {
+            user,
+            one_time_password: password,
+            one_time_expires_at: ends,
+        })?,
+        Form::Human => say(&format!(
+            "{}\none-time password, shown only now and valid until {ends}: {}",
+            show::user(&user),
+            password.expose()
+        )),
     }
+    Ok(())
 }
 
 /// Runs the part of the command `user` that changes something. The events of
@@ -430,7 +430,8 @@ fn done(form: Form, text: &str) {
 async fn change(studio: &Studio, command: User, form: Form) -> Result<()> {
     let auth = &studio.auth;
     let by = By::command();
-    let find = async |name: &str| auth.user_named(name).await.map(|u| u.id);
+    // For an answer without the user no pins are read.
+    let id = async |name: &str| auth.user_named(name).await.map(|u| u.id);
     match command {
         User::Add {
             name,
@@ -446,18 +447,23 @@ async fn change(studio: &Studio, command: User, form: Form) -> Result<()> {
                 new.account_key = subject;
             }
             let made = auth.create_user(new, by).await?;
+            let view = studio.view(made.user, Vec::new()).await?;
             match made.one_time {
-                Some(password) => studio.show_once(made.user.id, password, form).await,
-                None => studio.show(made.user.id, form).await,
+                Some(password) => show_once(view, password, form)?,
+                None if form == Form::Json => say_json(&view)?,
+                None => say(&show::user(&view)),
             }
+            Ok(())
         }
         User::Disable { user, .. } => {
-            let user = auth.disable_user(find(&user).await?, by).await?;
-            studio.show(user.id, form).await
+            let (user, pins) = studio.find(&user).await?;
+            let user = auth.disable_user(user, by).await?;
+            studio.show(user, pins, form).await
         }
         User::Enable { user, .. } => {
-            let user = auth.enable_user(find(&user).await?, by).await?;
-            studio.show(user.id, form).await
+            let (user, pins) = studio.find(&user).await?;
+            let user = auth.enable_user(user, by).await?;
+            studio.show(user, pins, form).await
         }
         User::Link {
             user,
@@ -465,38 +471,38 @@ async fn change(studio: &Studio, command: User, form: Form) -> Result<()> {
             subject,
             ..
         } => {
-            let user = find(&user).await?;
+            let (user, pins) = studio.find(&user).await?;
             auth.link_identity(user, method, subject, by).await?;
-            studio.show(user, form).await
+            studio.show(auth.present(user).await?, pins, form).await
         }
         User::Unlink { user, identity, .. } => {
-            auth.unlink_identity(find(&user).await?, identity, by)
-                .await?;
+            auth.unlink_identity(id(&user).await?, identity, by).await?;
             done(form, &format!("{user} no longer signs in with {identity}"));
             Ok(())
         }
         User::SetDisplayName { user, text, .. } => {
-            let user = find(&user).await?;
-            auth.set_display_name(user, Some(text), None, by).await?;
-            studio.show(user, form).await
+            let (user, pins) = studio.find(&user).await?;
+            let user = auth.set_display_name(user, Some(text), None, by).await?;
+            studio.show(user, pins, form).await
         }
         User::Role { user, add, .. } => {
-            let user = find(&user).await?;
-            auth.set_administrator(user, add.is_some(), by).await?;
-            studio.show(user, form).await
+            let (user, pins) = studio.find(&user).await?;
+            let user = auth.set_administrator(user, add.is_some(), by).await?;
+            studio.show(user, pins, form).await
         }
         User::EndSessions { user, .. } => {
-            let ended = auth.end_sign_ins(find(&user).await?, by).await?;
+            let ended = auth.end_sign_ins(id(&user).await?, by).await?;
             done(form, &format!("ended {ended} sign-ins of {user}"));
             Ok(())
         }
         User::ResetPassword { user, .. } => {
-            let user = find(&user).await?;
-            let password = auth.reset_password(user, by).await?;
-            studio.show_once(user, password, form).await
+            let (user, pins) = studio.find(&user).await?;
+            // The user is the same before and after.
+            let view = studio.view(auth.present(user).await?, pins).await?;
+            show_once(view, auth.reset_password(user, by).await?, form)
         }
         User::Delete { user, .. } => {
-            auth.delete_user(find(&user).await?, by).await?;
+            auth.delete_user(id(&user).await?, by).await?;
             done(form, &format!("deleted {user}"));
             Ok(())
         }

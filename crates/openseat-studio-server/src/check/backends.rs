@@ -252,7 +252,12 @@ async fn reconcile(config: &Config, around: &Surroundings, name: &str) -> Probe 
     let run = dry_run(config, store.as_ref(), clock, &around.backends, Some(name)).await;
     let run = match run.map(|r| r.backends.into_iter().next()) {
         Ok(Some(run)) => run,
-        Ok(None) => return not_run("the backend is not there".into(), format!("see {REACHABLE}")),
+        Ok(None) => {
+            return not_run(
+                "the backend is not there".into(),
+                format!("see {REACHABLE}"),
+            );
+        }
         Err(error) => return not_run(with_code(&error), "see CHK-CFG-07".to_owned()),
     };
     if !run.listing_complete {
