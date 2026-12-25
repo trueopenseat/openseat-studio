@@ -384,7 +384,7 @@ impl Config {
     pub fn warnings(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         if self.content.level == Level::Path {
-            out.push("content.allow_insecure_same_origin is true: sessions share the origin of the Studio, for development only");
+            out.push("content.allow_insecure_same_origin is true: session content is served same-origin on the Studio host with no origin isolation, for development only");
         }
         if self.server.allow_insecure_cookies {
             out.push("server.allow_insecure_cookies is true: cookies are set over plain HTTP, for development only");

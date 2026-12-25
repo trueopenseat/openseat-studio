@@ -70,6 +70,20 @@ impl Duration {
         Self { count, unit: "d" }
     }
 
+    /// So many milliseconds, in the largest unit that divides them.
+    #[must_use]
+    pub fn shortest(millis: u64) -> Self {
+        let (unit, scale) = Self::UNITS
+            .into_iter()
+            .rev()
+            .find(|(_, scale)| millis > 0 && millis.is_multiple_of(*scale))
+            .unwrap_or(("s", 1000));
+        Self {
+            count: millis / scale,
+            unit,
+        }
+    }
+
     /// Reads the text form.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {

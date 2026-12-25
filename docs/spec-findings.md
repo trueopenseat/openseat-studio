@@ -19,7 +19,7 @@ takes. An entry goes when the specification says the same as the code.
 | 11 | AT-ADMN-04-5 | It checks the repository of the specification. | It has no test here. |
 | 12 | AGNT-03 | It is not clear whether `credential_ack` has a `seq`. | It has none, because it answers a frame and reports nothing. |
 | 13 | HUB-06 rule 4 | `openseat-secrets` is named as a leaf, but depends on `openseat-types`, and its signer has a closed list of purposes. | `openseat-types` comes with it and is used by nothing else. The Studio signs with its own purposes. |
-| 14 | Parts 23, 24 and 20 | The key table says "a duration" for several keys whose own section states a range. | The configuration checks that they are above zero. The package that owns the section names the range; see the build plan. |
+| 14 | Parts 23, 24 and 20 | The key table says "a duration" for several keys whose own section states a range. | The configuration checks the range of the section. A duration for which no section states one is above zero and at most 3650 days. |
 | 15 | LCON-05 | `lifecycle.capabilities_ttl` may be `"0s"`, unlike the other durations. | Zero is accepted for this key. |
 | 16 | LCON-06 | `FakeHost` is described with one deadline clock, but a deadline of the contract is a point of the monotonic clock of the process. | The fake compares deadlines with the monotonic clock and everything else with the fake clock. |
 | 17 | LCON-06 | The fake has `foreign_object` and `planted_object`, which differ in the labels only. | One call, `plant`, with the labels. |

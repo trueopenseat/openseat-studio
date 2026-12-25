@@ -300,7 +300,13 @@ fn the_path_level_needs_its_flag_and_no_domain() {
         code(&format!("{path}domain = \"c.example.org\"")),
         [ErrorCode::ConfigBadValue]
     );
-    assert_eq!(Config::parse(&file(path)).unwrap().warnings().len(), 1);
+    // The first line of `check` and a line of the log of `serve`, word by word.
+    assert_eq!(
+        Config::parse(&file(path)).unwrap().warnings(),
+        [
+            "content.allow_insecure_same_origin is true: session content is served same-origin on the Studio host with no origin isolation, for development only"
+        ]
+    );
     assert_eq!(
         code("domain = \"c.example.org\"\ntls_cert = \"/c.pem\""),
         [ErrorCode::ConfigBadValue]
@@ -339,5 +345,69 @@ fn a_wrong_value_is_not_quoted() {
         "{SMALL}[store]\npath = \"MARKER\"\nurl_file = \"MARKER\"\n"
     )) {
         assert!(!error.1.contains("MARKER"), "{error:?}");
+    }
+}
+
+/// The ranges that the sections of the lifecycle, the agent, the
+/// reconciliation and the retention state: both ends are taken, and one step
+/// beyond either is refused with the range in the text.
+#[test]
+fn a_duration_stays_in_the_range_of_its_section() {
+    for (key, low, below, high, above) in [
+        ("agent.heartbeat_interval", "1s", "999ms", "3650d", "3651d"),
+        ("agent.activity_interval", "1s", "0s", "3650d", "3651d"),
+        ("agent.ports_interval", "1s", "999ms", "3650d", "3651d"),
+        ("lifecycle.reconcile_interval", "5s", "4999ms", "1h", "61m"),
+        ("lifecycle.adopt_wait", "5s", "4s", "1h", "61m"),
+        ("lifecycle.lease_ttl", "6s", "5s", "10m", "11m"),
+        ("lifecycle.stop_grace", "1ms", "0s", "30s", "31s"),
+        ("retention.audit", "30d", "29d", "3650d", "3651d"),
+        (
+            "retention.deleted_user_name",
+            "30d",
+            "29d",
+            "3650d",
+            "3651d",
+        ),
+        (
+            "retention.sign_in_session_tombstone",
+            "7d",
+            "6d",
+            "365d",
+            "366d",
+        ),
+        ("retention.token_tombstone", "7d", "6d", "365d", "366d"),
+        ("content.websocket_ping_interval", "5s", "4s", "59s", "60s"),
+    ] {
+        let (section, name) = key.split_once('.').unwrap();
+        // The small file ends inside [content].
+        let header = match section {
+            "content" => String::new(),
+            _ => format!("[{section}]\n"),
+        };
+        let file = |value: &str| format!("{SMALL}{header}{name} = \"{value}\"\n");
+        for good in [low, high] {
+            assert!(Config::parse(&file(good)).is_ok(), "{key} = {good}");
+        }
+        for bad in [below, above] {
+            let found = errors(&file(bad));
+            assert_eq!(found.len(), 1, "{key} = {bad}: {found:?}");
+            assert_eq!(found[0].0, ErrorCode::ConfigBadValue);
+            assert!(found[0].1.contains(key), "{found:?}");
+        }
+    }
+    for zero in ["gc_grace", "orphan_grace", "capabilities_ttl"] {
+        let file = format!("{SMALL}[lifecycle]\n{zero} = \"0s\"\n");
+        assert!(Config::parse(&file).is_ok(), "{zero}");
+    }
+    let (_, text) = only("[lifecycle]\nadopt_wait = \"4s\"");
+    assert!(text.ends_with("from \"5s\" to \"1h\""), "{text}");
+    let (_, text) = only("[lifecycle]\nlost_grace = \"0s\"");
+    assert!(text.ends_with("above zero and up to \"3650d\""), "{text}");
+    for key in ["max_message", "log_ring_bytes"] {
+        let file = |v: &str| format!("[agent]\n{key} = \"{v}\"");
+        assert!(Config::parse(&format!("{SMALL}{}", file("64KiB"))).is_ok());
+        let (_, text) = only(&file("65535B"));
+        assert!(text.contains("at least \"64KiB\""), "{text}");
     }
 }

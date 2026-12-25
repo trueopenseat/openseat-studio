@@ -10,6 +10,12 @@ pub const CONFIG_FILE: &str = "/etc/openseat-studio/studio.toml";
 pub const CONFIG_ENV: &str = "OPENSEAT_STUDIO_CONFIG";
 /// The variable by which the client finds the server.
 pub const SERVER_ENV: &str = "OPENSEAT_STUDIO_SERVER";
+/// The variable that names the profile for the client.
+pub const PROFILE_ENV: &str = "OPENSEAT_STUDIO_PROFILE";
+/// The variable that holds an API token for the client.
+pub const TOKEN_ENV: &str = "OPENSEAT_STUDIO_TOKEN";
+/// The variable that names the directory of the client's files.
+pub const CONFIG_DIR_ENV: &str = "OPENSEAT_STUDIO_CONFIG_DIR";
 /// The policy file of the root helper.
 pub const HELPER_CONFIG_FILE: &str = "/etc/openseat-studio/helper.toml";
 /// The configuration file of the PAM broker.

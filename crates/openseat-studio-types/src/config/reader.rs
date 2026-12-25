@@ -339,7 +339,7 @@ fn fits(kind: Kind, value: &Value) -> bool {
             .flatten()
             .is_some_and(|l| l.iter().all(|t| t.parse::<IpAddr>().is_ok())),
         Kind::Bool => value.is_bool(),
-        Kind::Bytes => text.and_then(Size::parse).is_some_and(|s| s.get() > 0),
+        Kind::Bytes(min) => text.and_then(Size::parse).is_some_and(|s| s.get() >= min),
         Kind::CpuShare => text.and_then(Cpu::parse).is_some(),
         Kind::File => text.is_some_and(|t| t.starts_with('/') && !t.contains('\0')),
         Kind::Host => text.is_some_and(names::is_host_name),

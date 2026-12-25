@@ -37,10 +37,8 @@ pub enum Command {
 
 /// Runs a command.
 pub async fn run(command: Command) -> Result<(), Vec<Error>> {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .init();
+    // `serve` opens the log itself, as [log] of the configuration says. The
+    // other commands speak through what they print.
     match command {
         Command::Serve { file } => serve::run(&file.config).await,
         Command::Check { file, canary } => {
