@@ -73,7 +73,12 @@ pub trait Units: Send + Sync {
     /// The status of one unit.
     fn status(&self, object: ObjectRef) -> BoxFuture<'_, Result<ObjectStatus>>;
     /// Its lines in the journal.
-    fn logs(&self, object: ObjectRef, query: LogQuery) -> BoxFuture<'_, Result<Lines>>;
+    fn logs(
+        &self,
+        object: ObjectRef,
+        query: LogQuery,
+        cursor: Option<String>,
+    ) -> BoxFuture<'_, Result<Lines>>;
     /// Starts a canary as `a`, makes the attempts with `b` as the other
     /// account, removes the canary and keeps the evidence of what passed.
     /// Both accounts have passed the same refusals as for a launch.
@@ -114,7 +119,7 @@ impl Units for Systemd {
     fn status(&self, _: ObjectRef) -> BoxFuture<'_, Result<ObjectStatus>> {
         later("The status of a unit")
     }
-    fn logs(&self, _: ObjectRef, _: LogQuery) -> BoxFuture<'_, Result<Lines>> {
+    fn logs(&self, _: ObjectRef, _: LogQuery, _: Option<String>) -> BoxFuture<'_, Result<Lines>> {
         later("The log of a unit")
     }
     fn attempt(
