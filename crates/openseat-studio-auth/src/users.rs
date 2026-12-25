@@ -147,8 +147,15 @@ impl Auth {
     }
 
     /// Writes the event of a refusal by the rule of an operation, and gives
-    /// the refusal back. The subject is named where the user exists.
-    async fn refused(&self, by: &By, kind: AuditKind, user: Option<UserId>, error: Error) -> Error {
+    /// the refusal back. `user` is whom the request was about, where the
+    /// requester may manage users; it is named where the user exists.
+    pub async fn refused(
+        &self,
+        by: &By,
+        kind: AuditKind,
+        user: Option<UserId>,
+        error: Error,
+    ) -> Error {
         let known = match user {
             Some(id) => matches!(self.store.user(id).await, Ok(Some(_))),
             None => false,
