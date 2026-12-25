@@ -169,7 +169,7 @@ async fn a_session_is_read_as_it_was_written() {
     assert_eq!(store.session(id).await.unwrap().unwrap(), new.session);
     let by_handle = store.session_of_handle(new.session.handle.clone()).await;
     assert_eq!(by_handle.unwrap().unwrap(), new.session);
-    assert_eq!(store.objects(id).await.unwrap(), [new.object.clone()]);
+    assert_eq!(store.objects(id).await.unwrap(), vec![new.object.clone()]);
     assert_eq!(store.session_events(id).await.unwrap(), [new.event]);
     let live = store.live_objects("local".into()).await.unwrap();
     assert_eq!(live, [(new.session, new.object)]);
