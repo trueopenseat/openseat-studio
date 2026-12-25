@@ -64,8 +64,9 @@ fn processes(dir: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// The rows of the kernel's tables for the TCP listeners of these processes.
-fn tcp_listeners(dir: &Path) -> Vec<String> {
+/// The rows of the kernel's tables for the TCP listeners and the abstract
+/// sockets of these processes.
+fn open_listeners(dir: &Path) -> Vec<String> {
     let sockets: Vec<String> = processes(dir)
         .iter()
         .flat_map(|(p, _)| std::fs::read_dir(p.join("fd")).into_iter().flatten())
@@ -73,24 +74,22 @@ fn tcp_listeners(dir: &Path) -> Vec<String> {
         .filter_map(|l| Some(l.to_str()?.strip_prefix("socket:[")?.replace(']', "")))
         .collect();
     assert!(!sockets.is_empty());
-    ["/proc/net/tcp", "/proc/net/tcp6"]
-        .iter()
-        .flat_map(|t| {
-            std::fs::read_to_string(t)
-                .unwrap_or_default()
-                .lines()
-                .map(String::from)
-                .collect::<Vec<_>>()
-        })
-        .filter(|row| {
-            let fields: Vec<&str> = row.split_whitespace().collect();
-            fields.get(3) == Some(&"0A")
-                && sockets.iter().any(|s| fields.get(9) == Some(&s.as_str()))
-        })
-        .collect()
+    let rows = |table: &str| std::fs::read_to_string(table).unwrap_or_default();
+    let tcp = rows("/proc/net/tcp") + &rows("/proc/net/tcp6");
+    let tcp = tcp.lines().filter(|row| {
+        let fields: Vec<&str> = row.split_whitespace().collect();
+        fields.get(3) == Some(&"0A") && sockets.iter().any(|s| fields.get(9) == Some(&s.as_str()))
+    });
+    let unix = rows("/proc/net/unix");
+    let unix = unix.lines().filter(|row| {
+        let fields: Vec<&str> = row.split_whitespace().collect();
+        fields.get(7).is_some_and(|name| name.starts_with('@'))
+            && sockets.iter().any(|s| fields.get(6) == Some(&s.as_str()))
+    });
+    tcp.chain(unix).map(String::from).collect()
 }
 
-/// AT-TYPE-01-1, AT-TYPE-04-1, -2 and AT-PRXY-04-1, the part of the agent:
+/// AT-TYPE-01-1 and AT-PRXY-04-1, the part of the agent:
 /// code-server as the built-in definition starts it.
 #[tokio::test]
 async fn code_server_on_its_private_socket() {
@@ -101,6 +100,17 @@ async fn code_server_on_its_private_socket() {
     let server = host.listen();
     let mut agent = host.start();
     let plan = plan(&host, "code-server");
+    // A file of the person that would open the editor to the host.
+    let config = host.home.join(".config/code-server");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.yaml"),
+        "bind-addr: 0.0.0.0:18080\nauth: password\npassword: x\n",
+    )
+    .unwrap();
+    for dir in [host.home.join(".config"), config] {
+        host.give(&dir, 0o700);
+    }
     let mut channel = server.admit(plan).await;
     channel.ready().await;
     let socket = host.product_socket();
@@ -121,14 +131,21 @@ async fn code_server_on_its_private_socket() {
         .await;
     // The product itself has no port. The report cannot show it: other
     // programs of the same account may run on this machine.
-    assert_eq!(tcp_listeners(&host.dir), Vec::<String>::new());
+    assert_eq!(open_listeners(&host.dir), Vec::<String>::new());
+    let state = format!(
+        "OPENSEAT_STUDIO_LOCAL_STATE={}",
+        host_local_state(&host.home).display()
+    );
+    assert!(processes(&host.dir).iter().any(|(p, _)| {
+        std::fs::read_to_string(p.join("environ")).is_ok_and(|e| e.split('\0').any(|v| v == state))
+    }));
     channel.stop().await;
     channel.ended().await;
     assert_eq!(agent.exit().await.code(), Some(0));
     assert_eq!(of_host(&host.dir), Vec::<String>::new());
 }
 
-/// AT-TYPE-01-1, -3 and AT-TYPE-04-1, the part of the agent: ttyd with tmux.
+/// AT-TYPE-04-1, AT-TYPE-04-4 and AT-PRXY-04-1, the part of the agent: ttyd with tmux.
 /// The shell outlives the browser's connection and ends with the session.
 #[tokio::test]
 async fn ttyd_with_tmux_on_its_private_socket() {
@@ -146,9 +163,31 @@ async fn ttyd_with_tmux_on_its_private_socket() {
         assert!(connect_as_other(&socket).is_err());
     }
 
-    type_into(&channel, &socket, "x=kept; echo fir''st $x\r", "first kept").await;
-    // Another connection, as after a sleep of the laptop: the same shell.
-    type_into(&channel, &socket, "echo sec''ond $x\r", "second kept").await;
+    assert_eq!(open_listeners(&host.dir), Vec::<String>::new());
+
+    // The marks are cut in two, so that what is typed is not what is found.
+    let ask = "echo PI''D=$$ $x $PWD.\r";
+    let begin = format!("x=kept; {ask}(sleep 1; echo finis''hed) &\r");
+    let shell = pid_in(&type_into(&channel, &socket, &begin, "PID=").await);
+    // The page is loaded again.
+    let seen = type_into(&channel, &socket, ask, "PID=").await;
+    assert_eq!(pid_in(&seen), shell, "{seen}");
+    // The server starts again.
+    drop(channel);
+    let mut channel = server.accept().await.welcome(&welcome(false)).await;
+    channel.ready().await;
+    let seen = type_into(&channel, &socket, ask, "finished").await;
+    let work = host.home.join("work");
+    assert!(
+        seen.contains(&format!("PID={shell} kept {}", work.display())),
+        "{seen}"
+    );
+    // A new shell follows one that the person ended.
+    type_into(&channel, &socket, "echo la''st; exit\r", "last").await;
+    until("the end of the shell", || !runs(shell)).await;
+    let seen = type_into(&channel, &socket, ask, "PID=").await;
+    assert_ne!(pid_in(&seen), shell);
+    assert!(seen.contains(&format!("{}.", work.display())), "{seen}");
     assert!(!of_host(&host.dir).is_empty());
 
     let mut lines = channel
@@ -159,7 +198,7 @@ async fn ttyd_with_tmux_on_its_private_socket() {
         })
         .await
         .unwrap();
-    assert!(!read_all(&mut lines).await.contains("kept"));
+    assert!(!read_all(&mut lines).await.contains("PID"));
     channel.stop().await;
     channel.ended().await;
     assert_eq!(agent.exit().await.code(), Some(0));
@@ -167,8 +206,8 @@ async fn ttyd_with_tmux_on_its_private_socket() {
 }
 
 /// Types into the terminal of ttyd over a stream, as its page does, until
-/// the text has come.
-async fn type_into(channel: &Channel, socket: &Path, keys: &str, text: &str) {
+/// the text has come and the line after it is whole. Gives what came.
+async fn type_into(channel: &Channel, socket: &Path, keys: &str, text: &str) -> String {
     let stream = channel.open(unix(socket)).await.unwrap();
     let mut request = "ws://localhost/ws".into_client_request().unwrap();
     let headers = request.headers_mut();
@@ -185,10 +224,23 @@ async fn type_into(channel: &Channel, socket: &Path, keys: &str, text: &str) {
         .unwrap();
     within(text, async {
         let mut seen = String::new();
-        while !seen.contains(text) {
-            let message = page.next().await.unwrap().unwrap();
-            seen += &String::from_utf8_lossy(&message.into_data());
+        while !seen
+            .split_once(text)
+            .is_some_and(|(_, rest)| rest.contains('\n'))
+        {
+            match page.next().await {
+                Some(Ok(message)) => seen += &String::from_utf8_lossy(&message.into_data()),
+                // A client of tmux that has ended ends the page.
+                _ => break,
+            }
         }
+        assert!(seen.contains(text), "{seen}");
+        seen
     })
-    .await;
+    .await
+}
+
+fn pid_in(seen: &str) -> i32 {
+    let (_, rest) = seen.split_once("PID=").unwrap();
+    rest.split(' ').next().unwrap().parse().unwrap()
 }
