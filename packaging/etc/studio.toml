@@ -1,0 +1,176 @@
+# The configuration of OpenSeat Studio. Two keys have no default and have to
+# be written: `host` in [server] and `domain` in [content]. Every other key is
+# shown with its default, or with an example where it has none.
+#
+# To use a key, take the # away before it and before the [table] above it.
+# An unknown key is an error. Test the file, then apply it:
+#   sudo -u openseat-studio openseat-studio check
+#   systemctl restart openseat-studio
+# A key whose name ends in _file names a file with a secret. The server reads
+# it as the account openseat-studio, and nobody else may read it.
+
+#[server]
+# The name of the Studio in DNS, in lower case.
+#host = "studio.example.com"
+#listen = "0.0.0.0:8490"
+# The port in the address bar. For addresses without a port set this and the
+# port of `listen` to 443, or this alone behind a reverse proxy on 443.
+#public_port = 8490
+# Give both or neither. Without them the server speaks plain HTTP, for a
+# reverse proxy that ends TLS.
+#tls_cert = "/etc/openseat-studio/tls/studio.pem"
+#tls_key_file = "/etc/openseat-studio/tls/studio.key"
+# The addresses of reverse proxies whose X-Forwarded-* headers are believed.
+#trusted_proxies = []
+# Another place needs ReadWritePaths= in a drop-in of the unit.
+#data_dir = "/var/lib/openseat-studio"
+#keys_dir = "/etc/openseat-studio/keys"
+# For development only.
+#allow_insecure_cookies = false
+
+#[content]
+# Every session gets a host name below this domain, so it needs a wildcard in
+# DNS and in the certificate. Take another domain than that of the Studio.
+#domain = "content.example.org"
+#level = "full"
+#tls_cert = "/etc/openseat-studio/tls/content.pem"
+#tls_key_file = "/etc/openseat-studio/tls/content.key"
+#allow_insecure_same_origin = false
+# Whether opening the address of a stopped session starts it.
+#auto_resume = false
+#websocket_ping_interval = "25s"
+#websocket_recheck_interval = "60s"
+
+# Where sessions run. Without an entry there is this one.
+#[[backends]]
+#name = "host"
+#kind = "systemd"
+#default = true
+# Who may use it. Empty lists admit everybody.
+#allow_users = []
+#allow_groups = []
+#allow_roles = []
+#start_timeout = "300s"
+# Two accounts without rights, with which `check --probe-external` tests that
+# sessions cannot reach each other. No session starts before that test.
+#canary_user_a = "studio-canary-a"
+#canary_user_b = "studio-canary-b"
+#canary_evidence_max_age = "30d"
+
+#[session_types]
+# What people can start. The programs are not part of the package.
+#enabled = ["code-server", "terminal"]
+
+# Sizes of a session, and what a person can choose: a preset joins a backend,
+# types and sizes.
+#[[profiles]]
+#name = "small"
+#cpu = "1"
+#memory = "2GiB"
+#processes = 512
+
+#[[presets]]
+#name = "standard"
+#title = "Standard"
+#base = "host"
+#session_types = ["code-server", "terminal"]
+#resource_profiles = ["small"]
+#principals = ["role:user"]
+#default_session_type = "code-server"
+#default_resource_profile = "small"
+
+# No profile may be larger.
+#[limits]
+#max_cpu = "8"
+#max_memory = "32GiB"
+#max_processes = 4096
+
+#[extensions]
+# A gallery that you run, in place of Open VSX for code-server, and the only
+# extensions that may be installed from it. An empty list allows all.
+#gallery_url = "https://gallery.example.org"
+#allow_list = []
+
+#[auth]
+#methods = ["local"]
+#session_idle = "12h"
+#session_max = "7d"
+#token_default_life = "30d"
+#token_max_life = "365d"
+#max_tokens_per_user = 50
+#device_flow = true
+#device_max_pending = 50
+# Guessing is slowed down after so many failures of one name, and of one
+# address.
+#throttle_free_failures = 5
+#throttle_max_delay = "5m"
+#throttle_address_failures = 20
+
+#[auth.local]
+#min_password_length = 12
+#hash_slots = 2
+# "login_name" takes the name of a local user as the name of the host account.
+#posix_name_from = "mapping"
+
+#[identity]
+#lookup_timeout = "5s"
+#allocated_uid_min = 2100000000
+#allocated_uid_max = 2109999999
+# Which host account a person of the Studio works with.
+#[[identity.mapping]]
+#method = "local"
+#subject = "ada"
+#account = "ada"
+
+#[lifecycle]
+#max_active_per_user = 3
+#pending_timeout = "60s"
+#start_timeout = "300s"
+#stop_grace = "30s"
+#stop_timeout = "120s"
+#delete_timeout = "120s"
+#reconcile_interval = "30s"
+#reconcile_mode = "apply"
+#adopt_wait = "60s"
+#lost_grace = "60s"
+#gc_grace = "5m"
+#orphan_action = "report"
+#orphan_grace = "1h"
+#capabilities_ttl = "60s"
+#startup_log_bytes = "256KiB"
+#tombstone_retention = "7d"
+#lease_ttl = "30s"
+
+# The channel between the server and the program inside a session.
+#[agent]
+#unix_socket = "/run/openseat-studio/agent/agent.sock"
+#connect_timeout = "120s"
+#launch_token_ttl = "15m"
+#reconnect_grace = "120s"
+#credential_rotate_interval = "6h"
+#credential_max_age = "7d"
+#heartbeat_interval = "10s"
+#heartbeat_misses = 3
+#activity_interval = "30s"
+#ports_interval = "5s"
+#max_streams = 256
+#max_message = "4MiB"
+#log_ring_bytes = "4MiB"
+
+#[store]
+#kind = "sqlite"
+#path = "/var/lib/openseat-studio/studio.db"
+#busy_timeout = "5s"
+#max_connections = 10
+
+#[retention]
+#audit = "400d"
+#audit_hold = false
+#sign_in_session_tombstone = "30d"
+#token_tombstone = "30d"
+#deleted_user_name = "400d"
+
+#[log]
+#level = "info"
+#format = "text"
+#request_id = true

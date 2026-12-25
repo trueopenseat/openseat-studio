@@ -1,0 +1,12 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: OpenSeat Studio
+Source: https://github.com/trueopenseat/openseat-studio
+
+Files: *
+Copyright: 2026 trueseat (https://github.com/trueseat) and contributors
+License: Apache-2.0
+ On Debian systems the full text of the Apache License, Version 2.0 is in
+ /usr/share/common-licenses/Apache-2.0.
+ .
+ The programs are linked with the Rust crates of Cargo.lock in the source,
+ each under a permissive licence that deny.toml there lists.

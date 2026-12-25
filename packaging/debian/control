@@ -1,0 +1,34 @@
+Source: openseat-studio
+Section: net
+Priority: optional
+Maintainer: trueseat <packages@trueopenseat.invalid>
+Build-Depends: debhelper-compat (= 13)
+Rules-Requires-Root: no
+Standards-Version: 4.6.2
+Homepage: https://github.com/trueopenseat/openseat-studio
+
+Package: openseat-studio
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, systemd (>= 255), dbus | dbus-system-bus, libpam-modules, libpam-runtime, ca-certificates, publicsuffix
+Recommends: podman, uidmap, passt, libpam-systemd
+Suggests: tmux
+Description: development sessions in the browser on your own host
+ OpenSeat Studio gives people an editor, a terminal or a notebook in the
+ browser. Each session runs under the person's own account in a systemd unit
+ of its own.
+ .
+ This package has the server, its helper and its PAM broker, which run as
+ root and start on demand, the agent that runs inside a session, and the
+ command line. The editors are not part of it.
+ .
+ The recommended packages are needed only for sessions in containers.
+
+Package: openseat-studio-cli
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, ca-certificates
+Conflicts: openseat-studio
+Provides: openseat-studio
+Description: command line of OpenSeat Studio
+ The command openseat-studio for a machine that talks to a Studio elsewhere.
+ It has no server, no unit and no account. A host of the Studio has the
+ package openseat-studio instead, which brings the same command.

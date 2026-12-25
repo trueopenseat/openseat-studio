@@ -1,0 +1,10 @@
+# The PAM service of a session of OpenSeat Studio, which systemd opens for the
+# unit of the session (PAMName=). There is no auth line: no password is given
+# at a start.
+#
+# The host decides whether the account may run. Replace the line where your
+# directory needs its own.
+@include common-account
+# Do not add a module that makes home directories: the helper does that, and
+# only where helper.toml allows it.
+-session optional pam_systemd.so

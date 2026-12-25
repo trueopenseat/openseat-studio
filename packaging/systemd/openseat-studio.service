@@ -1,0 +1,53 @@
+# The server. It runs as the account openseat-studio; what needs root is done
+# by openseat-studio-helper on request. Sessions are units of their own and
+# name no unit of this package, so a restart here does not reach them.
+
+[Unit]
+Description=OpenSeat Studio
+Documentation=https://github.com/trueopenseat/openseat-studio
+Wants=network-online.target openseat-studio-helper.socket
+After=network-online.target openseat-studio-helper.socket openseat-studio-pamd.socket
+# A file that the server cannot use would fail for ever.
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=openseat-studio
+Group=openseat-studio
+ExecStart=/usr/bin/openseat-studio serve
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=30s
+WorkingDirectory=/var/lib/openseat-studio
+# The C library keeps memory that was freed in an arena for each thread, and
+# a server that runs for weeks grows by it. Two arenas and a fixed threshold
+# keep it level.
+Environment=LANG=C.UTF-8 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072
+UMask=0077
+LimitNOFILE=65536
+# No core dump: the memory holds the keys of the Studio and passwords. With 0 the kernel
+# would still give one to a program such as Apport, which writes it to disk.
+LimitCORE=1
+
+# The one right is a port below 1024, so that server.listen can be 443.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+# Not PrivateUsers=: the server reads the uid of the peer of an agent, and in
+# a user namespace every person would be `nobody`.
+
+# An operator who moves server.data_dir or server.keys_dir adds the new place
+# in a drop-in.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/openseat-studio /etc/openseat-studio/keys /run/openseat-studio/agent
+ProtectHome=yes
+PrivateTmp=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+# Not MemoryDenyWriteExecute=: the server runs the installed products to read
+# their versions, and Node.js makes code at run time.
+
+[Install]
+WantedBy=multi-user.target

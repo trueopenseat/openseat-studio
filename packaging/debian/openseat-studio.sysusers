@@ -1,0 +1,3 @@
+# The account is never deleted: its uid could be given to another account,
+# which would then own what is left.
+u openseat-studio - "OpenSeat Studio" /var/lib/openseat-studio /usr/sbin/nologin

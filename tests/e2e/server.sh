@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# The installed server in its unit: the parts of AT-DEPL-01-1, -3, -4 and -6
+# that need no session and no user.
+#
+# usage: server.sh NEW_DIR
+#   The package has to be installed, and NEW_DIR has a newer one. See lib.sh
+#   for the host.
+. "$(dirname "$0")/lib.sh"
+
+[ $# = 1 ] || fail "usage: server.sh NEW_DIR"
+new=$(realpath "$1"/openseat-studio_*.deb)
+service=openseat-studio.service
+config=/etc/openseat-studio/studio.toml
+agent=/run/openseat-studio/agent/agent.sock
+work=$(mktemp -d)
+cp -p $config "$work/studio.toml"
+
+# status PORT PATH: of a request for the host of the Studio.
+status() {
+    curl -s -o /dev/null -w '%{http_code}' --noproxy '*' --max-time 20 \
+        --resolve "studio.example.com:$1:127.0.0.1" "http://studio.example.com:$1$2" || true
+}
+# Waits until the server answers.
+ready() {
+    local _
+    for _ in $(seq 60); do
+        [ "$(status "$1" /)" = 000 ] || return 0
+        sleep 1
+    done
+    journalctl -u $service -n 30 -o cat >&2
+    fail "the server does not answer on port $1"
+}
+journal() { journalctl -u $service --since "$since" -o cat; }
+
+step "before the configuration"
+is "the server" inactive "$(prop $service ActiveState)"
+if found=$(as $account openseat-studio check 2>&1); then fail "check finds nothing"; fi
+has "check" server.host "$found"
+has "check" content.domain "$found"
+is "what check left behind" "" "$(ls -A /var/lib/openseat-studio /etc/openseat-studio/keys | grep -v : | xargs)"
+
+step "the first start"
+cat >$config <<'TOML'
+[server]
+host = "studio.example.com"
+[content]
+domain = "content.example.org"
+TOML
+since=$(date '+%F %T')
+systemctl start $service
+ready 8490
+main=$(prop $service MainPID)
+uid=$(id -u $account)
+is "its rights" "$uid 0000000000000400 1" \
+    "$(awk '/^(Uid|CapEff|NoNewPrivs):/ { print $2 }' "/proc/$main/status" | xargs)"
+# AT-DEPL-01-1 wants keys here after the first start.
+[ -n "$(ls -A /etc/openseat-studio/keys)" ] || echo "NOT PROVED: the server made no keys, it has no part that does yet"
+is "what others may do with its files" "" \
+    "$(find /etc/openseat-studio/keys /var/lib/openseat-studio -mindepth 1 -perm /077)"
+mode /var/lib/openseat-studio/studio.db "600 $account:$account"
+mode $agent "666 $account:$account"
+is "the agent directory" agent.sock "$(ls -A /run/openseat-studio/agent)"
+
+step "a second server beside it"
+sed 's/^\[server\]/&\nlisten = "127.0.0.1:18490"/' $config >"$work/second.toml"
+chmod 755 "$work"
+chmod 644 "$work/second.toml"
+inode=$(stat -c %i $agent)
+if found=$(as $account timeout 60 openseat-studio serve --config "$work/second.toml" 2>&1); then
+    fail "it ran"
+elif [ $? = 124 ]; then
+    fail "it waits: $found"
+fi
+echo "it says: $found"
+is "the agent socket" "$inode" "$(stat -c %i $agent)"
+is "the first server" "$main" "$(prop $service MainPID)"
+[ "$(status 8490 /)" != 000 ] || fail "the first server is gone"
+
+step "a crash leaves a dead socket behind, and no core dump"
+keep_cores
+kill -ABRT "$main"
+sleep 3
+ready 8490
+[ "$main" != "$(prop $service MainPID)" ] || fail "it did not start again"
+is "core dumps with the keys" "" "$(cores)"
+forget_cores
+# A lease that is still held may delay it.
+for _ in $(seq 60); do
+    [ "$(stat -c %i $agent 2>/dev/null)" = "$inode" ] || break
+    sleep 1
+done
+[ -S $agent ] && [ "$(stat -c %i $agent)" != "$inode" ] || fail "the dead socket is still there"
+
+step "an upgrade restarts it"
+main=$(prop $service MainPID)
+dpkg --force-confold -i "$new" >"$work/log" 2>&1 || fail "$(cat "$work/log")"
+ready 8490
+[ "$main" != "$(prop $service MainPID)" ] || fail "the old server still runs"
+
+step "a port below 1024"
+sed -i 's/^\[server\]/&\nlisten = "0.0.0.0:443"\npublic_port = 443/' $config
+systemctl restart $service
+ready 443
+
+step "a file that it cannot use"
+since=$(date '+%F %T')
+echo 'no_such_key = 1' >>$config
+systemctl restart $service || true
+sleep 30
+is "the server" failed "$(prop $service ActiveState)"
+has "the journal" no_such_key "$(journal)"
+systemctl reset-failed $service
+
+cp -p "$work/studio.toml" $config
+rm -rf "$work"
+echo
+echo "The server behaves. No user signed in and no session was started."

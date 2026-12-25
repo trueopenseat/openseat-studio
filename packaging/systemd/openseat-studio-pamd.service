@@ -1,0 +1,46 @@
+# The root program that checks the password of a host account. A connection to
+# its socket starts it.
+
+[Unit]
+Description=OpenSeat Studio PAM broker (root)
+Documentation=https://github.com/trueopenseat/openseat-studio
+Requires=openseat-studio-pamd.socket
+After=openseat-studio-pamd.socket
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/openseat-studio/openseat-studio-pamd
+TimeoutStopSec=20s
+# A directory of root: without a capability root cannot enter that of the
+# server.
+WorkingDirectory=/
+Environment=LANG=C.UTF-8 PATH=/usr/sbin:/usr/bin
+UMask=0077
+LimitNOFILE=1024
+# No core dump: the memory holds passwords. With 0 the kernel
+# would still give one to a program such as Apport, which writes it to disk.
+LimitCORE=1
+
+# None is needed: root reads /etc/shadow as its owner. Where that file has the
+# mode 0000, as on Red Hat systems, a local password cannot be checked.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+# For pam_faillock, if the operator adds it. The path has to exist.
+ReadWritePaths=/run/faillock
+ProtectHome=yes
+PrivateTmp=yes
+RestrictNamespaces=yes
+# pam_unix, pam_sss and the journal need Unix sockets only. For a module that
+# speaks to a server (LDAP, Kerberos, RADIUS), a drop-in below
+# /etc/systemd/system/openseat-studio-pamd.service.d/ says:
+#   [Service]
+#   PrivateNetwork=no
+#   IPAddressDeny=
+#   RestrictAddressFamilies=AF_INET AF_INET6
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+# Not PrivateUsers=: root has to be the root of the host.

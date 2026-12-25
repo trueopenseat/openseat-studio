@@ -1,0 +1,28 @@
+#!/bin/sh
+# dpkg removes the files of the package and, on purge, its configuration
+# files. Here goes what the programs made. It never touches a session, a home,
+# the storage of containers or the account.
+set -e
+
+# debhelper stops the sockets before the files go, and with them the helper
+# and the broker, but not the server, which it does not start either. dpkg
+# skips that step for a package whose configuration failed. A socket that
+# stayed would then be dead after the next installation, so all stop here.
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    systemctl stop openseat-studio.service openseat-studio-helper.socket openseat-studio-helper.service \
+        openseat-studio-pamd.socket openseat-studio-pamd.service 2>/dev/null || true
+fi
+
+if [ "$1" = purge ]; then
+    rm -rf /var/lib/openseat-studio /var/lib/openseat-studio-helper /etc/openseat-studio/keys
+    # What the operator put there, such as certificates, stays.
+    if [ -d /etc/openseat-studio ]; then
+        rmdir --ignore-fail-on-non-empty /etc/openseat-studio
+    fi
+    # The sockets stopped with the package.
+    for dir in /run/openseat-studio-helper /run/openseat-studio-pamd; do
+        if [ -d "$dir" ]; then rmdir --ignore-fail-on-non-empty "$dir"; fi
+    done
+fi
+
+#DEBHELPER#

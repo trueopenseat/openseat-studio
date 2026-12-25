@@ -1,0 +1,33 @@
+#!/usr/bin/make -f
+# The programs are built before, by scripts/build-deb.sh, which lays them out
+# in root-server/ and root-cli/.
+
+%:
+	dh $@
+
+# Part of the sequence only in a later compat level. It comes before
+# dh_installtmpfiles, which needs the account.
+override_dh_installtmpfiles:
+	dh_installsysusers
+	dh_installtmpfiles
+
+# An upgrade restarts the programs where they run. It never stops the sockets,
+# so no caller finds one missing, and never touches the units of sessions. A
+# first install does not start the server, which has no usable configuration.
+override_dh_installsystemd:
+	dh_installsystemd -popenseat-studio --restart-after-upgrade --no-start \
+		openseat-studio.service openseat-studio-helper.service openseat-studio-pamd.service
+	dh_installsystemd -popenseat-studio --no-stop-on-upgrade \
+		openseat-studio-helper.socket openseat-studio-pamd.socket
+
+# The configuration may name things that not everybody should read. tmpfiles
+# gives it to the group of the server, which does not exist at the unpacking.
+override_dh_fixperms:
+	dh_fixperms
+	chmod 0640 debian/openseat-studio/etc/openseat-studio/studio.toml
+
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym
+
+# It cannot read what the Rust compiler writes, and saves little.
+override_dh_dwz:

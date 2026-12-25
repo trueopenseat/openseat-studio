@@ -51,12 +51,11 @@ fn attend(end: Instant, program: &[OsString]) -> std::io::Result<()> {
             .and_then(|()| to.write_all(&body));
     }
     drop(body);
-    match wait(&mut child, end)? {
-        Some(status) if status.success() => {}
-        Some(status) => {
-            tracing::error!("the process that asks PAM ended without a result: {status}")
-        }
-        None => tracing::warn!("a request is ended before PAM answered"),
+    // Without a status the parent has what it wants, or nobody waits.
+    if let Some(status) = wait(&mut child, end)?
+        && !status.success()
+    {
+        tracing::error!("the process that asks PAM ended without a result: {status}");
     }
     Ok(())
 }

@@ -1,0 +1,26 @@
+# With `:` a mode is for a new directory only: what the operator narrowed
+# stays narrow.
+#Type Path                                       Mode  User            Group           Age
+d     /etc/openseat-studio                       :0755 root            root            -
+d     /etc/openseat-studio/keys                  :0700 openseat-studio openseat-studio -
+z     /etc/openseat-studio/studio.toml           -     -               openseat-studio -
+
+d     /var/lib/openseat-studio                   :0700 openseat-studio openseat-studio -
+# Beside the directory of the server and not inside it, for its owner could
+# replace what stands there.
+d     /var/lib/openseat-studio-helper            0755  root            root            -
+d     /var/lib/openseat-studio-helper/check-evidence 0755 root         root            -
+d     /var/lib/openseat-studio-storage           0711  root            root            -
+
+# A person passes through to their own directory, and cannot list the others.
+# All but one belong to root, which works in them.
+d     /run/openseat-studio                       0711  root            root            -
+d     /run/openseat-studio/s                     0711  root            root            -
+d     /run/openseat-studio/canary                0711  root            root            -
+d     /run/openseat-studio/agent                 0711  openseat-studio openseat-studio -
+
+d     /run/openseat-studio-helper                0750  root            openseat-studio -
+d     /run/openseat-studio-pamd                  0750  root            openseat-studio -
+# No package of Ubuntu makes it at the boot, and the broker's unit does not
+# start without it.
+d     /run/faillock                              0755  root            root            -

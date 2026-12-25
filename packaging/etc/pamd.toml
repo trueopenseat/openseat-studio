@@ -1,0 +1,20 @@
+# Who may sign in to OpenSeat Studio with an account of this host. The PAM
+# broker does not start with a file that it cannot use. After a change:
+#   systemctl try-restart openseat-studio-pamd.service
+# Every key is shown with its default. The stack of PAM is in
+# /etc/pam.d/openseat-studio.
+
+# The range of uids. SSSD gives accounts of Active Directory uids from 200000
+# upwards; raise max_uid for them. What may run a session is in helper.toml.
+#min_uid = 1000
+#max_uid = 59999
+# With names here, an account needs one of these groups.
+#allowed_groups = []
+
+# The time of one attempt, below auth.pam.broker_timeout of studio.toml, and
+# the most attempts at once.
+#deadline = "15s"
+#max_concurrent = 4
+# The account of the server, the only one that may ask. The socket belongs to
+# openseat-studio, so another name needs a drop-in of the socket unit too.
+#peer_user = "openseat-studio"

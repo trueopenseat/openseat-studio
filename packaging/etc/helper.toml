@@ -1,0 +1,33 @@
+# What the root helper of OpenSeat Studio may do. The helper does not start
+# with a file that it cannot use. After a change:
+#   systemctl try-restart openseat-studio-helper.service
+# Every key is shown with its default.
+
+# The accounts that may run a session. An account below min_uid is refused,
+# and so are root and the ranges that systemd reserves. max_uid has no
+# default; `openseat-studio check` warns when it differs from pamd.toml.
+#min_uid = 1000
+#max_uid = 59999
+# With names here, an account needs one of these groups.
+#allowed_groups = []
+
+# The time of one connection, and the most requests at once.
+#deadline = "5s"
+#max_concurrent = 32
+# The account of the server, the only one that is served.
+#peer_user = "openseat-studio"
+
+# The most that a session may be given. Without a value there is no maximum.
+#profile_max_cpu = "8"
+#profile_max_memory = "32GiB"
+#profile_max_processes = 4096
+
+# Whether the helper may make a missing home directory or remove one, and
+# where. A root of homes outside /home needs ReadWritePaths= in a drop-in of
+# the unit as well.
+#home_roots = ["/home"]
+#create_missing_home = false
+#allow_home_removal = false
+
+# Whether a container backend may run containers as root.
+#allow_rootful_containers = false

@@ -105,3 +105,29 @@ jobs:
       - name: Journal of the units
         if: failure()
         run: sudo journalctl --no-pager -u 'openseat-studio-s-*' | tail -n 200
+
+  # The runner is a normally booted Ubuntu 24.04 that nobody uses afterwards.
+  packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: packages
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q debhelper libpam0g-dev
+          rustup target add "$(uname -m)-unknown-linux-musl"
+      # The release profile is for a release. The second build has nothing to
+      # compile.
+      - name: Build
+        run: |
+          scripts/build-deb.sh --profile dev --out "$RUNNER_TEMP/old"
+          scripts/build-deb.sh --profile dev --suffix +test1 --out "$RUNNER_TEMP/new"
+      - name: Install, upgrade, remove and purge
+        run: sudo tests/e2e/packages.sh "$RUNNER_TEMP/old" "$RUNNER_TEMP/new"
+      - name: The PAM broker
+        run: |
+          sudo apt-get install -y -q --no-install-recommends "$RUNNER_TEMP"/new/openseat-studio_*.deb
+          sudo tests/e2e/broker.sh

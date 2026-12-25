@@ -1,0 +1,6 @@
+# Holds the units of sessions, so that their use of the host can be read in
+# one place. It sets no limit, and no unit of a session depends on it.
+
+[Unit]
+Description=OpenSeat Studio sessions
+Documentation=https://github.com/trueopenseat/openseat-studio

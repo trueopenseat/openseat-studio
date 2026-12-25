@@ -1,0 +1,23 @@
+# Sign-in to OpenSeat Studio with an account of this host. The program
+# openseat-studio-pamd reads it; no session is opened and no password changed.
+#
+# Do not add pam_faillock without thought: everybody who reaches the sign-in
+# page could then lock the account of another person for the whole host. The
+# Studio slows down guessing itself, hence nodelay.
+#
+# A name in /etc/passwd is judged by pam_unix alone and every other one by
+# SSSD, where that is installed. pam_unix calls an account of a directory a
+# wrong password, and an unreachable SSSD must not hide a wrong password of a
+# local account. common-auth and common-account are not included: they hide
+# such results. Rules of your own go to the end of each part.
+auth     [success=ignore default=1]                       pam_localuser.so
+auth     [success=2 default=die]                          pam_unix.so nodelay
+-auth    [success=1 module_unknown=ignore default=die]    pam_sss.so
+auth     requisite                                        pam_deny.so
+auth     required                                         pam_permit.so
+
+account  [success=ignore default=1]                       pam_localuser.so
+account  [success=2 default=die]                          pam_unix.so
+-account [success=1 module_unknown=ignore default=die]    pam_sss.so
+account  requisite                                        pam_deny.so
+account  required                                         pam_permit.so

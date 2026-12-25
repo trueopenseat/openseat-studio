@@ -145,13 +145,24 @@ impl Broker {
             result = timeout_at(deadline, result) => Some(match result {
                 Ok(Some(reply)) => reply,
                 Ok(None) => Reply::Refused(ErrorCode::IdentityDirectoryUnavailable),
-                Err(_) => Reply::Refused(ErrorCode::AuthPamTimeout),
+                Err(_) => {
+                    tracing::warn!("refused: PAM did not answer in time");
+                    Reply::Refused(ErrorCode::AuthPamTimeout)
+                }
             }),
             _ = stream.read(&mut byte) => None,
             () = sleep_until(limit) => None,
         };
-        // The end of its input tells the supervisor to end the request.
-        drop(to);
+        // The end of its input tells the supervisor to end the request. A
+        // process that ends without a reply closes its output before it can be
+        // waited for; the supervisor is left to see how it ended.
+        let no_reply = matches!(
+            answer,
+            Some(Reply::Refused(ErrorCode::IdentityDirectoryUnavailable))
+        );
+        if !no_reply {
+            drop(to.take());
+        }
         let reply = async {
             if let Some(answer) = &answer {
                 sleep_until(arrived + MIN_ANSWER).await;

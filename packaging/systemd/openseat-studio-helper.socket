@@ -1,0 +1,19 @@
+# Only the account openseat-studio can connect, and root. The helper reads the
+# uid of every peer again. The directory comes from tmpfiles, because one that
+# this unit makes would belong to the group root and shut the server out.
+
+[Unit]
+Description=OpenSeat Studio helper socket
+Documentation=https://github.com/trueopenseat/openseat-studio
+
+[Socket]
+ListenStream=/run/openseat-studio-helper/helper.sock
+SocketUser=openseat-studio
+SocketGroup=openseat-studio
+SocketMode=0600
+DirectoryMode=0750
+Accept=no
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

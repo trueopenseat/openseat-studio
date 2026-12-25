@@ -1,0 +1,40 @@
+# The root program that starts and stops sessions through systemd. A
+# connection to its socket starts it.
+
+[Unit]
+Description=OpenSeat Studio helper (root)
+Documentation=https://github.com/trueopenseat/openseat-studio
+Requires=openseat-studio-helper.socket
+After=openseat-studio-helper.socket dbus.socket
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/openseat-studio/openseat-studio-helper
+# Above the longest operation, so that a restart lets one end.
+TimeoutStopSec=45s
+WorkingDirectory=/var/lib/openseat-studio
+Environment=LANG=C.UTF-8 PATH=/usr/sbin:/usr/bin
+UMask=0077
+LimitNOFILE=4096
+# No core dump: the memory holds the secrets of sessions. With 0 the kernel
+# would still give one to a program such as Apport, which writes it to disk.
+LimitCORE=1
+
+# Every start needs the three: they hand a directory to the person, set the
+# mode of what is the person's, and write inside a directory of mode 0700.
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+# With create_missing_home or allow_home_removal and a root of homes other
+# than /home, add that root in a drop-in.
+ReadWritePaths=/run/openseat-studio /var/lib/openseat-studio-helper -/home
+PrivateTmp=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+SystemCallFilter=@system-service
+# Not ProtectHome=: the helper looks at homes.
+# Never RestrictSUIDSGID=: with it openat2 fails, by which the helper opens
+# paths without following a link.

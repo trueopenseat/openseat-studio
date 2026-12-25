@@ -1,0 +1,20 @@
+# Only the account openseat-studio can connect, and root. The broker reads the
+# uid of every peer again, and answers root a ping and nothing else. It takes
+# max_concurrent connections of pamd.toml; the others wait here. The directory
+# comes from tmpfiles, as that of the helper.
+
+[Unit]
+Description=OpenSeat Studio PAM broker socket
+Documentation=https://github.com/trueopenseat/openseat-studio
+
+[Socket]
+ListenStream=/run/openseat-studio-pamd/pamd.sock
+SocketUser=openseat-studio
+SocketGroup=openseat-studio
+SocketMode=0600
+DirectoryMode=0750
+Accept=no
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
