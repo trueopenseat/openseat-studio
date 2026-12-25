@@ -1,9 +1,11 @@
-//! The path of one request on a session host, step by step (REQP-01).
+//! The path of one request on a session host or a port host, step by step (REQP-01).
 
-use crate::activity::{Kind, Watch};
-use crate::admission::{Core, Grant, Verdict, within};
+use crate::activity::{Kind, Socket, Watch};
+use crate::admission::{Attempt, Core, Grant, Refusal, Verdict, within};
 use crate::host::{ContentHost, Label, content_host};
+use crate::link::{self, LinkWarning, Refused};
 use crate::open::{self, HANDOFF_LIFE};
+use crate::port::Judged;
 use crate::relay::{self, Timing};
 use crate::rewrite::{
     keep_inside, request_headers, request_id_value, response_headers, strip_hop_by_hop,
@@ -18,15 +20,20 @@ use http::{HeaderMap, Method, Request, Response, StatusCode, Uri, Version};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Body as _;
 use hyper_util::rt::TokioIo;
-use openseat_studio_store::model::{ContentCookie, ContentQuery, FlowStep, FlowStepKind};
+use openseat_studio_store::model::{
+    ContentCookie, ContentQuery, FlowStep, FlowStepKind, LinkCookie,
+};
 use openseat_studio_types::agent::{RefusalReason, StreamOpen, StreamTarget};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::config::ProxyHeader;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
-use openseat_studio_types::id::{RequestId, SessionId, SignInSessionId};
-use openseat_studio_types::names::{CONTENT_COOKIE, REQUEST_ID_HEADER, STATE_COOKIE};
+use openseat_studio_types::id::{RequestId, SessionId, SignInSessionId, UserId};
+use openseat_studio_types::names::{
+    CONTENT_COOKIE, LINK_COOKIE, LINK_PATH, REQUEST_ID_HEADER, STATE_COOKIE,
+};
 use openseat_studio_types::secret::{Secret, random};
 use openseat_studio_types::session::SessionState;
+use openseat_studio_types::sharing::{Audience, is_link_credential};
 use openseat_studio_types::{Handle, Timestamp};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -37,6 +44,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 const OPEN: Duration = Duration::from_secs(10);
 /// How long an exchange may take, with all that it writes.
 const EXCHANGE: Duration = Duration::from_secs(10);
+/// How long a browser keeps the cookie of a public link past its end.
+const LATE: Duration = Duration::from_secs(24 * 3600);
 
 /// Whether a request is a person who goes to a page, and not a program or a
 /// part of a page. Only a person is led to the open page; everybody else
@@ -63,16 +72,59 @@ struct Asked<'a> {
     /// The origin of the requested host.
     own: String,
     content_cookie: Option<&'a str>,
+    link_cookie: Option<&'a str>,
     state_cookie: Option<&'a str>,
     navigation: bool,
     peer: &'a Peer,
+}
+
+/// The answer to a request on a session host or a port host.
+#[derive(Debug)]
+pub enum Answer {
+    /// The whole answer.
+    Response(Response<Body>),
+    /// The page before a public link, which the server writes. Its fields come
+    /// from [`LinkWarning::seal`].
+    Warning(LinkWarning),
+}
+
+/// What a refusal has to say about public links, as far as it is known.
+#[derive(Default)]
+struct AboutLinks {
+    /// The request is one by a public link.
+    is_link: bool,
+    /// Where the browser goes whose cookie of a link is of no use.
+    own_account: String,
 }
 
 pub(crate) async fn handle(
     core: &Arc<Core>,
     peer: Peer,
     request: Request<Body>,
-) -> Result<Response<Body>> {
+) -> std::result::Result<Answer, Refused> {
+    let mut about = AboutLinks::default();
+    let answered = answer(core, peer, request, &mut about).await;
+    answered.map_err(|error| {
+        let useless = matches!(
+            error.code,
+            ErrorCode::SharingLinkExpired
+                | ErrorCode::SharingLinkInvalid
+                | ErrorCode::SharingPublicDisabled
+        );
+        Refused {
+            own_account: Some(about.own_account).filter(|to| useless && !to.is_empty()),
+            link: about.is_link,
+            error,
+        }
+    })
+}
+
+async fn answer(
+    core: &Arc<Core>,
+    peer: Peer,
+    request: Request<Body>,
+    about: &mut AboutLinks,
+) -> Result<Answer> {
     let arrived = Instant::now();
     let (mut parts, body) = request.into_parts();
     let violation = peer
@@ -94,6 +146,12 @@ pub(crate) async fn handle(
         &parts.headers,
         peer.server_name.as_deref(),
     )?;
+    let port = match &host {
+        ContentHost::Label(label) => label.port(),
+        ContentHost::Html => None,
+    };
+    let credential = port.and_then(|_| parts.uri.path().strip_prefix(LINK_PATH));
+    about.is_link = credential.is_some();
     if matches!(parts.method, Method::TRACE | Method::CONNECT) {
         return Err(Error::new(
             ErrorCode::RequestInvalid,
@@ -113,7 +171,8 @@ pub(crate) async fn handle(
         ContentHost::Label(label) => label,
         // It has no cookie, and no file is presented in this stage.
         ContentHost::Html if !reserved => {
-            return Err(core.refuse(None, peer.address.ip(), peer.request_id).await);
+            let (source, request) = (peer.address.ip(), peer.request_id);
+            return Err(core.refuse(Refusal::nobody(), source, request).await);
         }
         ContentHost::Html => return Err(not_here()),
     };
@@ -122,20 +181,31 @@ pub(crate) async fn handle(
     let cookies = studio_cookies(&head)?;
     let cookie = |name: &str| cookies.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
     let asked = Asked {
-        label,
         own: core.parts.config.origin(&name),
         content_cookie: cookie(CONTENT_COOKIE),
+        // It is a cookie of the port hosts. Elsewhere it says nothing.
+        link_cookie: cookie(LINK_COOKIE).filter(|_| label.port().is_some()),
+        label,
         state_cookie: cookie(STATE_COOKIE),
         navigation,
         peer: &peer,
     };
 
+    // Until it is judged, for an answer that comes before that.
+    about.is_link |= asked.link_cookie.is_some() && asked.content_cookie.is_none();
+
+    if let (Some(port), Some(credential)) = (port, credential) {
+        if offer.is_some() || !matches!(parts.method, Method::GET | Method::POST) {
+            return Err(not_here());
+        }
+        return visit(core, &asked, port, credential, &parts.method, &head).await;
+    }
     if reserved {
         origin::fetch_metadata(&parts.method, &head, offer.is_some())?;
         if offer.is_some() || parts.method != Method::GET {
             return Err(not_here());
         }
-        return match parts.uri.path() {
+        let led = match parts.uri.path() {
             open::BEGIN => {
                 let (target, retry) = open::begin_query(parts.uri.query())?;
                 begin(core, &asked, &target, retry)
@@ -145,16 +215,33 @@ pub(crate) async fn handle(
                 .unwrap_or_else(|_| Err(handoff_invalid())),
             _ => Err(not_here()),
         };
+        return led.map(Answer::Response);
     }
 
-    let grant = match admit(core, &asked, &parts.method, &head, offer.is_some()).await? {
+    if asked.link_cookie.is_some() {
+        let target = target_of(&parts.uri);
+        let target = open::check_target(target).map_or("/", |()| target);
+        let page = open::open_path(&asked.label, target, None);
+        about.own_account = format!("{}{page}", core.parts.config.studio_origin());
+    }
+    let is_upgrade = offer.is_some();
+    let admitted = admit(core, &asked, &parts.method, &head, is_upgrade, about).await?;
+    let grant = match admitted {
         Admission::Admitted(grant) => grant,
         Admission::ToOpenPage => {
             let target = target_of(&parts.uri);
             open::check_target(target)?;
-            return begin(core, &asked, target, false);
+            return begin(core, &asked, target, false).map(Answer::Response);
         }
     };
+    if grant.was_shared && fetches_worker(&head) {
+        // A worker that a browser keeps would answer later visits in the
+        // place of the Studio, the page before a public link among them.
+        return Err(Error::new(
+            ErrorCode::RequestInvalid,
+            "A port that is shared installs no service worker.",
+        ));
+    }
     core.completions
         .admitted(&asked.label, target_of(&parts.uri));
 
@@ -166,8 +253,11 @@ pub(crate) async fn handle(
     request_headers(&mut parts.headers, request_id, &said_by_proxy);
     parts.uri = target_of(&parts.uri).parse().map_err(|_| not_here())?;
     parts.version = Version::HTTP_11;
-    let kind = Kind::of(&grant.session_type);
-    if offer.is_none() && kind.is_input(&parts.method, parts.uri.path()) {
+    // What the program on a port makes of a request is not known, so each one
+    // of the owner counts.
+    let is_input =
+        port.is_some() || Kind::of(&grant.session_type).is_input(&parts.method, parts.uri.path());
+    if offer.is_none() && is_input {
         core.user_input(&grant);
     }
     let (path, session_type) = (parts.uri.path().to_owned(), grant.session_type.clone());
@@ -188,10 +278,21 @@ pub(crate) async fn handle(
                     }
                 })?;
             response_headers(response.headers_mut(), request_id);
-            keep_inside(response.headers_mut(), &session_type, &path);
-            Ok(response)
+            if about.is_link {
+                link::proxied_answer(response.headers_mut());
+            }
+            if port.is_none() {
+                keep_inside(response.headers_mut(), &session_type, &path);
+            }
+            Ok(Answer::Response(response))
         }
-        Some(offer) => socket(core, &peer, grant, request, &offer, arrived + OPEN).await,
+        Some(offer) => {
+            let mut response = socket(core, &peer, grant, request, &offer, arrived + OPEN).await?;
+            if about.is_link {
+                link::proxied_answer(response.headers_mut());
+            }
+            Ok(Answer::Response(response))
+        }
     }
 }
 
@@ -216,23 +317,44 @@ enum Admission {
     ToOpenPage,
 }
 
+/// Whether a browser fetches the script of a service worker.
+fn fetches_worker(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("service-worker")
+        .iter()
+        .any(|value| value.as_bytes().eq_ignore_ascii_case(b"script"))
+}
+
 /// The steps from the session to its running state, in their order.
 async fn admit(
-    core: &Core,
+    core: &Arc<Core>,
     asked: &Asked<'_>,
     method: &Method,
     headers: &HeaderMap,
     is_upgrade: bool,
+    about: &mut AboutLinks,
 ) -> Result<Admission> {
-    let verdict = core.verdict_of(&asked.label, asked.content_cookie).await?;
-    if let Verdict::Refused(attempt) = verdict {
-        if asked.navigation {
+    let (label, content) = (&asked.label, asked.content_cookie);
+    let source = asked.peer.address.ip();
+    let verdict = match label.port() {
+        None => {
+            let hash = content.map(|value| Secret::new(value).hash());
+            core.session_verdict(label.handle(), hash).await?
+        }
+        Some(port) => {
+            let link = asked.link_cookie;
+            let (verdict, is_link) = core
+                .port_verdict(label, port, content, link, source)
+                .await?;
+            about.is_link = is_link;
+            verdict
+        }
+    };
+    if let Verdict::Refused(refusal) = verdict {
+        if asked.navigation && refusal.leads_on {
             return Ok(Admission::ToOpenPage);
         }
-        let peer = asked.peer;
-        return Err(core
-            .refuse(attempt, peer.address.ip(), peer.request_id)
-            .await);
+        return Err(core.refuse(refusal, source, asked.peer.request_id).await);
     }
     origin::check(method, headers, is_upgrade, &asked.own)?;
     match verdict {
@@ -242,28 +364,140 @@ async fn admit(
     }
 }
 
+/// A visit of the address of a public link: the page before it for a `GET`,
+/// and for the `POST` of that page the cookie (LINK-02). Only a person who
+/// presses its button gets further, and no program that looks at addresses.
+async fn visit(
+    core: &Arc<Core>,
+    asked: &Asked<'_>,
+    port: u16,
+    credential: &str,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Result<Answer> {
+    let (source, request) = (asked.peer.address.ip(), asked.peer.request_id);
+    let goes_on = method == Method::POST;
+    let refuse = async |refusal: Refusal| match refusal.attempt {
+        Attempt::Link(judged) if goes_on => {
+            let kind = AuditKind::PublicLinkExchanged;
+            let code = refusal.error.code;
+            core.note_visitor(kind, &judged, code, source, request)
+                .await;
+            refusal.error
+        }
+        _ => core.refuse(refusal, source, request).await,
+    };
+    let hash = is_link_credential(credential).then(|| Secret::new(credential).hash());
+    let judged = core
+        .credential_verdict(&asked.label, port, hash, source)
+        .await?;
+    let open = match judged {
+        Ok(open) => open,
+        Err(refusal) => return Err(refuse(refusal).await),
+    };
+    origin::check(method, headers, false, &asked.own)?;
+    let end = open.grant.expires_at.unwrap_or_else(|| core.now());
+    if !goes_on {
+        return Ok(Answer::Warning(LinkWarning {
+            owner: open.owner,
+            session_type: open.session.spec.session_type,
+            handle: open.session.handle,
+            port,
+            expires_at: end,
+        }));
+    }
+    let now = core.now();
+    let value = Secret::random()?;
+    let row = LinkCookie {
+        id_hash: value.hash(),
+        grant: open.grant.id,
+        session_id: open.session.id,
+        generation: open.session.generation,
+        port_host: asked.label.to_string(),
+        created_at: now,
+        expires_at: end,
+    };
+    let judged = Judged {
+        port,
+        session: Some(open.session.id),
+        grant: Some(open.grant.id),
+        audience: Some(Audience::PublicLink),
+        ceiling: None,
+    };
+    let kind = AuditKind::PublicLinkExchanged;
+    let event = judged
+        .describe(NewAuditEvent::new(kind, Actor::ANONYMOUS, Outcome::Success))
+        .from_request(request, Some(source.to_string()))
+        .with("expires_at", end.to_string());
+    let kept = within(core.parts.store.create_link_cookie(row, vec![event], now)).await?;
+    if !kept {
+        // It was taken back a moment ago.
+        return Err(refuse(Refusal {
+            error: Error::of(ErrorCode::SharingLinkInvalid),
+            attempt: Attempt::Link(Box::new(judged)),
+            leads_on: false,
+        })
+        .await);
+    }
+    // The browser keeps it past the end, so that a late visitor is told of the
+    // end and not asked to sign in.
+    let life = end.since(now) + LATE;
+    let cookie = cookie(LINK_COOKIE, value.expose(), life);
+    let mut response = see_other("/", Some(&cookie), request)?;
+    link::own_answer(response.headers_mut());
+    link::clear_storage(response.headers_mut());
+    Ok(Answer::Response(response))
+}
+
+/// Opens the stream to the product, or to the port of the host name.
 async fn open_stream(
     core: &Core,
     grant: &Grant,
     request_id: RequestId,
 ) -> Result<Box<dyn ByteStream>> {
-    let target = StreamTarget::Unix {
-        path: grant.socket(),
+    let session = grant.parties.session;
+    let to = |target| {
+        core.parts
+            .channels
+            .open(session, StreamOpen { target, request_id })
     };
-    let open = StreamOpen { target, request_id };
-    let opened = core.parts.channels.open(grant.parties.session, open).await;
+    let opened = match grant.label.port() {
+        None => {
+            to(StreamTarget::Unix {
+                path: grant.socket(),
+            })
+            .await
+        }
+        Some(port) => {
+            let loopback = |host: &str| StreamTarget::Tcp {
+                host: host.to_owned(),
+                port,
+            };
+            match to(loopback("127.0.0.1")).await {
+                // Many development servers listen on `localhost`, which can be
+                // the other loopback alone. A port of somebody else there is no
+                // reason to look further.
+                Err(error) if reason_of(&error) == Some(RefusalReason::ConnectFailed.as_str()) => {
+                    to(loopback("::1")).await
+                }
+                opened => opened,
+            }
+        }
+    };
     opened.map_err(|error| {
         // At the limit of streams the product is out of reach for a moment,
         // which is no refusal of its own (part 41).
-        let reason = error.detail.get("reason").and_then(Value::as_str);
-        if error.code == ErrorCode::AgentStreamRefused
-            && reason == Some(RefusalReason::LimitReached.as_str())
-        {
+        if reason_of(&error) == Some(RefusalReason::LimitReached.as_str()) {
             no_agent()
         } else {
             error
         }
     })
+}
+
+fn reason_of(error: &Error) -> Option<&str> {
+    let reason = error.detail.get("reason").and_then(Value::as_str);
+    reason.filter(|_| error.code == ErrorCode::AgentStreamRefused)
 }
 
 /// An admitted upgrade: the stream, the handshake with the product, and only
@@ -279,7 +513,10 @@ async fn socket(
     if core.live.is_draining() {
         return Err(no_agent());
     }
-    let socket = Kind::of(&grant.session_type).socket(request.uri().path());
+    let socket = match grant.label.port() {
+        None => Kind::of(&grant.session_type).socket(request.uri().path()),
+        Some(_) => Socket::Everything,
+    };
     let stream = timeout_at(deadline, open_stream(core, &grant, peer.request_id))
         .await
         .map_err(|_| no_agent())??;
@@ -299,7 +536,16 @@ async fn socket(
     // came between the admission and now is found by the second look.
     let place = core.live.enter(grant.parties, true).ok_or_else(no_agent)?;
     if !core.stands_now(&grant).await? {
-        return Err(core.refuse(None, peer.address.ip(), peer.request_id).await);
+        let error = match grant.audience {
+            // It is nobody's any more, as the next request will hear too.
+            Audience::PublicLink => Error::of(ErrorCode::SharingLinkInvalid),
+            _ => {
+                let source = peer.address.ip();
+                core.refuse(Refusal::nobody(), source, peer.request_id)
+                    .await
+            }
+        };
+        return Err(error);
     }
     response_headers(&mut headers, peer.request_id);
     let timing = Timing {
@@ -420,8 +666,7 @@ pub(crate) async fn ticket(core: &Core, opening: Opening<'_>) -> Result<Ticket> 
         source,
     } = opening;
     open::check_target(path)?;
-    // A port host is a matter of stage 3.
-    if label.handle() != &session.handle || label.port().is_some() {
+    if label.handle() != &session.handle {
         return Err(core.refusals.refuse(source, core.now()));
     }
     if open::bytes_of(challenge).is_none() {
@@ -507,7 +752,7 @@ async fn finish_exchange(
     let user = step.user_id.ok_or_else(handoff_invalid)?;
     let session = session_of(core, asked.label.handle())
         .await?
-        .filter(|(id, generation)| *id == binding.session && *generation == binding.generation);
+        .filter(|(id, generation, _)| *id == binding.session && *generation == binding.generation);
     if session.is_none() || binding.label != asked.label {
         return Err(handoff_invalid());
     }
@@ -533,15 +778,20 @@ async fn finish_exchange(
         revoked_at: None,
         revoked_cause: None,
     };
-    let event = NewAuditEvent::new(
-        AuditKind::SessionOpened,
-        Actor::user(user),
-        Outcome::Success,
-    )
-    .about(binding.session)
-    .from_request(request_id, Some(asked.peer.address.ip().to_string()));
+    // The kind is about the owner who opens a session. That a share admits
+    // somebody writes no event.
+    let events = if session.is_some_and(|(.., owner)| owner == user) {
+        let kind = AuditKind::SessionOpened;
+        let source = asked.peer.address.ip().to_string();
+        let event = NewAuditEvent::new(kind, Actor::user(user), Outcome::Success)
+            .about(binding.session)
+            .from_request(request_id, Some(source));
+        vec![event]
+    } else {
+        Vec::new()
+    };
     let end = store
-        .create_content_cookie(row, vec![event], now)
+        .create_content_cookie(row, events, now)
         .await?
         .ok_or_else(handoff_invalid)?;
     let cookie = cookie(CONTENT_COOKIE, value.expose(), end.since(now));
@@ -551,8 +801,8 @@ async fn finish_exchange(
     ))
 }
 
-/// The running session behind a handle.
-async fn session_of(core: &Core, handle: &Handle) -> Result<Option<(SessionId, u32)>> {
+/// The running session behind a handle, with its generation and its owner.
+async fn session_of(core: &Core, handle: &Handle) -> Result<Option<(SessionId, u32, UserId)>> {
     let query = ContentQuery {
         handle: handle.clone(),
         cookie: None,
@@ -561,5 +811,5 @@ async fn session_of(core: &Core, handle: &Handle) -> Result<Option<(SessionId, u
     Ok(access
         .session
         .filter(|session| session.state == SessionState::Running)
-        .map(|session| (session.id, session.generation)))
+        .map(|session| (session.id, session.generation, session.spec.owner)))
 }

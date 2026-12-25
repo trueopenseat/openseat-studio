@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use openseat_studio_proxy::framing::FramingWatch;
-use openseat_studio_proxy::{Changed, Peer};
+use openseat_studio_proxy::{Answer, Changed, Peer};
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::id::RequestId;
 use openseat_studio_types::secret::ApiToken;
@@ -663,7 +663,11 @@ async fn the_name_of_the_tls_greeting_is_that_of_the_request() {
             .body(Default::default())
             .unwrap();
         let answer = studio.proxy.handle(peer, request).await;
-        answer.map(|a| a.status().as_u16()).map_err(|e| e.code)
+        match answer {
+            Ok(Answer::Response(response)) => Ok(response.status().as_u16()),
+            Ok(Answer::Warning(warning)) => panic!("{warning:?}"),
+            Err(refused) => Err(refused.error.code),
+        }
     };
     assert_eq!(ask(Some(session.host())).await, Ok(200));
     for other in [sibling.host(), STUDIO.to_owned(), String::new()] {

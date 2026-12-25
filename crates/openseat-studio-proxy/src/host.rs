@@ -22,6 +22,15 @@ impl Label {
         Self { handle, port: None }
     }
 
+    /// The label of the host of a port. There is no port 0.
+    #[must_use]
+    pub const fn of_port(handle: Handle, port: u16) -> Self {
+        Self {
+            handle,
+            port: Some(port),
+        }
+    }
+
     /// Reads `<handle>` and `<handle>-p<port>` in their one form.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {

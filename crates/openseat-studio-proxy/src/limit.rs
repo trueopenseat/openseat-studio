@@ -19,7 +19,7 @@ const SOURCES: usize = 10_000;
 pub(crate) struct Refusals(Mutex<HashMap<IpAddr, VecDeque<Timestamp>>>);
 
 /// One subscriber has a whole /64, so an IPv6 address counts as its network.
-fn source(address: IpAddr) -> IpAddr {
+pub(crate) fn source_of(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
         IpAddr::V6(v6) => {
             let bits = u128::from(v6) & !u128::from(u64::MAX);
@@ -36,7 +36,7 @@ impl Refusals {
         // back; such an entry stays until the clock has passed it.
         let old = |at: &Timestamp| now.since(*at) >= WINDOW;
         let mut sources = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let key = source(address);
+        let key = source_of(address);
         if sources.len() >= SOURCES && !sources.contains_key(&key) {
             sources.retain(|_, times| times.back().is_some_and(|at| !old(at)));
             if sources.len() >= SOURCES {

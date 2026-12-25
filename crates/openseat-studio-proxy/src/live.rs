@@ -11,7 +11,8 @@ use tokio::sync::Notify;
 /// Whose rights may have ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Changed {
-    /// A session stopped, resumed or was deleted.
+    /// A session stopped, resumed or was deleted, or a port of it was shared
+    /// or is shared no more.
     Session(SessionId),
     /// A user was disabled or deleted, or has another role.
     User(UserId),
@@ -23,16 +24,17 @@ pub enum Changed {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Parties {
     pub session: SessionId,
-    pub user: UserId,
-    pub sign_in: SignInSessionId,
+    /// A visitor of a public link is no user and has no sign-in.
+    pub user: Option<UserId>,
+    pub sign_in: Option<SignInSessionId>,
 }
 
 impl Parties {
     fn concerns(&self, changed: Changed) -> bool {
         match changed {
             Changed::Session(id) => id == self.session,
-            Changed::User(id) => id == self.user,
-            Changed::SignIn(id) => id == self.sign_in,
+            Changed::User(id) => self.user == Some(id),
+            Changed::SignIn(id) => self.sign_in == Some(id),
         }
     }
 }
@@ -163,8 +165,8 @@ mod tests {
     fn parties() -> Parties {
         Parties {
             session: SessionId::new(),
-            user: UserId::new(),
-            sign_in: SignInSessionId::new(),
+            user: Some(UserId::new()),
+            sign_in: Some(SignInSessionId::new()),
         }
     }
 
@@ -176,8 +178,8 @@ mod tests {
         let elsewhere = live.enter(other, false).unwrap();
         for change in [
             Changed::Session(mine.session),
-            Changed::User(mine.user),
-            Changed::SignIn(mine.sign_in),
+            Changed::User(mine.user.unwrap()),
+            Changed::SignIn(mine.sign_in.unwrap()),
         ] {
             // Nobody waits yet: the ring is kept.
             live.changed(change);

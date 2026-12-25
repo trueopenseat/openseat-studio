@@ -1,20 +1,23 @@
-//! Who may reach a session host. Every request and every upgrade is judged
+//! Who may reach a session host, and what a port host shares with it. Every request and every upgrade is judged
 //! here against the rows as they stand now, and a connection that lives long
 //! is judged again by the same function (REQP-01, ORIG-04, WSOK-03).
 
 use crate::Parts;
 use crate::host::Label;
 use crate::limit::Refusals;
+use crate::link;
 use crate::live::{Live, Parties, Place};
 use crate::open::Completions;
+use crate::port::Judged;
 use crate::relay::End;
 use openseat_studio_store::model::{ContentAccess, ContentCookie, ContentQuery};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::authz::{Access, Caller, Credential, Role, Target, authorize};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
-use openseat_studio_types::id::{RequestId, SessionId, UserId};
-use openseat_studio_types::secret::{Secret, SecretHash};
+use openseat_studio_types::id::{RequestId, SessionId, SignInSessionId, UserId};
+use openseat_studio_types::secret::SecretHash;
 use openseat_studio_types::session::SessionState;
+use openseat_studio_types::sharing::Audience;
 use openseat_studio_types::{Handle, Timestamp, names};
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -33,104 +36,190 @@ pub(crate) struct Core {
     pub live: Arc<Live>,
     pub refusals: Refusals,
     pub completions: Completions,
+    pub link_limits: link::Limits,
+    pub link_refusals: link::Refusals,
+}
+
+/// What a right was found by.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Right {
+    /// The content cookie of a user.
+    Content(SecretHash),
+    /// The cookie of a visitor of a public link.
+    Link(SecretHash),
 }
 
 /// A right that was found, with what it was found by, so that it can be
 /// looked for again.
 #[derive(Clone, Debug)]
 pub(crate) struct Grant {
-    pub handle: Handle,
+    pub label: Label,
     pub generation: u32,
     pub session_type: String,
     pub parties: Parties,
-    cookie: SecretHash,
-    expires_at: Timestamp,
+    /// The audience that admitted. It is the owner's on every session host.
+    pub audience: Audience,
+    /// A port that others could reach in this generation, now or before.
+    pub was_shared: bool,
+    pub right: Right,
+    pub expires_at: Timestamp,
 }
 
 impl Grant {
     /// The socket of the product. It follows from the session row alone:
     /// nothing in a request can lead a stream elsewhere.
     pub(crate) fn socket(&self) -> PathBuf {
-        names::session_runtime_dir(&self.handle.object_name(self.generation))
+        names::session_runtime_dir(&self.label.handle().object_name(self.generation))
             .join(names::PRODUCT_SOCKET)
     }
 }
 
 #[derive(Debug)]
 pub(crate) enum Verdict {
-    /// The owner of a running session.
+    /// Whom the host admits, while the session runs.
     Admitted(Grant),
     /// The owner, and the session is not running.
     NotRunning,
-    /// Nobody whom the session concerns. An administrator who tries to open
-    /// the session of another person is named, for the audit log.
-    Refused(Option<(UserId, SessionId)>),
+    Refused(Refusal),
 }
 
-/// The steps from the session to the running state, without the origin.
-fn judge(access: ContentAccess, now: Timestamp) -> Verdict {
-    const NOBODY: Verdict = Verdict::Refused(None);
-    let (Some(session), Some(cookie), Some(sign_in), Some(user)) =
-        (access.session, access.cookie, access.sign_in, access.user)
-    else {
-        return NOBODY;
+/// A refusal, and what the audit log hears of it.
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    pub error: Error,
+    pub attempt: Attempt,
+    /// A person who goes to a page is led to the open page instead.
+    pub leads_on: bool,
+}
+
+/// Who was refused, where the log names it.
+#[derive(Debug)]
+pub(crate) enum Attempt {
+    Unwritten,
+    /// An administrator tries to open the session of another person.
+    Session(UserId, SessionId),
+    /// A user asks for a port.
+    Port(UserId, Box<Judged>),
+    /// A visitor of a public link.
+    Link(Box<Judged>),
+}
+
+impl Refusal {
+    /// Nobody whom the session concerns.
+    pub(crate) fn nobody() -> Self {
+        Self {
+            error: Error::of(ErrorCode::AccessDenied),
+            attempt: Attempt::Unwritten,
+            leads_on: true,
+        }
+    }
+}
+
+/// The person behind a content cookie.
+pub(crate) struct Holder {
+    pub caller: Caller,
+    pub sign_in: SignInSessionId,
+    pub cookie: SecretHash,
+    pub expires_at: Timestamp,
+    /// The cookie is a right in the present generation. Otherwise it was one
+    /// until its session stopped.
+    pub live: bool,
+}
+
+/// Reads who holds the cookie. `None` where it was never a right to this
+/// session or is one no more, whatever the session does.
+pub(crate) fn holder(access: &ContentAccess, now: Timestamp) -> Option<Holder> {
+    let (Some(session), Some(cookie), Some(sign_in), Some(user)) = (
+        &access.session,
+        &access.cookie,
+        &access.sign_in,
+        &access.user,
+    ) else {
+        return None;
     };
     // Only a stop or a resume may stand between the cookie and its right.
     let ended_with_session = cookie
         .revoked_cause
         .as_deref()
         .is_some_and(|cause| cause == ContentCookie::STOPPED || cause == ContentCookie::RESUMED);
-    let live = (cookie.revoked_at.is_none() || ended_with_session)
+    let valid = (cookie.revoked_at.is_none() || ended_with_session)
         && now < cookie.expires_at
         // The roles and the groups come from the sign-in, so it must be one of
         // the person whom the cookie names.
         && sign_in.user_id == cookie.user_id
         && sign_in.ended_at.is_none()
         && now < sign_in.expires_at
-        && user.disabled_at.is_none();
-    if !live || session.state == SessionState::Deleted {
-        return NOBODY;
-    }
-    let caller = Caller {
-        user: user.id,
-        administrator: user.administrator || sign_in.roles.contains(&Role::Administrator),
-        name: user.name,
-        groups: sign_in.groups,
-        credential: Credential::Browser {
-            auth_time: sign_in.auth_time,
+        && user.disabled_at.is_none()
+        && session.state != SessionState::Deleted;
+    valid.then(|| Holder {
+        caller: Caller {
+            user: user.id,
+            administrator: user.administrator || sign_in.roles.contains(&Role::Administrator),
+            name: user.name.clone(),
+            groups: sign_in.groups.clone(),
+            credential: Credential::Browser {
+                auth_time: sign_in.auth_time,
+            },
         },
+        sign_in: sign_in.id,
+        cookie: cookie.id_hash,
+        expires_at: cookie.expires_at.min(sign_in.expires_at),
+        live: cookie.session_id == session.id
+            && cookie.revoked_at.is_none()
+            && cookie.generation == session.generation,
+    })
+}
+
+/// The steps on a session host from the session to the running state, without
+/// the origin.
+fn judge(access: &ContentAccess, now: Timestamp) -> Verdict {
+    let nobody = || Verdict::Refused(Refusal::nobody());
+    let (Some(holder), Some(session), Some(cookie)) =
+        (holder(access, now), &access.session, &access.cookie)
+    else {
+        return nobody();
     };
+    let caller = &holder.caller;
     let owner = Target::OwnedBy(session.spec.owner);
-    if authorize(&caller, Access::UseSession, owner, now).is_err() {
-        return Verdict::Refused(caller.administrator.then_some((caller.user, session.id)));
+    if authorize(caller, Access::UseSession, owner, now).is_err() {
+        return Verdict::Refused(Refusal {
+            attempt: if caller.administrator {
+                Attempt::Session(caller.user, session.id)
+            } else {
+                Attempt::Unwritten
+            },
+            ..Refusal::nobody()
+        });
     }
     if cookie.session_id != session.id {
-        return NOBODY;
+        return nobody();
     }
     let running = session.state == SessionState::Running;
-    if cookie.revoked_at.is_some() || cookie.generation != session.generation {
+    if !holder.live {
         // A program that held the cookie learns that the session stopped and
         // not that it lost its access.
-        return if ended_with_session && !running {
+        return if cookie.revoked_at.is_some() && !running {
             Verdict::NotRunning
         } else {
-            NOBODY
+            nobody()
         };
     }
     if !running {
         return Verdict::NotRunning;
     }
     Verdict::Admitted(Grant {
-        handle: session.handle,
+        label: Label::session(session.handle.clone()),
         generation: session.generation,
-        session_type: session.spec.session_type,
+        session_type: session.spec.session_type.clone(),
         parties: Parties {
             session: session.id,
-            user: user.id,
-            sign_in: sign_in.id,
+            user: Some(caller.user),
+            sign_in: Some(holder.sign_in),
         },
-        cookie: cookie.id_hash,
-        expires_at: cookie.expires_at.min(sign_in.expires_at),
+        audience: Audience::Owner,
+        was_shared: false,
+        right: Right::Content(holder.cookie),
+        expires_at: holder.expires_at,
     })
 }
 
@@ -142,10 +231,13 @@ fn part_of(span: Duration) -> Duration {
 }
 
 impl Core {
-    /// Tells of input of the owner, which is the only one that a grant names.
+    /// Tells of the input of a person. Only the owner's counts, and only
+    /// where the owner came as such and not by a share (SHAR-01).
     pub(crate) fn user_input(&self, grant: &Grant) {
-        let activity = &self.parts.activity;
-        activity.user_input(grant.parties.session, grant.generation);
+        if grant.audience == Audience::Owner {
+            let activity = &self.parts.activity;
+            activity.user_input(grant.parties.session, grant.generation);
+        }
     }
 
     pub(crate) fn new(parts: Parts) -> Self {
@@ -154,6 +246,8 @@ impl Core {
             live: Arc::default(),
             refusals: Refusals::default(),
             completions: Completions::default(),
+            link_limits: link::Limits::default(),
+            link_refusals: link::Refusals::default(),
         }
     }
 
@@ -168,9 +262,9 @@ impl Core {
         self.parts.clock.now()
     }
 
-    /// Reads and judges. An error means that the store did not answer, and
-    /// then nobody is judged.
-    pub(crate) async fn verdict(
+    /// The verdict about a request to a session host with this cookie. An
+    /// error means that the store did not answer, and then nobody is judged.
+    pub(crate) async fn session_verdict(
         &self,
         handle: &Handle,
         cookie: Option<SecretHash>,
@@ -180,69 +274,91 @@ impl Core {
             cookie,
         };
         let access = within(self.parts.store.content_access(query)).await?;
-        Ok(judge(access, self.now()))
+        Ok(judge(&access, self.now()))
     }
 
-    /// The verdict about a request with this cookie. A port host belongs to
-    /// stage 3, and until then no cookie is a right to it.
-    pub(crate) async fn verdict_of(&self, label: &Label, cookie: Option<&str>) -> Result<Verdict> {
-        if label.port().is_some() {
-            return Ok(Verdict::Refused(None));
-        }
-        let hash = cookie.map(|value| Secret::new(value).hash());
-        self.verdict(label.handle(), hash).await
-    }
-
-    /// The refusal of a request to a session that is not the caller's, with
-    /// the audit event of an administrator written before it.
+    /// The error of a refusal, with its audit event written before.
     pub(crate) async fn refuse(
-        &self,
-        attempt: Option<(UserId, SessionId)>,
+        self: &Arc<Self>,
+        refusal: Refusal,
         source: IpAddr,
         request: RequestId,
     ) -> Error {
         let now = self.now();
-        if let Some((user, session)) = attempt {
-            let event =
+        let event = match refusal.attempt {
+            Attempt::Unwritten => None,
+            Attempt::Session(user, session) => Some(
                 NewAuditEvent::new(AuditKind::SessionViewed, Actor::user(user), Outcome::Denied)
                     .about(session)
                     .because(ErrorCode::AccessDenied)
-                    .from_request(request, Some(source.to_string()))
-                    .with("requested", "content");
+                    .with("requested", "content"),
+            ),
+            Attempt::Port(user, judged) => {
+                let kind = AuditKind::PortAdmissionRefused;
+                let event = NewAuditEvent::new(kind, Actor::user(user), Outcome::Denied)
+                    .because(refusal.error.code);
+                Some(judged.describe(event))
+            }
+            Attempt::Link(judged) => {
+                let kind = AuditKind::PortAdmissionRefused;
+                self.note_visitor(kind, &judged, refusal.error.code, source, request)
+                    .await;
+                None
+            }
+        };
+        if let Some(event) = event {
+            let event = event.from_request(request, Some(source.to_string()));
             if let Err(error) = within(self.parts.store.record(vec![event], now)).await {
                 return error;
             }
         }
-        self.refusals.refuse(source, now)
+        if refusal.error.code == ErrorCode::AccessDenied {
+            return self.refusals.refuse(source, now);
+        }
+        refusal.error
     }
 
-    /// Whether the right still stands. A store that does not answer is asked
-    /// once more, and then it is a no.
-    async fn stands(&self, grant: &Grant) -> bool {
+    /// Whether a right still stands, and until when.
+    async fn end_of(&self, grant: &Grant) -> Result<Option<Timestamp>> {
+        let verdict = match (grant.label.port(), grant.right) {
+            (None, Right::Content(hash)) => {
+                self.session_verdict(grant.label.handle(), Some(hash))
+                    .await?
+            }
+            (None, Right::Link(_)) => return Ok(None),
+            (Some(port), right) => self.port_right(&grant.label, port, right).await?,
+        };
+        Ok(match verdict {
+            Verdict::Admitted(now) if now.generation == grant.generation => Some(now.expires_at),
+            _ => None,
+        })
+    }
+
+    /// The end of a right that still stands. A store that does not answer is
+    /// asked once more, and then it is a no.
+    async fn stands(&self, grant: &Grant) -> Option<Timestamp> {
         for pause in [None, Some(RETRY)] {
             if let Some(pause) = pause {
                 sleep(pause).await;
             }
-            match self.verdict(&grant.handle, Some(grant.cookie)).await {
-                Ok(Verdict::Admitted(now)) => return now.generation == grant.generation,
-                Ok(_) => return false,
+            match self.end_of(grant).await {
+                Ok(end) => return end,
                 Err(error) => tracing::warn!(%error, "a live connection could not be judged"),
             }
         }
-        false
+        None
     }
 
     /// Whether the right stands at this moment, asked once.
     pub(crate) async fn stands_now(&self, grant: &Grant) -> Result<bool> {
-        let verdict = self.verdict(&grant.handle, Some(grant.cookie)).await?;
-        Ok(matches!(verdict, Verdict::Admitted(now) if now.generation == grant.generation))
+        Ok(self.end_of(grant).await?.is_some())
     }
 
     /// Judges a live connection until it must end: first after `wait`, then
     /// at every interval, when its right expires, and whenever it is rung. The
     /// place stays with the caller, who gives it up when the connection is
     /// closed: a stopping Studio waits for that.
-    pub(crate) async fn watch(&self, grant: Grant, place: &Place, mut wait: Duration) -> End {
+    pub(crate) async fn watch(&self, mut grant: Grant, place: &Place, mut wait: Duration) -> End {
         let interval = self.parts.config.content.websocket_recheck_interval.std();
         loop {
             let left = grant.expires_at.since(self.now());
@@ -253,8 +369,11 @@ impl Core {
                     return End::Restart;
                 },
             }
-            if !self.stands(&grant).await {
-                return End::Revoked;
+            // Another audience can admit where the first has ended, and then
+            // the end is another one.
+            match self.stands(&grant).await {
+                Some(end) => grant.expires_at = end,
+                None => return End::Revoked,
             }
             wait = interval;
         }

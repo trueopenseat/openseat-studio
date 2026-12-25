@@ -11,17 +11,20 @@ use openseat_studio_proxy::framing::Guarded;
 use openseat_studio_proxy::host::Label;
 use openseat_studio_proxy::ladder::{Ladder, SuffixList};
 use openseat_studio_proxy::{
-    Activity, Body, ByteStream, Channels, Opening, Parts, Peer, Proxy, Ticket, seal_refusal,
+    Activity, Answer, Body, ByteStream, Changed, Channels, LinkWarning, Opening, Parts, Peer,
+    Proxy, Refused, Ticket, seal_refusal,
 };
 use openseat_studio_store::model::AuditFilter;
 use openseat_studio_store::{SqliteStore, Store};
 use openseat_studio_types::agent::{StreamOpen, StreamTarget};
 use openseat_studio_types::config::Config;
 use openseat_studio_types::error::{Error, Result};
-use openseat_studio_types::id::{RequestId, SessionId, SignInSessionId, UserId};
+use openseat_studio_types::id::{PortGrantId, RequestId, SessionId, SignInSessionId, UserId};
 use openseat_studio_types::launcher::BoxFuture;
+use openseat_studio_types::names::LINK_COOKIE;
 use openseat_studio_types::secret::Secret;
 use openseat_studio_types::session::Session;
+use openseat_studio_types::sharing::{Audience, Member, link_path};
 use openseat_studio_types::time::{Clock, FakeClock};
 use openseat_studio_types::{Handle, Timestamp};
 use std::io;
@@ -328,7 +331,9 @@ pub struct Studio {
 
 impl Drop for Studio {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        if !self.dir.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 }
 
@@ -352,6 +357,23 @@ impl Running {
     pub fn label(&self) -> Label {
         Label::session(self.handle.clone())
     }
+    pub fn port_host(&self, port: u16) -> String {
+        format!("{}-p{port}.{DOMAIN}", self.handle)
+    }
+    pub fn port_origin(&self, port: u16) -> String {
+        format!("https://{}", self.port_host(port))
+    }
+}
+
+fn proof(
+    person: &Person,
+    shown: openseat_studio_store::model::Shown,
+) -> openseat_studio_store::model::Proof {
+    openseat_studio_store::model::Proof {
+        user: person.id,
+        shown,
+        administrator: false,
+    }
 }
 
 /// The usual Studio, on port 443 as the browser sees it.
@@ -364,18 +386,41 @@ pub async fn studio_with(content: &str) -> Studio {
 }
 
 pub async fn studio_at(port: u16, content: &str) -> Studio {
+    let dir = std::env::temp_dir().join(format!("studio-proxy-{}", RequestId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    let store = SqliteStore::open(&dir.join("studio.db"), Duration::from_secs(5), NOW)
+        .await
+        .unwrap();
+    begin(port, content, dir, store, Arc::new(FakeClock::at(NOW))).await
+}
+
+/// The program ends and starts again with another configuration, over the same
+/// store.
+pub async fn restarted(mut studio: Studio, content: &str) -> Studio {
+    let dir = std::mem::take(&mut studio.dir);
+    begin(
+        443,
+        content,
+        dir,
+        studio.store.clone(),
+        Arc::clone(&studio.clock),
+    )
+    .await
+}
+
+async fn begin(
+    port: u16,
+    content: &str,
+    dir: PathBuf,
+    store: SqliteStore,
+    clock: Arc<FakeClock>,
+) -> Studio {
     let config = Config::parse(&format!(
         "[server]\nhost = \"{STUDIO}\"\npublic_port = {port}\n[content]\ndomain = \"{DOMAIN}\"\n{content}"
     ))
     .unwrap();
     let suffixes = SuffixList::parse("com\norg\n");
     let ladder = Ladder::with(&config, suffixes.as_ref());
-    let dir = std::env::temp_dir().join(format!("studio-proxy-{}", RequestId::new()));
-    std::fs::create_dir(&dir).unwrap();
-    let store = SqliteStore::open(&dir.join("studio.db"), Duration::from_secs(5), NOW)
-        .await
-        .unwrap();
-    let clock = Arc::new(FakeClock::at(NOW));
     let product = Arc::new(Product::default());
     let inputs = Arc::new(Inputs::default());
     let proxy = Arc::new(Proxy::new(Parts {
@@ -425,7 +470,11 @@ async fn accept(listener: TcpListener, proxy: Arc<Proxy>, connections: Arc<Atomi
                         .map(|body: hyper::body::Incoming| body.map_err(Into::into).boxed_unsync());
                     let id = peer.request_id;
                     let answer = proxy.handle(peer, request).await;
-                    let answer = answer.unwrap_or_else(|e| refusal(&e, id));
+                    let answer = match answer {
+                        Ok(Answer::Response(response)) => response,
+                        Ok(Answer::Warning(warning)) => warning_page(&warning),
+                        Err(refused) => refusal(&refused, id),
+                    };
                     if answer.status() == http::StatusCode::SWITCHING_PROTOCOLS {
                         watch.set_opaque();
                     }
@@ -443,12 +492,31 @@ async fn accept(listener: TcpListener, proxy: Arc<Proxy>, connections: Arc<Atomi
     }
 }
 
-fn refusal(error: &Error, id: RequestId) -> http::Response<Body> {
-    let body = serde_json::json!({"code": error.code, "request_id": id}).to_string();
+/// What the server makes of the page before a public link, as far as it
+/// matters here.
+fn warning_page(warning: &LinkWarning) -> http::Response<Body> {
+    let body = format!("warning {warning:?}");
+    let body = Full::new(body.into()).map_err(|never| match never {});
+    let mut response = http::Response::new(body.boxed_unsync());
+    LinkWarning::seal(response.headers_mut());
+    response
+}
+
+fn refusal(refused: &Refused, id: RequestId) -> http::Response<Body> {
+    let error = &refused.error;
+    let body = serde_json::json!({
+        "code": error.code, "message": error.message, "request_id": id,
+        "own_account": refused.own_account,
+    })
+    .to_string();
     let body = Full::new(body.into()).map_err(|never| match never {});
     let mut response = http::Response::new(body.boxed_unsync());
     *response.status_mut() = error.http_status().try_into().unwrap();
     seal_refusal(response.headers_mut());
+    refused.seal(response.headers_mut());
+    if let Some(seconds) = error.retry_after {
+        response.headers_mut().insert("retry-after", seconds.into());
+    }
     response
 }
 
@@ -523,6 +591,85 @@ impl Studio {
         ))
         .await;
         format!("__Host-openseat_studio_content={}", value.expose())
+    }
+
+    /// Puts a person into these groups, and out of every other.
+    pub async fn groups(&self, person: &Person, groups: &[&str]) {
+        let groups = serde_json::json!(groups);
+        self.seed(format!(
+            "UPDATE users SET external_groups = '{groups}' WHERE id = '{}'",
+            person.id
+        ))
+        .await;
+    }
+
+    /// Shares a port as its owner does. The secret is the credential of a
+    /// public link.
+    pub async fn share(
+        &self,
+        session: &Running,
+        owner: &Person,
+        port: u16,
+        audience: Audience,
+        principals: Vec<Member>,
+        life: Option<u64>,
+    ) -> (PortGrantId, Secret) {
+        use openseat_studio_store::model::{GrantState, PortGrant, Shown};
+        use openseat_studio_store::repo::Sharing;
+        let credential = openseat_studio_types::sharing::link_credential().unwrap();
+        let now = self.clock.now();
+        let grant = PortGrant {
+            id: PortGrantId::new(),
+            session_id: session.id,
+            generation: self.row(session).await.generation,
+            port,
+            audience,
+            principals,
+            expires_at: life.map(|seconds| now.plus(Duration::from_secs(seconds))),
+            state: GrantState::Live,
+            created_at: now,
+            credential: (audience == Audience::PublicLink).then(|| credential.hash()),
+        };
+        let id = grant.id;
+        let proof = proof(owner, Shown::SignIn(owner.sign_in));
+        let shared = self.store.share_port(grant, 64, proof, vec![], now);
+        shared.await.unwrap();
+        self.proxy.access_changed(Changed::Session(session.id));
+        (id, credential)
+    }
+
+    pub async fn revoke(&self, session: &Running, owner: &Person, grant: PortGrantId) {
+        use openseat_studio_store::model::Shown;
+        use openseat_studio_store::repo::Sharing;
+        let proof = proof(owner, Shown::SignIn(owner.sign_in));
+        let done = self
+            .store
+            .revoke_grant(grant, proof, vec![], self.clock.now());
+        assert!(done.await.unwrap());
+        self.proxy.access_changed(Changed::Session(session.id));
+    }
+
+    /// The cookie that a visitor of a link gets behind its page.
+    pub async fn visitor(&self, session: &Running, port: u16, credential: &Secret) -> String {
+        let reply = call("POST", &session.port_host(port), &link_path(credential))
+            .header("Origin", &session.port_origin(port))
+            .send(self)
+            .await;
+        assert_eq!(reply.status, 303, "{reply:?}");
+        let value = reply.cookie(LINK_COOKIE).unwrap();
+        format!("{LINK_COOKIE}={value}")
+    }
+
+    /// A content cookie of a person for the host of a port.
+    pub async fn port_cookie(&self, person: &Person, session: &Running, port: u16) -> String {
+        let cookie = self.cookie(person, session).await;
+        let value = cookie.split_once('=').unwrap().1;
+        let hash = Secret::new(value).hash().to_hex();
+        self.seed(format!(
+            "UPDATE content_cookies SET host_form = 'port', port = {port} WHERE id_hash = '{hash}'"
+        ))
+        .await;
+        cookie
     }
 
     pub async fn row(&self, session: &Running) -> Session {
@@ -762,9 +909,14 @@ impl Call {
 
 /// A WebSocket handshake of a page of the session itself.
 pub fn upgrade(session: &Running, target: &str, cookie: &str) -> Call {
-    get(&session.host(), target)
+    upgrade_at(&session.host(), target, cookie)
+}
+
+/// A WebSocket handshake of a page of this host.
+pub fn upgrade_at(host: &str, target: &str, cookie: &str) -> Call {
+    get(host, target)
         .cookie(cookie)
-        .header("Origin", &session.origin())
+        .header("Origin", &format!("https://{host}"))
         .header("Connection", "keep-alive, Upgrade")
         .header("Upgrade", "websocket")
         .header("Sec-WebSocket-Version", "13")

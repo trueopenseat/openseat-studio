@@ -15,24 +15,28 @@ pub mod framing;
 pub mod host;
 pub mod ladder;
 mod limit;
+mod link;
 mod live;
 pub mod open;
 mod origin;
+mod port;
 mod relay;
 mod rewrite;
 mod service;
 mod upgrade;
 
+pub use link::{LinkWarning, Refused};
 pub use live::Changed;
 pub use origin::fetch_metadata;
 pub use rewrite::seal_refusal;
-pub use service::is_navigation;
+pub use service::{Answer, is_navigation};
 
 use admission::Core;
 use bytes::Bytes;
 use host::Label;
 use http_body_util::combinators::UnsyncBoxBody;
 use openseat_studio_store::Store;
+use openseat_studio_store::model::User;
 use openseat_studio_types::agent::StreamOpen;
 use openseat_studio_types::config::Config;
 use openseat_studio_types::error::{Error, Result};
@@ -170,13 +174,14 @@ impl Proxy {
             .is_some_and(|domain| host != config.server.host && host::is_under(domain, host))
     }
 
-    /// Answers a request to a session host. An error is shown by the server,
-    /// as a page or as a problem document, with [`seal_refusal`].
+    /// Answers a request to a session host or a port host. A refusal is shown
+    /// by the server, as a page or as a problem document, with [`seal_refusal`]
+    /// and [`Refused::seal`].
     pub async fn handle(
         &self,
         peer: Peer,
         request: http::Request<Body>,
-    ) -> Result<http::Response<Body>> {
+    ) -> std::result::Result<Answer, Refused> {
         service::handle(&self.core, peer, request).await
     }
 
@@ -184,6 +189,21 @@ impl Proxy {
     /// content cookie, and gives the address to go to (ORIG-04, OPEN-01).
     pub async fn ticket(&self, opening: Opening<'_>) -> Result<Ticket> {
         service::ticket(&self.core, opening).await
+    }
+
+    /// Whether the Studio host may lead this user to the host of a port. A
+    /// refusal is written to the audit log, and only the owner hears its cause.
+    pub async fn may_open_port(
+        &self,
+        label: &Label,
+        port: u16,
+        user: &User,
+        source: IpAddr,
+        request: RequestId,
+    ) -> Result<()> {
+        self.core
+            .may_open_port(label, port, user, source, request)
+            .await
     }
 
     /// The open page for a target. It holds no secret.
@@ -227,5 +247,6 @@ impl Proxy {
     pub async fn drain(&self) {
         self.core.live.begin_drain();
         let _ = tokio::time::timeout(DRAIN, self.core.live.no_sockets()).await;
+        self.core.write_counts(true).await;
     }
 }
