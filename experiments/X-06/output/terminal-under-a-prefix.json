@@ -1,0 +1,21 @@
+{
+ "case": "terminal under a prefix",
+ "entry": "/s/abcdefghijklmnop/",
+ "works": "shell 29531",
+ "refusedByProxy": [],
+ "notFound": [],
+ "setCookie": [],
+ "browserCookies": [],
+ "responseHeaders": {
+  "content-encoding": [
+   "gzip"
+  ],
+  "sec-websocket-protocol": [
+   "tty"
+  ]
+ },
+ "subprotocols": [
+  "tty"
+ ],
+ "exceptions": []
+}

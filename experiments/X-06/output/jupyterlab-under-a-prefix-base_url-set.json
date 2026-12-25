@@ -1,0 +1,50 @@
+{
+ "case": "jupyterlab under a prefix, base_url set",
+ "entry": "/s/abcdefghijklmnop/lab?",
+ "works": "kernel 1156",
+ "refusedByProxy": [],
+ "notFound": [],
+ "setCookie": [
+  "username-studio-test-8443=...; expires=...; HttpOnly; Path=/s/abcdefghijklmnop/",
+  "_xsrf=...; expires=...; Path=/s/abcdefghijklmnop/"
+ ],
+ "browserCookies": [
+  "username-studio-test-8443 studio.test /s/abcdefghijklmnop/ secure=true httpOnly=true Lax",
+  "_xsrf studio.test /s/abcdefghijklmnop/ secure=true httpOnly=false Lax"
+ ],
+ "responseHeaders": {
+  "location": [
+   "/s/abcdefghijklmnop/lab?",
+   "/s/abcdefghijklmnop/api/contents/test.ipynb/checkpoints/checkpoint",
+   "/s/abcdefghijklmnop/api/sessions/218cbaf1-1a4b-49cd-bde8-de1722d0981e"
+  ],
+  "x-content-type-options": [
+   "nosniff"
+  ],
+  "content-security-policy": [
+   "frame-ancestors 'self'; report-uri /s/abcdefghijklmnop/api/security/csp-report",
+   "frame-ancestors 'self'; report-uri /s/abcdefghijklmnop/api/security/csp-report; default-src 'none'"
+  ],
+  "access-control-allow-origin": [
+   "",
+   "https://studio.test:8443"
+  ],
+  "expires": [
+   "Mon, 22 Dec 2036 08:06:01 GMT",
+   "Mon, 22 Dec 2036 08:06:02 GMT",
+   "Mon, 22 Dec 2036 08:06:03 GMT",
+   "Mon, 22 Dec 2036 08:06:04 GMT"
+  ],
+  "cache-control": [
+   "public, max-age=31536000, immutable",
+   "no-cache"
+  ],
+  "sec-websocket-protocol": [
+   "v1.kernel.websocket.jupyter.org"
+  ]
+ },
+ "subprotocols": [
+  "v1.kernel.websocket.jupyter.org"
+ ],
+ "exceptions": []
+}

@@ -1,0 +1,148 @@
+{
+ "type": "code-server",
+ "commandLine": "as specified",
+ "command": [
+  "code-server",
+  "--socket",
+  "./s/abcdefghijklmnop-g1/product.sock",
+  "--socket-mode",
+  "0600",
+  "--auth",
+  "none",
+  "--config",
+  "./s/abcdefghijklmnop-g1/code-server.yaml",
+  "--disable-telemetry",
+  "--disable-update-check",
+  "--disable-proxy",
+  "--user-data-dir",
+  "./home/.local/share/code-server",
+  "--extensions-dir",
+  "./home/.local/share/code-server/extensions",
+  "./home/workspace"
+ ],
+ "readyAfterSeconds": 0.841,
+ "socketMode": {
+  "asCreated": "600",
+  "whenReady": "600"
+ },
+ "listenersAfterStart": {
+  "tcp": 0,
+  "unix": [
+   "./s/abcdefghijklmnop-g1/product.sock",
+   "./home/.local/share/code-server/code-server-ipc.sock"
+  ]
+ },
+ "entry": {
+  "status": 200,
+  "url": "/?folder=/dev/shm/openseat-x05/home/workspace"
+ },
+ "shell": 7642,
+ "fileSaved": true,
+ "preview": {
+  "picture": 40
+ },
+ "listenersInUse": {
+  "tcp": 1,
+  "unix": [
+   "./s/abcdefghijklmnop-g1/product.sock",
+   "./home/.local/share/code-server/code-server-ipc.sock",
+   "./user-1000/vscode-ipc-06c483c7-df7c-483a-aded-c962487e0f6c.sock",
+   "./user-1000/vscode-ipc-5f3e6d7f-b883-4bf1-abba-70912741fc09.sock",
+   "./user-1000/vscode-git-e864b542f7.sock"
+  ]
+ },
+ "shellAfterReload": 7642,
+ "reconnectsByItself": {
+  "after 1012": true,
+  "after 1011": true,
+  "after 1008": true,
+  "after lost": true,
+  "after 1001": true
+ },
+ "shellAfterRestart": 7642,
+ "underscoreNamesForwarded": [
+  "my_own_header",
+  "x-openseat-studio-request-id"
+ ],
+ "extensions": {
+  "sockets": 16,
+  "offeredByBrowser": [
+   "permessage-deflate; client_max_window_bits"
+  ],
+  "forwarded": 0,
+  "chosenByProduct": 0,
+  "closedWith1002": 0,
+  "largestMessage": 1312282
+ },
+ "refusedByProxy": [],
+ "productErrors": [
+  "404 GET /stable-1728082c60d40a36e4ded3a6f8e36432f4af3453/static/node_modules/vsda/rust/web/vsda_bg.wasm",
+  "404 GET /stable-1728082c60d40a36e4ded3a6f8e36432f4af3453/static/node_modules/vsda/rust/web/vsda.js"
+ ],
+ "studioCookiesAtProduct": 0,
+ "browser": {
+  "failed": 2,
+  "exceptions": [],
+  "external": [
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/markdown-language-features/media/pre.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/github/markdown.css",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/markdown-language-features/media/markdown.css",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/markdown-language-features/media/highlight.css",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/markdown-math/notebook-out/katex.min.css",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/markdown-math/preview-styles/index.css",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/markdown-language-features/media/index.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/markdown-preview.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-SGQRZEW7.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-XPTPBBUM.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-B3RMBCZZ.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-DNX5MYPV.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-AWAXRXK2.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-XTSVSM5L.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-2T6NYM6K.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-AWK2BGRP.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-37UFMI65.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-STJR5TGM.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-CJISAADG.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-53N2J2X4.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-4QDE4SUK.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-VXEAXXZ6.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-4JUKYRAX.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-EVQSG24W.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-QYW4627R.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-ORX4A4BF.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-425S7VZZ.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-DUVH6GAX.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-UW57BKGU.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-PHIRMXKP.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/products/cs/lib/vscode/extensions/mermaid-markdown-features/webview-out/chunk-3RNHDNP5.js",
+   "https://vscode-remote+abcdefghijklmnop-002econtent-002etest-003a8443.vscode-resource.vscode-cdn.net/dev/shm/openseat-x05/home/workspace/picture.svg"
+  ]
+ },
+ "otherAccount": {
+  "productSocket": "EACCES",
+  "itself": "connected"
+ },
+ "afterCrash": {
+  "silentAfterSeconds": 3,
+  "socketLeft": false,
+  "stillRunning": [
+   "agent",
+   "node",
+   "node",
+   "copilot-runtime",
+   "node",
+   "bash",
+   "node",
+   "node",
+   "node"
+  ]
+ },
+ "startOverStaleSocket": 0.63,
+ "shellAfterCrash": 11227,
+ "stop": {
+  "code": 0,
+  "signal": null,
+  "seconds": 1.067
+ },
+ "leftAfterStop": []
+}

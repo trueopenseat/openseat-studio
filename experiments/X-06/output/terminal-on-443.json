@@ -1,0 +1,21 @@
+{
+ "case": "terminal on 443",
+ "entry": "/",
+ "works": "shell 28610",
+ "refusedByProxy": [],
+ "notFound": [],
+ "setCookie": [],
+ "browserCookies": [],
+ "responseHeaders": {
+  "content-encoding": [
+   "gzip"
+  ],
+  "sec-websocket-protocol": [
+   "tty"
+  ]
+ },
+ "subprotocols": [
+  "tty"
+ ],
+ "exceptions": []
+}

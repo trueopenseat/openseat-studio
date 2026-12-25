@@ -1,0 +1,69 @@
+{
+ "case": "jupyterlab frames",
+ "entry": "/lab?",
+ "works": "kernel 29308",
+ "viewer": {
+  "frames": [
+   "blob:/70f3ee19-96a7-4bef-9bb2-758ad8963290"
+  ],
+  "pictures": [
+   [
+    "Page",
+    40
+   ]
+  ]
+ },
+ "ownTab": {
+  "title": "broken",
+  "policy": "frame-ancestors 'self'; report-uri /api/security/csp-report; sandbox allow-scripts\nframe-ancestors 'self'"
+ },
+ "refusedByProxy": [
+  "/files/picture.svg access.denied (site cross-site, dest image)"
+ ],
+ "notFound": [],
+ "setCookie": [
+  "username-abcdefghijklmnop-content-test-8443=...; expires=...; HttpOnly; Path=/",
+  "_xsrf=...; expires=...; Path=/"
+ ],
+ "browserCookies": [
+  "username-abcdefghijklmnop-content-test-8443 abcdefghijklmnop.content.test / secure=true httpOnly=true Lax",
+  "_xsrf abcdefghijklmnop.content.test / secure=true httpOnly=false Lax"
+ ],
+ "responseHeaders": {
+  "location": [
+   "/lab?",
+   "/api/contents/test.ipynb/checkpoints/checkpoint",
+   "/api/sessions/169e37bd-16a4-43be-93c7-d2ba29886ddc",
+   "/api/contents/page.html/checkpoints/checkpoint"
+  ],
+  "x-content-type-options": [
+   "nosniff"
+  ],
+  "content-security-policy": [
+   "frame-ancestors 'self'; report-uri /api/security/csp-report",
+   "frame-ancestors 'self'; report-uri /api/security/csp-report; default-src 'none'",
+   "frame-ancestors 'self'; report-uri /api/security/csp-report; sandbox allow-scripts"
+  ],
+  "access-control-allow-origin": [
+   "",
+   "https://abcdefghijklmnop.content.test:8443"
+  ],
+  "expires": [
+   "Mon, 22 Dec 2036 08:04:20 GMT",
+   "Mon, 22 Dec 2036 08:04:21 GMT",
+   "Mon, 22 Dec 2036 08:04:22 GMT",
+   "Mon, 22 Dec 2036 08:04:23 GMT"
+  ],
+  "cache-control": [
+   "public, max-age=31536000, immutable",
+   "no-cache"
+  ],
+  "sec-websocket-protocol": [
+   "v1.kernel.websocket.jupyter.org"
+  ]
+ },
+ "subprotocols": [
+  "v1.kernel.websocket.jupyter.org"
+ ],
+ "exceptions": []
+}

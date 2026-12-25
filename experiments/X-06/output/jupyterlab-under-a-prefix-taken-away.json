@@ -1,0 +1,34 @@
+{
+ "case": "jupyterlab under a prefix, taken away",
+ "entry": "/lab?",
+ "works": "no: TimeoutError: page.waitForSelector: Timeout 60000ms exceeded.",
+ "refusedByProxy": [
+  "/lab? request.invalid (site none, dest document)",
+  "/static/lab/main.7564e2758393688e.js?v=7564e2758393688e request.invalid (site same-origin, dest script)"
+ ],
+ "notFound": [],
+ "setCookie": [
+  "username-studio-test-8443=...; expires=...; HttpOnly; Path=/",
+  "_xsrf=...; expires=...; Path=/"
+ ],
+ "browserCookies": [
+  "username-studio-test-8443 studio.test /s/abcdefghijklmnop/ secure=true httpOnly=true Lax",
+  "_xsrf studio.test /s/abcdefghijklmnop/ secure=true httpOnly=false Lax"
+ ],
+ "responseHeaders": {
+  "location": [
+   "/lab?"
+  ],
+  "x-content-type-options": [
+   "nosniff"
+  ],
+  "content-security-policy": [
+   "frame-ancestors 'self'; report-uri /api/security/csp-report"
+  ],
+  "access-control-allow-origin": [
+   ""
+  ]
+ },
+ "subprotocols": [],
+ "exceptions": []
+}

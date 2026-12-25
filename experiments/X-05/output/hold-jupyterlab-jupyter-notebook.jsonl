@@ -1,0 +1,3 @@
+{"type":"jupyterlab","seconds":600,"first":"kernel 9876","sockets":[{"path":"/api/events/subscribe","stillOpen":true,"pongs":{"browser":25,"product":25},"pingsOfProduct":0},{"path":"/api/kernels/ID/channels","stillOpen":true,"pongs":{"browser":24,"product":24},"pingsOfProduct":20}],"newUpgrades":0,"after":"value 42"}
+{"type":"jupyter-notebook","seconds":600,"first":"kernel 11151","sockets":[{"path":"/api/events/subscribe","stillOpen":true,"pongs":{"browser":24,"product":24},"pingsOfProduct":0},{"path":"/api/kernels/ID/channels","stillOpen":true,"pongs":{"browser":24,"product":24},"pingsOfProduct":20}],"newUpgrades":0,"after":"value 42"}
+{"tcpListenersOfPerson":2}

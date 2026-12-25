@@ -1,0 +1,149 @@
+{
+ "type": "terminal",
+ "commandLine": "as specified",
+ "command": [
+  "ttyd",
+  "-i",
+  "./s/abcdefghijklmnop-g1/product.sock",
+  "-O",
+  "-W",
+  "-w",
+  "./home/workspace",
+  "env",
+  "DBUS_SESSION_BUS_ADDRESS=none",
+  "tmux",
+  "-u",
+  "-S",
+  "./s/abcdefghijklmnop-g1/tmux.sock",
+  "-f",
+  "/dev/null",
+  "start-server",
+  ";",
+  "set-option",
+  "-g",
+  "prefix",
+  "None",
+  ";",
+  "set-option",
+  "-g",
+  "status",
+  "off",
+  ";",
+  "set-option",
+  "-g",
+  "mouse",
+  "on",
+  ";",
+  "set-option",
+  "-s",
+  "escape-time",
+  "10",
+  ";",
+  "set-option",
+  "-g",
+  "history-limit",
+  "50000",
+  ";",
+  "set-option",
+  "-g",
+  "default-terminal",
+  "screen-256color",
+  ";",
+  "new-session",
+  "-A",
+  "-s",
+  "studio",
+  "env",
+  "-u",
+  "TMUX",
+  "-u",
+  "TMUX_PANE",
+  "-u",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "/bin/bash",
+  "-l"
+ ],
+ "readyAfterSeconds": 0.218,
+ "socketMode": {
+  "asCreated": "660",
+  "whenReady": "600"
+ },
+ "listenersAfterStart": {
+  "tcp": 0,
+  "unix": [
+   "./s/abcdefghijklmnop-g1/product.sock"
+  ]
+ },
+ "entry": {
+  "status": 200,
+  "url": "/"
+ },
+ "shell": 15115,
+ "fileSaved": true,
+ "listenersInUse": {
+  "tcp": 0,
+  "unix": [
+   "./s/abcdefghijklmnop-g1/product.sock",
+   "./s/abcdefghijklmnop-g1/tmux.sock"
+  ]
+ },
+ "shellAfterReload": 15115,
+ "reconnectsByItself": {
+  "after 1012": true,
+  "after 1011": true,
+  "after 1008": true,
+  "after lost": true,
+  "after 1001": true
+ },
+ "afterRestart": {
+  "upgradesByItself": 0,
+  "overlay": "Press ⏎ to Reconnect"
+ },
+ "shellAfterRestart": 15115,
+ "underscoreNamesForwarded": [
+  "my_own_header",
+  "x-openseat-studio-request-id"
+ ],
+ "extensions": {
+  "sockets": 8,
+  "offeredByBrowser": [
+   "permessage-deflate; client_max_window_bits"
+  ],
+  "forwarded": 0,
+  "chosenByProduct": 0,
+  "closedWith1002": 0,
+  "largestMessage": 1487
+ },
+ "refusedByProxy": [],
+ "productErrors": [],
+ "studioCookiesAtProduct": 0,
+ "browser": {
+  "failed": 1,
+  "exceptions": [],
+  "external": []
+ },
+ "otherAccount": {
+  "productSocket": "EACCES",
+  "itself": "connected"
+ },
+ "afterCrash": {
+  "silentAfterSeconds": 2,
+  "socketLeft": true,
+  "stillRunning": [
+   "agent",
+   "tmux",
+   "bash"
+  ]
+ },
+ "startOverStaleSocket": 0.219,
+ "shellAfterCrash": 15115,
+ "stop": {
+  "code": 0,
+  "signal": null,
+  "seconds": 0.005
+ },
+ "leftAfterStop": [
+  "tmux -u",
+  "/bin/bash -l"
+ ]
+}

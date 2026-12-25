@@ -1,0 +1,2 @@
+{"type":"jupyter-notebook","seconds":20,"first":"kernel 5323","sockets":[{"path":"/api/events/subscribe","stillOpen":true,"pongs":{"browser":1,"product":1},"pingsOfProduct":0},{"path":"/api/kernels/ID/channels","stillOpen":true,"pongs":{"browser":0,"product":0},"pingsOfProduct":0}],"newUpgrades":0,"after":"value 42"}
+{"tcpListenersOfPerson":1}

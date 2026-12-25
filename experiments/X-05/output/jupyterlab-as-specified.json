@@ -1,0 +1,109 @@
+{
+ "type": "jupyterlab",
+ "commandLine": "as specified",
+ "command": [
+  "jupyter",
+  "lab",
+  "--no-browser",
+  "--ServerApp.sock=./s/abcdefghijklmnop-g1/product.sock",
+  "--ServerApp.sock_mode=0600",
+  "--ServerApp.root_dir=./home/workspace",
+  "--ServerApp.base_url=/",
+  "--ServerApp.default_url=/lab",
+  "--ServerApp.allow_remote_access=False",
+  "--ServerApp.local_hostnames=['abcdefghijklmnop.content.test']",
+  "--ServerApp.allow_origin=",
+  "--ServerApp.allow_origin_pat=",
+  "--ServerApp.shutdown_no_activity_timeout=0",
+  "--MappingKernelManager.cull_idle_timeout=0"
+ ],
+ "readyAfterSeconds": 1.821,
+ "socketMode": {
+  "asCreated": "600",
+  "whenReady": "600"
+ },
+ "listenersAfterStart": {
+  "tcp": 0,
+  "unix": [
+   "./s/abcdefghijklmnop-g1/product.sock"
+  ]
+ },
+ "entry": {
+  "status": 200,
+  "url": "/lab"
+ },
+ "kernel": {
+  "first": "kernel 13803",
+  "second": "value 42"
+ },
+ "listenersInUse": {
+  "tcp": 6,
+  "unix": [
+   "./s/abcdefghijklmnop-g1/product.sock"
+  ]
+ },
+ "kernelAfterReload": "value 42",
+ "reconnectsByItself": {
+  "after 1012": true,
+  "after 1011": true,
+  "after 1008": true,
+  "after lost": true,
+  "after 1001": false
+ },
+ "dialogAfterRestart": "Server Connection Error A connection to the Jupyter server could not be established. JupyterLab will continue trying to reconnect. Check your network connection",
+ "kernelAfterRestart": {
+  "cell": "value 42",
+  "status": "Idle"
+ },
+ "fileSaved": true,
+ "shell": 17362,
+ "shellAfterReload": 17362,
+ "shellAfterDrop": 17362,
+ "underscoreNamesForwarded": [
+  "my_own_header",
+  "x-openseat-studio-request-id"
+ ],
+ "extensions": {
+  "sockets": 25,
+  "offeredByBrowser": [
+   "permessage-deflate; client_max_window_bits"
+  ],
+  "forwarded": 0,
+  "chosenByProduct": 0,
+  "closedWith1002": 0,
+  "largestMessage": 1802
+ },
+ "refusedByProxy": [],
+ "productErrors": [
+  "503 GET /api/kernelspecs",
+  "503 GET /lab/api/settings",
+  "503 GET /api/kernels",
+  "503 GET /api/terminals",
+  "503 GET /api/config/jupyterlabapputilsextensionannouncements"
+ ],
+ "studioCookiesAtProduct": 0,
+ "browser": {
+  "failed": 6,
+  "exceptions": [],
+  "external": []
+ },
+ "otherAccount": {
+  "productSocket": "EACCES",
+  "itself": "connected"
+ },
+ "withoutToken": 403,
+ "afterCrash": {
+  "silentAfterSeconds": 2,
+  "socketLeft": true,
+  "stillRunning": [
+   "agent"
+  ]
+ },
+ "startOverStaleSocket": 1.819,
+ "stop": {
+  "code": 0,
+  "signal": null,
+  "seconds": 0.695
+ },
+ "leftAfterStop": []
+}

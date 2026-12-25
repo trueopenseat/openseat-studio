@@ -1,0 +1,9 @@
+{"type":"code-server","listener":"127.0.0.1","otherAccount":"connected, answered \"HTTP/1.1 426 Upgrade Required\\r\\nContent-L\""}
+{"type":"jupyterlab","listener":"127.0.0.1","otherAccount":"connected, answered \"ÿ\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0001\""}
+{"type":"jupyterlab","listener":"127.0.0.1","otherAccount":"connected, answered \"ÿ\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0001\""}
+{"type":"jupyterlab","listener":"127.0.0.1","otherAccount":"connected, answered \"ÿ\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0001\""}
+{"type":"jupyterlab","listener":"127.0.0.1","otherAccount":"connected, answered \"ÿ\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0001\""}
+{"type":"jupyterlab","listener":"127.0.0.1","otherAccount":"connected, answered \"ÿ\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0001\""}
+{"type":"jupyterlab","listener":"127.0.0.1","otherAccount":"connected, answered \"ÿ\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0001\""}
+{"agentSocket":"a wrong secret","studio":"studio: agent of uid 102 refused: websocket: HTTP error: 401 Unauthorized"}
+{"agentSocket":"the secret of the session","studio":"studio: agent of uid 102 connected"}

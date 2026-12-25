@@ -1,0 +1,109 @@
+{
+ "type": "jupyter-notebook",
+ "commandLine": "as specified",
+ "command": [
+  "jupyter",
+  "notebook",
+  "--no-browser",
+  "--ServerApp.sock=./s/abcdefghijklmnop-g1/product.sock",
+  "--ServerApp.sock_mode=0600",
+  "--ServerApp.root_dir=./home/workspace",
+  "--ServerApp.base_url=/",
+  "--ServerApp.default_url=/tree",
+  "--ServerApp.allow_remote_access=False",
+  "--ServerApp.local_hostnames=['abcdefghijklmnop.content.test']",
+  "--ServerApp.allow_origin=",
+  "--ServerApp.allow_origin_pat=",
+  "--ServerApp.shutdown_no_activity_timeout=0",
+  "--MappingKernelManager.cull_idle_timeout=0"
+ ],
+ "readyAfterSeconds": 1.621,
+ "socketMode": {
+  "asCreated": "600",
+  "whenReady": "600"
+ },
+ "listenersAfterStart": {
+  "tcp": 0,
+  "unix": [
+   "./s/abcdefghijklmnop-g1/product.sock"
+  ]
+ },
+ "entry": {
+  "status": 200,
+  "url": "/tree"
+ },
+ "kernel": {
+  "first": "kernel 12218",
+  "second": "value 42"
+ },
+ "listenersInUse": {
+  "tcp": 6,
+  "unix": [
+   "./s/abcdefghijklmnop-g1/product.sock"
+  ]
+ },
+ "kernelAfterReload": "value 42",
+ "reconnectsByItself": {
+  "after 1012": true,
+  "after 1011": true,
+  "after 1008": true,
+  "after lost": true,
+  "after 1001": false
+ },
+ "dialogAfterRestart": null,
+ "kernelAfterRestart": {
+  "cell": "value 42"
+ },
+ "fileSaved": true,
+ "shell": 14067,
+ "shellAfterReload": 14067,
+ "shellAfterDrop": 14067,
+ "underscoreNamesForwarded": [
+  "my_own_header",
+  "x-openseat-studio-request-id"
+ ],
+ "extensions": {
+  "sockets": 23,
+  "offeredByBrowser": [
+   "permessage-deflate; client_max_window_bits"
+  ],
+  "forwarded": 0,
+  "chosenByProduct": 0,
+  "closedWith1002": 0,
+  "largestMessage": 1844
+ },
+ "refusedByProxy": [],
+ "productErrors": [],
+ "studioCookiesAtProduct": 0,
+ "browser": {
+  "failed": 5,
+  "exceptions": [
+   "TypeError: Cannot read properties of undefined (reading 'schema')",
+   "TypeError: Cannot read properties of undefined (reading 'schema')",
+   "TypeError: Cannot read properties of undefined (reading 'schema')",
+   "TypeError: Cannot read properties of undefined (reading 'schema')",
+   "TypeError: Cannot read properties of undefined (reading 'schema')",
+   "TypeError: Cannot read properties of undefined (reading 'schema')"
+  ],
+  "external": []
+ },
+ "otherAccount": {
+  "productSocket": "EACCES",
+  "itself": "connected"
+ },
+ "withoutToken": 403,
+ "afterCrash": {
+  "silentAfterSeconds": 2,
+  "socketLeft": true,
+  "stillRunning": [
+   "agent"
+  ]
+ },
+ "startOverStaleSocket": 2.239,
+ "stop": {
+  "code": 0,
+  "signal": null,
+  "seconds": 0.565
+ },
+ "leftAfterStop": []
+}
