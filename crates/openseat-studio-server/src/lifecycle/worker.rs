@@ -802,6 +802,7 @@ impl Lifecycle {
         memory.connected.remove(&id);
         memory.away.remove(&id);
         memory.idle.remove(&id);
+        memory.ports.remove(&id);
         memory.carried.remove(&id);
         memory.held.remove(&id);
     }

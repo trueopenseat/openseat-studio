@@ -5,8 +5,8 @@ use openseat_studio_types::authz::{Role, Scope};
 use openseat_studio_types::error::LastError;
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::id::{
-    AgentCredentialId, DeviceGrantId, InstanceId, LoginIdentityId, SessionEventId, SessionId,
-    SignInSessionId, UserId,
+    AgentCredentialId, DeviceGrantId, InstanceId, LoginIdentityId, PortGrantId, SessionEventId,
+    SessionId, SignInSessionId, UserId,
 };
 use openseat_studio_types::identity::{
     Account, IdentitySource, KeptName, PosixIdentity, SignInMethod,
@@ -17,6 +17,7 @@ use openseat_studio_types::session::{
     EventActor, Intent, ObjectRowStatus, Session, SessionEvent, SessionState, StateReason,
     Transition,
 };
+use openseat_studio_types::sharing::{Audience, Member};
 use openseat_studio_types::{Handle, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -531,7 +532,7 @@ pub struct Finding {
     pub removing_since: Option<Timestamp>,
 }
 
-/// The right of a browser to one session host (ORIG-04).
+/// The right of a browser to one session host or port host (ORIG-04).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct ContentCookie {
@@ -539,6 +540,9 @@ pub struct ContentCookie {
     pub user_id: UserId,
     pub session_id: SessionId,
     pub generation: u32,
+    /// The port, for the cookie of a port host. It is no right to the session
+    /// host, nor to another port.
+    pub port: Option<u16>,
     pub sign_in_session_id: SignInSessionId,
     pub created_at: Timestamp,
     pub expires_at: Timestamp,
@@ -572,6 +576,105 @@ pub struct ContentAccess {
 pub struct ContentQuery {
     pub handle: Handle,
     pub cookie: Option<SecretHash>,
+}
+
+/// Whether a grant still stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantState {
+    /// It was not taken back. It can have expired.
+    Live,
+    /// Its owner took it back.
+    Revoked,
+    /// Its session stopped, resumed or was deleted.
+    Ended,
+}
+
+/// The share of a port with one audience (DOM-09).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct PortGrant {
+    pub id: PortGrantId,
+    pub session_id: SessionId,
+    pub generation: u32,
+    pub port: u16,
+    pub audience: Audience,
+    /// For the audience `named`, and empty for the others.
+    pub principals: Vec<Member>,
+    /// A public link always has one.
+    pub expires_at: Option<Timestamp>,
+    pub state: GrantState,
+    pub created_at: Timestamp,
+    /// Of the credential of a public link.
+    pub credential: Option<SecretHash>,
+}
+
+impl PortGrant {
+    /// Whether its end has passed.
+    #[must_use]
+    pub fn is_expired(&self, now: Timestamp) -> bool {
+        self.expires_at.is_some_and(|end| end <= now)
+    }
+}
+
+/// The right of a visitor who went on past the warning page of a public link
+/// (LINK-02).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct LinkCookie {
+    pub id_hash: SecretHash,
+    pub grant: PortGrantId,
+    pub session_id: SessionId,
+    pub generation: u32,
+    /// The label of the port host.
+    pub port_host: String,
+    pub created_at: Timestamp,
+    /// The end of the grant.
+    pub expires_at: Timestamp,
+}
+
+/// How a request to a port host finds what decides it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct PortQuery {
+    pub handle: Handle,
+    pub port: u16,
+    pub cookie: Option<SecretHash>,
+    pub link: Option<LinkProof>,
+}
+
+/// What a visitor of a public link shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkProof {
+    /// The credential in the address.
+    Credential(SecretHash),
+    /// The cookie that was given for it.
+    Cookie(SecretHash),
+}
+
+/// Everything that the proxy reads for one request to a port host, from one
+/// point in time (SHAR-05).
+#[derive(Clone, Debug)]
+#[allow(missing_docs)]
+pub struct PortAccess {
+    pub content: ContentAccess,
+    /// The owner of the session, whose groups give the ceiling.
+    pub owner: Option<User>,
+    /// The grants of the port in the generation of the session, in every
+    /// state.
+    pub grants: Vec<PortGrant>,
+    /// The grant that the proof names, whatever its host and state.
+    pub link: Option<PortGrant>,
+    /// The cookie, where the proof is one.
+    pub link_cookie: Option<LinkCookie>,
+}
+
+/// A live grant with what `check` compares it with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StandingGrant {
+    /// The grant.
+    pub grant: PortGrant,
+    /// The groups of the owner of the session.
+    pub owner_groups: Vec<String>,
 }
 
 /// A kept answer to a create (API-03). It holds no secret.

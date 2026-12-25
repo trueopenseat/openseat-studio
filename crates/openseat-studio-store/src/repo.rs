@@ -6,7 +6,7 @@ use openseat_studio_types::audit::{Actor, AuditEvent, NewAuditEvent};
 use openseat_studio_types::error::{Error, Result};
 use openseat_studio_types::id::{
     AgentCredentialId, AuditEventId, DeviceGrantId, InstallationId, InstanceId, LoginIdentityId,
-    SessionId, SignInSessionId, UserId,
+    PortGrantId, SessionId, SignInSessionId, UserId,
 };
 use openseat_studio_types::identity::SignInMethod;
 use openseat_studio_types::launcher::BoxFuture;
@@ -290,6 +290,30 @@ repository! {
         fn content_access(query: ContentQuery) -> ContentAccess;
     }
 
+    /// The shares of ports, and the visitors of public links.
+    trait Sharing {
+        /// The grants of the generation of a session that nobody took back,
+        /// by port and audience. An expired one is among them.
+        fn port_grants(session: SessionId, generation: u32) -> Vec<PortGrant>;
+        /// One grant, in any state.
+        fn port_grant(id: PortGrantId) -> Option<PortGrant>;
+        /// Which of these groups nobody has.
+        fn unknown_groups(groups: Vec<String>) -> Vec<String>;
+        /// Shares a port, in the place of the grant that the audience had.
+        /// Where the session does not run in this generation any more the
+        /// answer is `sharing.not_shareable`, and where it has `most` other
+        /// live grants `sharing.grant_limit_reached`.
+        fn share_port(grant: PortGrant, most: u32, by: Proof, events: Events, now: Timestamp) -> ();
+        /// Takes a grant back. `false` where it was not live any more.
+        fn revoke_grant(id: PortGrantId, by: Proof, events: Events, now: Timestamp) -> bool;
+        /// Keeps the cookie of a visitor. `false` where the grant is gone.
+        fn create_link_cookie(cookie: LinkCookie, events: Events, now: Timestamp) -> bool;
+        /// What decides one request to a port host.
+        fn port_access(query: PortQuery) -> PortAccess;
+        /// Every live grant of a session that runs, for `check`.
+        fn standing_grants() -> Vec<StandingGrant>;
+    }
+
     /// Kept answers to creates.
     trait Idempotency {
         /// The answer of a key that has not expired.
@@ -311,6 +335,7 @@ pub trait Store:
     + Sessions
     + AgentCredentials
     + ContentCookies
+    + Sharing
     + Idempotency
 {
 }
@@ -325,6 +350,7 @@ impl<
         + Sessions
         + AgentCredentials
         + ContentCookies
+        + Sharing
         + Idempotency,
 > Store for T
 {

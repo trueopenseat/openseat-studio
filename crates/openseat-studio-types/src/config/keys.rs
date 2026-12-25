@@ -34,6 +34,8 @@ pub(super) enum Kind {
     Url,
 }
 
+const CEILINGS: &[&str] = &["off", "owner", "named", "signed_in", "public_link"];
+
 /// Ten years, the end of every duration whose section names none.
 const LONGEST: u64 = 315_360_000_000;
 
@@ -333,13 +335,13 @@ pub(super) const KEYS: &[Key] = &[
     key("idle.keep_alive_step", 2, Span(1, LONGEST), Is(r#""1h""#)),
     key("idle.keep_alive_max_steps", 2, Int(1, 2147483647), Is(r#"3"#)),
     key("idle.cpu_busy_percent", 2, Int(1, 2147483647), Is(r#"5"#)),
-    key("sharing.default_ceiling", 3, Later, Is(r#""owner""#)),
-    key("sharing.group_ceilings", 3, Later, Is(r#"[]"#)),
-    key("sharing.max_grants_per_session", 3, Later, Is(r#"64"#)),
-    key("sharing.public_link_default_expiry", 3, Later, Is(r#""24h""#)),
-    key("sharing.public_link_max_expiry", 3, Later, Is(r#""7d""#)),
-    key("sharing.public_link_requests_per_minute_per_link", 3, Later, Is(r#"600"#)),
-    key("sharing.public_link_requests_per_minute_per_source", 3, Later, Is(r#"300"#)),
+    key("sharing.default_ceiling", 3, OneOf(CEILINGS), Is(r#""owner""#)),
+    key("sharing.group_ceilings", 3, Texts, Is(r#"[]"#)),
+    key("sharing.max_grants_per_session", 3, Int(1, 1024), Is(r#"64"#)),
+    key("sharing.public_link_default_expiry", 3, Span(1000, LONGEST), Is(r#""24h""#)),
+    key("sharing.public_link_max_expiry", 3, Span(1000, LONGEST), Is(r#""7d""#)),
+    key("sharing.public_link_requests_per_minute_per_link", 3, Int(1, 100000), Is(r#"600"#)),
+    key("sharing.public_link_requests_per_minute_per_source", 3, Int(1, 100000), Is(r#"300"#)),
     key("ssh.enabled", 3, Later, Is(r#"true"#)),
     key("ssh.server_form", 3, Later, Is(r#""agent""#)),
     key("ssh.agent_forwarding", 3, Later, Is(r#"false"#)),

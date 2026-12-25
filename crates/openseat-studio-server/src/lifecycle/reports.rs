@@ -137,8 +137,16 @@ impl Lifecycle {
                 self.note_report(id, generation, &report);
                 Ok(())
             }
-            // A product that is slow for a while changes no state, and the
-            // ports are read when the stage that shares them needs them.
+            AgentFrame::Ports(report) => {
+                let mut memory = self.memory();
+                // The last word of an old agent takes nothing from the new.
+                if memory.ports.get(&id).is_none_or(|p| p.0 <= generation) {
+                    let kept = (generation, now, report.listeners);
+                    memory.ports.insert(id, kept);
+                }
+                Ok(())
+            }
+            // A product that is slow for a while changes no state.
             _ => Ok(()),
         }
     }

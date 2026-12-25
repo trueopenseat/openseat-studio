@@ -71,6 +71,10 @@ pub const PROXY_SECRET_HEADER: &str = "X-OpenSeat-Studio-Proxy-Secret";
 pub const SESSION_COOKIE: &str = "__Host-openseat_studio_session";
 /// The cookie of a content host.
 pub const CONTENT_COOKIE: &str = "__Host-openseat_studio_content";
+/// The cookie of a visitor of a public link, on its port host.
+pub const LINK_COOKIE: &str = "__Host-openseat_studio_port_link";
+/// The path of the public links on a port host. The credential follows it.
+pub const LINK_PATH: &str = "/.openseat-studio/link/";
 /// The cookie of a sign-in flow in progress.
 pub const FLOW_COOKIE: &str = "__Host-openseat_studio_flow";
 /// The routing cookie.

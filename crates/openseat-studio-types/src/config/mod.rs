@@ -14,6 +14,7 @@ use crate::error::{Error, ErrorCode};
 use crate::launcher::BackendKind;
 use crate::names;
 use crate::session_type::is_defined;
+use crate::sharing::{Ceiling, Sharing};
 use crate::units::{Duration, Size};
 use reader::Document;
 pub use sign_in::{Auth, External, Mapping, NameFrom, Oidc, OidcMode, ProxyHeader};
@@ -45,6 +46,7 @@ pub struct Config {
     pub profiles: Vec<ResourceProfile>,
     pub limits: Limits,
     pub idle: Idle,
+    pub sharing: Sharing,
     pub retention: Retention,
 }
 
@@ -317,6 +319,7 @@ impl Config {
                 keep_alive_max_steps: d.number("idle.keep_alive_max_steps"),
                 cpu_busy_percent: d.number("idle.cpu_busy_percent"),
             },
+            sharing: sharing(&mut d),
             retention: Retention {
                 audit: d.span("retention.audit"),
                 audit_hold: d.flag("retention.audit_hold"),
@@ -745,6 +748,49 @@ fn lifecycle(d: &mut Document<'_>) -> Lifecycle {
         );
     }
     lifecycle
+}
+
+fn sharing(d: &mut Document<'_>) -> Sharing {
+    let path = "sharing.group_ceilings";
+    let mut group_ceilings: Vec<(String, Ceiling)> = Vec::new();
+    for entry in d.texts(path) {
+        // The name of a group can hold any character, an equals sign too.
+        let read = entry.rsplit_once('=').and_then(|(group, ceiling)| {
+            let named = !group.is_empty() && group.trim() == group;
+            let ceiling = Ceiling::from_word(ceiling)?;
+            named.then(|| (group.to_owned(), ceiling))
+        });
+        match read {
+            None => d.wrong(
+                path,
+                &format!(
+                    "has the entry \"{entry}\"; the form is \"GROUP=CEILING\", and a ceiling is off, owner, named, signed_in or public_link"
+                ),
+            ),
+            Some((group, _)) if group_ceilings.iter().any(|(g, _)| *g == group) => {
+                d.wrong(path, &format!("names the group \"{group}\" twice"));
+            }
+            Some(entry) => group_ceilings.push(entry),
+        }
+    }
+    let sharing = Sharing {
+        default_ceiling: Ceiling::from_word(&d.text("sharing.default_ceiling"))
+            .unwrap_or(Ceiling::Off),
+        group_ceilings,
+        max_grants_per_session: d.number("sharing.max_grants_per_session"),
+        link_default_expiry: d.span("sharing.public_link_default_expiry"),
+        link_max_expiry: d.span("sharing.public_link_max_expiry"),
+        requests_per_minute_per_link: d.number("sharing.public_link_requests_per_minute_per_link"),
+        requests_per_minute_per_source: d
+            .number("sharing.public_link_requests_per_minute_per_source"),
+    };
+    if sharing.link_default_expiry > sharing.link_max_expiry {
+        d.wrong(
+            "sharing.public_link_default_expiry",
+            "cannot be above sharing.public_link_max_expiry",
+        );
+    }
+    sharing
 }
 
 /// The session types of a list.

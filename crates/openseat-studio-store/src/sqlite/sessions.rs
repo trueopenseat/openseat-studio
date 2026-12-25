@@ -412,6 +412,9 @@ async fn change_in(
         .await
         .map_err(db)?;
     }
+    if change.end_content_access.is_some() || resumed {
+        super::sharing::end_grants(&mut *tx, session.id, now).await?;
+    }
     session.row_version += 1;
     sqlx::query(
         "UPDATE sessions SET state = ?, state_reason = ?, generation = ?, intent = ?,

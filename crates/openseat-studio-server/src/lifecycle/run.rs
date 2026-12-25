@@ -177,6 +177,7 @@ impl Lifecycle {
             memory
                 .connected
                 .retain(|id, generation| self.parts.agents.is_connected(*id, *generation));
+            memory.ports = std::mem::take(&mut now.ports);
             *now = memory;
         }
         self.passed.send_replace(Default::default());

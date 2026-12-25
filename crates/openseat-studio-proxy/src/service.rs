@@ -526,6 +526,7 @@ async fn finish_exchange(
         user_id: user,
         session_id: binding.session,
         generation: binding.generation,
+        port: asked.label.port(),
         sign_in_session_id: binding.sign_in,
         created_at: now,
         expires_at: now.plus(core.parts.config.auth.session_max.std()),

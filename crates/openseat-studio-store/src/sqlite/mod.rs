@@ -12,6 +12,7 @@ mod idempotency;
 mod installation;
 mod pins;
 mod sessions;
+mod sharing;
 mod sign_ins;
 mod tokens;
 mod users;
@@ -50,6 +51,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 2,
         sql: include_str!("../../migrations/0002_start_mark.sql"),
+        min_binary_version: None,
+    },
+    Migration {
+        version: 3,
+        sql: include_str!("../../migrations/0003_sharing.sql"),
         min_binary_version: None,
     },
 ];

@@ -31,6 +31,7 @@ pub mod pamd;
 pub mod secret;
 pub mod session;
 pub mod session_type;
+pub mod sharing;
 pub mod time;
 pub mod units;
 

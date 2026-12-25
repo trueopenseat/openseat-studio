@@ -83,6 +83,8 @@ ids! {
     DeviceGrantId;
     /// A development session.
     SessionId;
+    /// The share of a port with one audience.
+    PortGrantId;
     /// A launch token or a session credential of an agent.
     AgentCredentialId;
     /// A row of the state history of a session.

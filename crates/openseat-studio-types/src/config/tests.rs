@@ -184,7 +184,6 @@ fn a_part_of_a_later_stage_is_refused_by_name() {
         ("[auth]\nmethods = [\"local\", \"saml\"]", 6),
         ("[auth]\nmethods = [\"ldap\"]", 6),
         ("[telemetry]\notlp_endpoint = \"http://localhost:4317\"", 6),
-        ("[sharing]\ndefault_ceiling = \"public\"", 3),
         ("[ssh]\nagent_forwarding = true", 3),
         ("[repositories]\nenabled = true", 5),
         ("[agent]\nurl = \"https://studio.example.com\"", 4),
@@ -680,5 +679,43 @@ fn the_header_method_stands_alone_behind_a_trusted_proxy() {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].0, ErrorCode::ConfigBadValue);
         assert!(found[0].1.contains(key), "{key}: {found:?}");
+    }
+}
+
+/// AT-PORT-06-6: a ceiling is read whole or refused, and never guessed.
+#[test]
+fn the_ceilings_of_sharing_are_checked() {
+    let config = Config::parse(&format!(
+        "{SMALL}[sharing]\ngroup_ceilings = [\"dev=public_link\", \"a=b=off\"]"
+    ))
+    .unwrap();
+    let sharing = config.sharing;
+    assert_eq!(sharing.default_ceiling, Ceiling::Owner);
+    assert_eq!(
+        sharing.group_ceilings,
+        [
+            ("dev".to_owned(), Ceiling::PublicLink),
+            ("a=b".to_owned(), Ceiling::Off)
+        ]
+    );
+    for (more, part) in [
+        ("default_ceiling = \"public\"", "one of \"off\""),
+        ("group_ceilings = [\"dev\"]", "\"dev\""),
+        ("group_ceilings = [\"=named\"]", "GROUP=CEILING"),
+        ("group_ceilings = [\"dev =named\"]", "GROUP=CEILING"),
+        ("group_ceilings = [\"dev=Named\"]", "GROUP=CEILING"),
+        ("group_ceilings = [\"dev=named\", \"dev=named\"]", "twice"),
+        ("max_grants_per_session = 0", "from 1 to 1024"),
+        ("public_link_default_expiry = \"8d\"", "cannot be above"),
+        ("public_link_max_expiry = \"0s\"", "a duration"),
+        ("public_link_requests_per_minute_per_link = 0", "from 1"),
+        (
+            "public_link_requests_per_minute_per_source = 100001",
+            "to 100000",
+        ),
+    ] {
+        let (code, text) = only(&format!("[sharing]\n{more}"));
+        assert_eq!(code, ErrorCode::ConfigBadValue, "{more}");
+        assert!(text.contains(part), "{more}: {text}");
     }
 }

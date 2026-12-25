@@ -16,6 +16,10 @@ const BATCH: i64 = 1000;
 /// How long a used step is still counted after its expiry.
 const STEP_AFTER: Duration = Duration::from_secs(600);
 
+/// How long a visitor of a public link is still told that it has expired. The
+/// browser keeps its cookie for as long (LINK-02).
+const LINK_AFTER: Duration = Duration::from_secs(24 * 3600);
+
 /// The longest memory of a counter of failed sign-ins (SIGN-11).
 const THROTTLE_MEMORY: Duration = Duration::from_secs(3600);
 
@@ -34,7 +38,7 @@ const AUDIT_NAMES: &str = "UPDATE audit_events
         LIMIT ?2)";
 
 /// The tables with one statement each. `?1` is the time and `?2` the batch.
-fn plain(retention: &Retention, now: Timestamp) -> [(&'static str, Timestamp, &'static str); 8] {
+fn plain(retention: &Retention, now: Timestamp) -> [(&'static str, Timestamp, &'static str); 9] {
     [
         (
             "sign_in_sessions",
@@ -60,6 +64,12 @@ fn plain(retention: &Retention, now: Timestamp) -> [(&'static str, Timestamp, &'
             now,
             "DELETE FROM content_cookies WHERE rowid IN
              (SELECT rowid FROM content_cookies WHERE expires_at <= ?1 LIMIT ?2)",
+        ),
+        (
+            "public_link_cookies",
+            now.minus(LINK_AFTER),
+            "DELETE FROM public_link_cookies WHERE rowid IN
+             (SELECT rowid FROM public_link_cookies WHERE expires_at <= ?1 LIMIT ?2)",
         ),
         (
             "idempotency_keys",
@@ -218,6 +228,8 @@ impl SqliteStore {
                     "DELETE FROM session_events WHERE session_id = ?",
                     "DELETE FROM agent_credentials WHERE session_id = ?",
                     "DELETE FROM content_cookies WHERE session_id = ?",
+                    "DELETE FROM public_link_cookies WHERE session_id = ?",
+                    "DELETE FROM port_grants WHERE session_id = ?",
                     "DELETE FROM session_startup_log WHERE session_id = ?",
                     "DELETE FROM sessions WHERE id = ?",
                 ] {

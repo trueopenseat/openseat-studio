@@ -39,6 +39,7 @@ use openseat_studio_auth::identity::Accounts;
 use openseat_studio_launch::{Backends, Capabilities};
 use openseat_studio_store::Store;
 use openseat_studio_store::model::{Finding, Page, SessionChange, SessionFilter, Step};
+use openseat_studio_types::agent::PortListener;
 use openseat_studio_types::api::PolicyWarning;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::config::Config;
@@ -103,6 +104,17 @@ pub struct Signals {
     pub warnings: Vec<PolicyWarning>,
 }
 
+/// The listeners that the agent of a session reported last (SHAR-01).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listening {
+    /// When the report came.
+    pub at: Timestamp,
+    /// The agent is away, or its next report is overdue.
+    pub stale: bool,
+    /// The whole list.
+    pub listeners: Vec<PortListener>,
+}
+
 /// The sessions of this installation. The callers have authorised the
 /// request; what the state of a session allows is decided here.
 pub struct Lifecycle {
@@ -146,6 +158,8 @@ struct Memory {
     /// When the run began, by the clock that never jumps.
     began: i64,
     idle: HashMap<SessionId, idle::Watched>,
+    /// The generation of the latest report of listeners, its time, and it.
+    ports: HashMap<SessionId, (u32, Timestamp, Vec<PortListener>)>,
     unreachable: BTreeSet<String>,
     /// The backends that have had a complete pass.
     listed: BTreeSet<String>,
@@ -161,6 +175,10 @@ struct Memory {
     foreign: BTreeMap<String, u32>,
     tails: startup_log::Tails,
 }
+
+/// How late a report of the listeners may come after its interval. The agent
+/// looks once a second, and the way takes a while.
+const LATE_REPORT: Duration = Duration::from_secs(2);
 
 const SYSTEM: EventActor = by(LifecycleActor::System);
 
@@ -280,6 +298,24 @@ impl Lifecycle {
             }),
             warnings,
         }
+    }
+
+    /// What the agent of this generation said last of its listeners. `None`
+    /// before its first report.
+    #[must_use]
+    pub fn listening(&self, session: &Session) -> Option<Listening> {
+        let memory = lock(&self.memory);
+        let (generation, at, listeners) = memory.ports.get(&session.id)?;
+        if *generation != session.generation {
+            return None;
+        }
+        let here = memory.connected.get(&session.id) == Some(generation);
+        let due = at.plus(self.parts.config.agent.ports_interval.std() + LATE_REPORT);
+        Some(Listening {
+            at: *at,
+            stale: !here || self.now() > due,
+            listeners: listeners.clone(),
+        })
     }
 
     fn now(&self) -> Timestamp {

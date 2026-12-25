@@ -853,6 +853,8 @@ async fn a_row_from_before_the_start_marks_gets_one_once() {
     store
         .seed(
             "ALTER TABLE session_objects DROP COLUMN start_mark;
+             DROP TABLE public_link_cookies;
+             DROP TABLE port_grants;
              UPDATE schema_version SET version = 1;
              DELETE FROM leases",
         )

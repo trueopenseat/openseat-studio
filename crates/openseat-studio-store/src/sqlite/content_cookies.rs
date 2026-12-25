@@ -4,12 +4,12 @@ use super::sessions::session_of;
 use super::{SqliteStore, db, finish};
 use crate::model::{ContentAccess, ContentCookie, ContentQuery, SignInSession, User};
 use crate::repo::{ContentCookies, Events, unavailable};
-use openseat_studio_types::Timestamp;
 use openseat_studio_types::authz::Role;
 use openseat_studio_types::error::Result;
 use openseat_studio_types::id::{SessionId, SignInSessionId, UserId};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::SecretHash;
+use openseat_studio_types::{Handle, Timestamp};
 use serde::de::DeserializeOwned;
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Row, Sqlite};
@@ -44,6 +44,7 @@ fn cookie_of(row: &SqliteRow) -> Result<ContentCookie> {
         user_id: UserId::parse(get(row, "user_id")?).map_err(unavailable)?,
         session_id: SessionId::parse(get(row, "session_id")?).map_err(unavailable)?,
         generation: get(row, "generation")?,
+        port: get(row, "port")?,
         sign_in_session_id: SignInSessionId::parse(get(row, "sign_in_session_id")?)
             .map_err(unavailable)?,
         created_at: time(row, "created_at")?,
@@ -97,62 +98,86 @@ async fn row(
         .map_err(db)
 }
 
+pub(super) async fn user_in(tx: &mut SqliteConnection, id: UserId) -> Result<Option<User>> {
+    sqlx::query(
+        "SELECT *, EXISTS (SELECT 1 FROM user_roles WHERE user_id = users.id AND role = ?)
+             AS administrator
+         FROM users WHERE id = ?",
+    )
+    .bind(Role::Administrator.as_str())
+    .bind(id.to_string())
+    .fetch_optional(tx)
+    .await
+    .map_err(db)?
+    .as_ref()
+    .map(user_of)
+    .transpose()
+}
+
+/// The session of a handle, and what a cookie of its session host, or of the
+/// host of this port, stands for. The cookie of one is none of the other.
+pub(super) async fn access_in(
+    tx: &mut SqliteConnection,
+    handle: &Handle,
+    port: Option<u16>,
+    cookie: Option<SecretHash>,
+) -> Result<ContentAccess> {
+    let session = row(
+        &mut *tx,
+        "SELECT * FROM sessions WHERE handle = ?",
+        handle.to_string(),
+    )
+    .await?
+    .as_ref()
+    .map(session_of)
+    .transpose()?;
+    let mut access = ContentAccess {
+        cookie: None,
+        sign_in: None,
+        user: None,
+        session,
+    };
+    let Some(hash) = cookie else {
+        return Ok(access);
+    };
+    let found = sqlx::query(
+        "SELECT * FROM content_cookies WHERE id_hash = ? AND host_form = ? AND port IS ?",
+    )
+    .bind(hash.to_hex())
+    .bind(form_of(port))
+    .bind(port)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    let Some(cookie) = found.as_ref().map(cookie_of).transpose()? else {
+        return Ok(access);
+    };
+    access.sign_in = row(
+        &mut *tx,
+        "SELECT * FROM sign_in_sessions WHERE id = ?",
+        cookie.sign_in_session_id.to_string(),
+    )
+    .await?
+    .as_ref()
+    .map(sign_in_of)
+    .transpose()?;
+    access.user = user_in(&mut *tx, cookie.user_id).await?;
+    access.cookie = Some(cookie);
+    Ok(access)
+}
+
+const fn form_of(port: Option<u16>) -> &'static str {
+    match port {
+        None => "session",
+        Some(_) => "port",
+    }
+}
+
 impl SqliteStore {
     async fn access(&self, query: ContentQuery) -> Result<ContentAccess> {
         // One read transaction: the four rows are from one point in time.
         let mut tx = self.readers.begin().await.map_err(db)?;
-        let session = row(
-            &mut tx,
-            "SELECT * FROM sessions WHERE handle = ?",
-            query.handle.to_string(),
-        )
-        .await?
-        .as_ref()
-        .map(session_of)
-        .transpose()?;
-        let mut access = ContentAccess {
-            cookie: None,
-            sign_in: None,
-            user: None,
-            session,
-        };
-        let Some(hash) = query.cookie else {
-            return Ok(access);
-        };
-        // The stage 3 forms of a cookie, for a port, are no right here.
-        let found = row(
-            &mut tx,
-            "SELECT * FROM content_cookies WHERE id_hash = ? AND host_form = 'session'",
-            hash.to_hex(),
-        )
-        .await?;
-        let Some(cookie) = found.as_ref().map(cookie_of).transpose()? else {
-            return Ok(access);
-        };
-        access.sign_in = row(
-            &mut tx,
-            "SELECT * FROM sign_in_sessions WHERE id = ?",
-            cookie.sign_in_session_id.to_string(),
-        )
-        .await?
-        .as_ref()
-        .map(sign_in_of)
-        .transpose()?;
-        access.user = sqlx::query(
-            "SELECT *, EXISTS (SELECT 1 FROM user_roles WHERE user_id = users.id AND role = ?)
-                 AS administrator
-             FROM users WHERE id = ?",
-        )
-        .bind(Role::Administrator.as_str())
-        .bind(cookie.user_id.to_string())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db)?
-        .as_ref()
-        .map(user_of)
-        .transpose()?;
-        access.cookie = Some(cookie);
-        Ok(access)
+        access_in(&mut tx, &query.handle, None, query.cookie).await
     }
 
     async fn keep_cookie(
@@ -177,12 +202,14 @@ impl SqliteStore {
         sqlx::query(
             "INSERT INTO content_cookies (id_hash, user_id, session_id, generation, host_form, port,
                  sign_in_session_id, created_at, expires_at, revoked_at, revoked_cause)
-             VALUES (?, ?, ?, ?, 'session', NULL, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(cookie.id_hash.to_hex())
         .bind(cookie.user_id.to_string())
         .bind(cookie.session_id.to_string())
         .bind(cookie.generation)
+        .bind(form_of(cookie.port))
+        .bind(cookie.port)
         .bind(cookie.sign_in_session_id.to_string())
         .bind(cookie.created_at.millis())
         .bind(end.millis())
@@ -214,7 +241,6 @@ impl ContentCookies for SqliteStore {
 mod tests {
     use super::super::tests::{Dir, NOW};
     use super::*;
-    use openseat_studio_types::Handle;
     use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
     use openseat_studio_types::secret::Secret;
     use std::time::Duration;
@@ -254,6 +280,7 @@ mod tests {
             user_id: UserId::parse(USER).unwrap(),
             session_id: SessionId::parse(SESSION).unwrap(),
             generation: 1,
+            port: None,
             sign_in_session_id: SignInSessionId::parse(SIGN_IN).unwrap(),
             created_at: NOW,
             expires_at: NOW.plus(Duration::from_secs(life)),
