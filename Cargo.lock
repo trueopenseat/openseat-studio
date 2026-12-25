@@ -1648,12 +1648,15 @@ dependencies = [
  "listenfd",
  "openseat-studio-types",
  "rustix",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "uzers",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]

@@ -15,6 +15,19 @@
 # The time of one connection, and the most requests at once.
 #deadline = "5s"
 #max_concurrent = 32
+
+# Two limits of what the helper can keep apart:
+# - Homes that do not answer, on a dead file server or on a FUSE mount of the
+#   person, hold one place for each account, and at most half of
+#   max_concurrent. With the default, 16 such accounts at once stop every new
+#   start until the homes answer or the helper is restarted. Running sessions
+#   go on, and can be stopped and removed. Leave `user_allow_other` out of
+#   /etc/fuse.conf: without it, only file servers can cause this.
+# - Below /run/openseat-studio each account has a limit of its own for space
+#   and files, set in run-openseat\x2dstudio.mount. Without that mount, or on
+#   a kernel without quota for tmpfs, a person can fill the space of all;
+#   `openseat-studio check` says so.
+
 # The account of the server, the only one that is served.
 #peer_user = "openseat-studio"
 

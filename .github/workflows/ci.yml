@@ -104,6 +104,13 @@ jobs:
         run: |
           program=$(scripts/host-tests.sh --build)
           sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes scripts/host-tests.sh --inner "$program"
+      # Its accounts and units are doubles; its files, its socket and root are
+      # real.
+      - name: The root helper and hostile requests
+        run: |
+          program=$(cargo test --locked -p openseat-studio-helper --test hostile --no-run --message-format=json |
+            jq -r 'select(.target.name == "hostile") | .executable // empty')
+          sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes "$program" --include-ignored --test-threads=1
       - name: Journal of the units
         if: failure()
         run: |
@@ -146,3 +153,46 @@ jobs:
           sudo tests/e2e/pam.sh
       - name: The limits
         run: sudo tests/e2e/limits.sh "$RUNNER_TEMP/new"
+
+  # The installed root helper with the launcher, and then two persons who sign
+  # in and work: with real accounts, units and products.
+  sessions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: sessions
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential debhelper libpam0g-dev tmux dnsmasq-base openssl
+          rustup target add "$(uname -m)-unknown-linux-musl"
+      # The products are pinned by version and checksum.
+      - name: Products
+        env:
+          CODE_SERVER: "4.150.0"
+          CODE_SERVER_SHA256: "d3f85e164e984c41c763fe15583a3c12644849fa353f10a04c48e96a5a4ff210"
+          TTYD: "1.7.7"
+          TTYD_SHA256: "8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55"
+        run: |
+          mkdir -p "$RUNNER_TEMP/products/code-server"
+          cd "$RUNNER_TEMP/products"
+          curl -LsSf -o ttyd "https://github.com/tsl0922/ttyd/releases/download/$TTYD/ttyd.x86_64"
+          curl -LsSf -o ../code-server.tar.gz \
+            "https://github.com/coder/code-server/releases/download/v$CODE_SERVER/code-server-$CODE_SERVER-linux-amd64.tar.gz"
+          printf '%s  %s\n' "$TTYD_SHA256" ttyd "$CODE_SERVER_SHA256" ../code-server.tar.gz | sha256sum --check
+          tar -xzf ../code-server.tar.gz -C code-server --strip-components=1
+      - name: Build
+        run: |
+          scripts/build-deb.sh --profile dev --out "$RUNNER_TEMP/deb"
+          program=$(cargo test --locked -p openseat-studio-launch --features test-support --test real_host --no-run --message-format=json |
+            jq -r 'select(.target.name == "real_host") | .executable // empty')
+          cp "$program" "$RUNNER_TEMP/real_host"
+      - name: Install
+        run: sudo apt-get install -y -q --no-install-recommends "$RUNNER_TEMP"/deb/openseat-studio_*.deb
+      - name: The launcher and the root helper
+        run: sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes tests/e2e/launcher.sh "$RUNNER_TEMP/real_host"
+      - name: The way of two persons
+        run: sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes tests/e2e/session.sh "$RUNNER_TEMP/products"

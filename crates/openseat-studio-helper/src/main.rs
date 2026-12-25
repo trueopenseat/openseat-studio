@@ -1,11 +1,13 @@
 //! `openseat-studio-helper`, started by its socket.
 
-use openseat_studio_helper::{Helper, accounts::HostAccounts, server, units, units::Systemd};
+use openseat_studio_helper::accounts::{self, Accounts, HostAccounts};
+use openseat_studio_helper::{Helper, server, units, units::Systemd};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::helper::Policy;
 use openseat_studio_types::names::HELPER_CONFIG_FILE;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 async fn run() -> Result<()> {
     let text = std::fs::read_to_string(HELPER_CONFIG_FILE).map_err(|e| {
@@ -14,11 +16,19 @@ async fn run() -> Result<()> {
             format!("{HELPER_CONFIG_FILE}: {e}."),
         )
     })?;
-    let helper = Helper::new(
-        Policy::parse(&text)?,
-        Arc::new(HostAccounts),
-        Arc::new(Systemd::default()),
-    );
+    let policy = Policy::parse(&text)?;
+    // The running program, also while an upgrade replaces its file.
+    let accounts = HostAccounts::new("/proc/self/exe".into(), &policy);
+    let peer = accounts
+        .lookup(&policy.peer_user, Instant::now() + Duration::from_secs(20))
+        .await?
+        .ok_or_else(|| {
+            Error::new(
+                ErrorCode::ConfigBadValue,
+                "helper.toml: the account of peer_user does not exist.",
+            )
+        })?;
+    let helper = Helper::new(policy, Arc::new(accounts), Arc::new(Systemd::default()));
     let no_socket = |why: String| {
         Error::new(
             ErrorCode::InternalUnexpected,
@@ -34,24 +44,41 @@ async fn run() -> Result<()> {
         .map_err(|e| no_socket(e.to_string()))?;
     let listener =
         tokio::net::UnixListener::from_std(socket).map_err(|e| no_socket(e.to_string()))?;
-    server::serve(listener, Arc::new(helper)).await
+    server::serve(listener, Arc::new(helper), peer.identity.uid).await
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    // Not for people: an attempt of the canary runs this program again as
-    // one of its accounts.
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(code) = units::query(&arguments) {
-        return code;
+fn main() -> ExitCode {
+    let arguments: Option<Vec<String>> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.into_string().ok())
+        .collect();
+    match arguments.as_deref() {
+        Some([]) => {}
+        // Not for people: an attempt of the canary runs this program again
+        // as one of its accounts.
+        Some(given) if let Some(code) = units::query(given) => return code,
+        // Nor this: the helper asks itself, see `accounts`.
+        Some([mode, name, groups @ ..]) if mode == accounts::CHILD => {
+            accounts::child(name, groups);
+            return ExitCode::SUCCESS;
+        }
+        _ => {
+            eprintln!("openseat-studio-helper is started by its socket and takes no arguments");
+            return ExitCode::from(2);
+        }
     }
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
-        .with_ansi(false)
+        .json()
+        .flatten_event(true)
         .init();
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
+    match server::to_the_end(run()) {
+        Ok(Ok(())) => ExitCode::SUCCESS,
         Err(error) => {
+            tracing::error!(%error, "the helper cannot run");
+            ExitCode::FAILURE
+        }
+        Ok(Err(error)) => {
             tracing::error!(code = error.code.as_str(), "{}", error.message);
             ExitCode::FAILURE
         }

@@ -14,16 +14,22 @@ name = "openseat-studio-helper"
 path = "src/main.rs"
 
 [dependencies]
-openseat-studio-types.workspace = true
+openseat-studio-types = { workspace = true, features = ["nss"] }
 listenfd.workspace = true
 rustix.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
 uzers.workspace = true
 zbus.workspace = true
+zeroize.workspace = true
 
+[dev-dependencies]
+# A test connects as another account by changing one thread of its own.
+rustix = { workspace = true, features = ["thread"] }
 
 [lints]
 workspace = true

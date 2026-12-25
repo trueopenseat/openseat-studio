@@ -14,8 +14,9 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 use rustix::process::{getegid, geteuid};
-use std::ffi::CStr;
+use std::ffi::{CStr, OsStr};
 use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Instant;
 
@@ -46,18 +47,19 @@ pub fn open_from_parent(path: &Path, flags: OFlags) -> rustix::io::Result<OwnedF
 
 /// The mounts on a directory and below it, for the log.
 pub fn mounts_in(dir: &Path) -> Vec<String> {
-    let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let table = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
     mounts_of(&table, dir)
 }
 
-fn mounts_of(table: &str, dir: &Path) -> Vec<String> {
-    let mounts = table.lines().filter_map(|line| {
-        let (mount, system) = line.split_once(" - ")?;
-        let at = mount.split(' ').nth(4)?;
-        let kind = system.split(' ').next()?;
-        Path::new(at)
-            .starts_with(dir)
-            .then(|| format!("{at} ({kind})"))
+/// The table is bytes, because a person can choose a name that is no text.
+fn mounts_of(table: &[u8], dir: &Path) -> Vec<String> {
+    let mounts = table.split(|b| *b == b'\n').filter_map(|line| {
+        let mut fields = line.split(|b| *b == b' ');
+        let at = Path::new(OsStr::from_bytes(fields.nth(4)?));
+        // A name has no blank in the table, so this is the mark.
+        let kind = fields.skip_while(|field| *field != b"-").nth(1)?;
+        at.starts_with(dir)
+            .then(|| format!("{} ({})", at.display(), String::from_utf8_lossy(kind)))
     });
     // A person can make many of them.
     mounts.take(10).collect()
@@ -295,15 +297,17 @@ mod tests {
 
     #[test]
     fn the_mounts_in_a_directory_are_named() {
-        let table = "36 25 0:31 / /run/x/aside-1/deep/my\\040data rw - fuse.s3fs bucket rw\n\
+        let table = b"36 25 0:31 / /run/x/aside-1/deep/my\\040data rw - fuse.s3fs bucket rw\n\
                      37 25 0:32 / /run/x/aside-1 rw shared:7 - tmpfs tmpfs rw\n\
+                     40 25 0:35 / /run/x/aside-1/no\xfftext rw - fuse.x x rw\n\
                      38 25 0:33 / /run/x/aside-10/a rw - tmpfs tmpfs rw\n\
                      39 25 0:34 / /run rw - tmpfs tmpfs rw\nbroken\n";
         assert_eq!(
             mounts_of(table, Path::new("/run/x/aside-1")),
             [
                 "/run/x/aside-1/deep/my\\040data (fuse.s3fs)",
-                "/run/x/aside-1 (tmpfs)"
+                "/run/x/aside-1 (tmpfs)",
+                "/run/x/aside-1/no\u{fffd}text (fuse.x)"
             ]
         );
     }
