@@ -31,6 +31,30 @@ fn program(name: &str) -> Option<PathBuf> {
     found
 }
 
+/// Whether the product of a type is there in the version that its definition
+/// names, as the server asks. The interpreter alone is not enough: a machine
+/// can have Julia without Pluto.
+fn installed(name: &str) -> bool {
+    let definitions = Definition::built_in().unwrap();
+    let definition = definitions.iter().find(|d| d.name == name).unwrap();
+    let probe = &definition.install.version;
+    let Some(found) = program(&probe[0]) else {
+        return false;
+    };
+    let answer = std::process::Command::new(found)
+        .args(&probe[1..])
+        .env("PATH", test_path())
+        .output()
+        .unwrap();
+    let (series, _) = definition.version.pinned.rsplit_once('.').unwrap();
+    let text = String::from_utf8_lossy(&answer.stdout);
+    let there = answer.status.success() && text.contains(&format!("{series}."));
+    if !there {
+        eprintln!("skipped: {name} {series} is not installed");
+    }
+    there
+}
+
 /// The plan that the server makes from the built-in definition.
 fn plan(host: &Host, name: &str) -> Plan {
     let workspace = host.home.join("work");
@@ -256,10 +280,10 @@ c.KernelManager.transport = "tcp"
 /// a kernel that works.
 #[tokio::test]
 async fn jupyter_on_its_private_socket() {
-    if program("jupyter").is_none() {
-        return;
-    }
     for name in ["jupyterlab", "jupyter-notebook"] {
+        if !installed(name) {
+            continue;
+        }
         let host = Host::new();
         let server = host.listen();
         let mut agent = host.start();
@@ -377,7 +401,7 @@ async fn jupyter_on_its_private_socket() {
 /// product's socket leads to its port, which only the plan knows.
 #[tokio::test]
 async fn pluto_on_its_port_with_its_secret() {
-    if program("julia").is_none() {
+    if !installed("pluto") {
         return;
     }
     let host = Host::new();

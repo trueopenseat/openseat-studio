@@ -478,9 +478,18 @@ impl Channel {
     }
 
     pub async fn ready(&mut self) {
+        let said = std::cell::RefCell::new(Vec::new());
         self.frame("ready", |f| match f {
             AgentFrame::Ready(_) => Some(()),
-            AgentFrame::Exit(e) => panic!("the product ended: {e:?}"),
+            AgentFrame::Exit(e) => {
+                let said = said.borrow();
+                let last: &[String] = &said[said.len().saturating_sub(20)..];
+                panic!("the product ended: {e:?}\n{}", last.join("\n"))
+            }
+            AgentFrame::Log(l) => {
+                said.borrow_mut().extend(l.lines.iter().cloned());
+                None
+            }
             _ => None,
         })
         .await;
