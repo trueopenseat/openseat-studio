@@ -1,0 +1,89 @@
+# The session type "pluto" (PROD-06). The product has no Unix socket, so it
+# listens on a port of loopback that is chosen for each generation, with the
+# secret of the bridge.
+definition_version = 1
+name = "pluto"
+title = "Pluto.jl"
+product = "Pluto.jl"
+licence_row = "LIC-07"
+# The process of a notebook has a listener too. The runner of the standard
+# library asks for a secret there, and the usual one of the product does not.
+# The package is the one of the host and not one in the home of the person.
+# A line for people holds the address with the secret, so only warnings are
+# written. The product would update the list of packages at each start; now it
+# does so when the first notebook is opened.
+command = [
+    "julia", "--startup-file=no", "-e", '''
+own = joinpath(homedir(), "")
+depots = filter(d -> !startswith(d, own), DEPOT_PATH)
+environment = joinpath("environments", "v$(VERSION.major).$(VERSION.minor)")
+usual = copy(LOAD_PATH)
+copy!(LOAD_PATH, [joinpath.(depots, environment); "@stdlib"])
+using Logging, Pkg, Pluto
+copy!(LOAD_PATH, usual)
+global_logger(ConsoleLogger(stderr, Logging.Warn))
+port, secret = parse(Int, ARGS[1]), read(ARGS[2], String)
+length(secret) >= 32 || error("there is no secret")
+options = Pluto.Configuration.from_flat_kwargs(;
+    host = "127.0.0.1", port, launch_browser = false,
+    require_secret_for_access = true, require_secret_for_open_links = true,
+    dismiss_update_notification = true, enable_ai_editor_features = false,
+    workspace_use_distributed_stdlib = true)
+updated = Pkg.UPDATED_REGISTRY_THIS_SESSION
+updated[] = true
+server = Pluto.run!(Pluto.ServerSession(; secret, options))
+wait(server.initial_registry_update_task)
+updated[] = false
+wait(server)
+''', "{port}", "{runtime_dir}/bridge.secret",
+]
+cwd = "workspace"
+base_path = ""
+entry_path = "/"
+needs_shell = false
+html_origin = "none"
+extensions = "none"
+origin_check = "none_relied_on"
+
+[version]
+pinned = "1.1.1"
+range = "1.1.x"
+checked_date = "2026-12-15"
+
+[install]
+presence = ["julia", "--startup-file=no", "-e", '''
+own = joinpath(homedir(), "")
+depots = filter(d -> !startswith(d, own), DEPOT_PATH)
+environment = joinpath("environments", "v$(VERSION.major).$(VERSION.minor)")
+copy!(LOAD_PATH, [joinpath.(depots, environment); "@stdlib"])
+using Pluto
+println(pkgversion(Pluto))
+''']
+version = ["julia", "--startup-file=no", "-e", '''
+own = joinpath(homedir(), "")
+depots = filter(d -> !startswith(d, own), DEPOT_PATH)
+environment = joinpath("environments", "v$(VERSION.major).$(VERSION.minor)")
+copy!(LOAD_PATH, [joinpath.(depots, environment); "@stdlib"])
+using Pluto
+println(pkgversion(Pluto))
+''']
+
+[listener]
+form = "loopback_tcp"
+auth = "bridge_secret"
+inject = "cookie"
+cookie_name = "secret"
+partial = true
+
+[readiness]
+kind = "http_get"
+path = "/"
+interval = "2s"
+timeout = "240s"
+
+[activity]
+signals = ["user_input", "open_streams", "established_connections", "cgroup_cpu"]
+
+[stop]
+signal = "SIGTERM"
+grace = "30s"

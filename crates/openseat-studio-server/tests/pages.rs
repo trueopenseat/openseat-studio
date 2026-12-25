@@ -326,6 +326,36 @@ async fn at_sess_04_the_real_agent_with_real_products() {
     studio.stop().await;
 }
 
+/// AT-TYPE-02-1, AT-TYPE-03-1 and AT-TYPE-05-1 with the real products: a cell
+/// runs over the WebSocket, a reload keeps the kernel, a stop keeps the files,
+/// another person gets nothing, no address has a secret, and no request goes
+/// to another host. `STUDIO_TEST_NOTEBOOKS` names some of the types.
+///
+/// It needs what the test above needs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs root, the program of the agent and the products"]
+async fn at_type_02_notebooks_with_real_products() {
+    let types = std::env::var("STUDIO_TEST_NOTEBOOKS");
+    let types = types.unwrap_or_else(|_| "jupyterlab jupyter-notebook pluto".into());
+    let types: Vec<String> = types.split_whitespace().map(str::to_owned).collect();
+    let studio = studio(|config| {
+        config.session_types = types.clone();
+        config.presets[0].session_types = types.clone();
+    })
+    .await;
+    studio.person("ana", false).await;
+    studio.person("ben", false).await;
+    studio.account("ana", Some(uid()));
+    let home = studio.dir.join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::os::unix::fs::chown(&home, Some(uid()), Some(uid())).unwrap();
+    let input = json!({"name": "ana", "other": "ben", "password": "a good password",
+        "home": home, "types": types});
+    let real = |told: &Told| real_agent(told, &home);
+    browse(&studio, "notebooks.cjs", input, agents(&studio, real)).await;
+    studio.stop().await;
+}
+
 /// AT-TYPE-01-4 with the real code-server: no chat, no directory of it and no
 /// request to another host, unless the operator turned the chat on. Settings
 /// of the person change nothing of it. Those of a folder, which can come with

@@ -188,7 +188,6 @@ fn a_part_of_a_later_stage_is_refused_by_name() {
         ("[sharing]\ndefault_ceiling = \"public\"", 3),
         ("[ssh]\nagent_forwarding = true", 3),
         ("[repositories]\nenabled = true", 5),
-        ("[session_types]\nenabled = [\"jupyterlab\"]", 2),
         ("[agent]\nurl = \"https://studio.example.com\"", 4),
         (
             "[[backends]]\nname = \"c\"\nkind = \"container\"\ndefault = true",

@@ -13,7 +13,7 @@ use crate::error::{Error, ErrorCode};
 use crate::identity::SignInMethod;
 use crate::launcher::BackendKind;
 use crate::names;
-use crate::session_type::{LATER_TYPES, is_defined};
+use crate::session_type::is_defined;
 use crate::units::{Duration, Size};
 use reader::Document;
 use std::collections::HashSet;
@@ -860,9 +860,7 @@ fn lifecycle(d: &mut Document<'_>) -> Lifecycle {
 fn session_types(d: &mut Document<'_>, path: &str) -> Vec<String> {
     let names = d.texts(path);
     for name in &names {
-        if LATER_TYPES.contains(&name.as_str()) {
-            d.later(path, 2);
-        } else if !is_defined(name) {
+        if !is_defined(name) {
             d.wrong(path, &format!("names \"{name}\", which is no session type"));
         }
     }

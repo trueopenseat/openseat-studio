@@ -1,0 +1,83 @@
+# The session type "jupyter-notebook" (PROD-04): the server of the type
+# "jupyterlab" with another entry. What is said there holds here.
+definition_version = 1
+name = "jupyter-notebook"
+title = "Jupyter Notebook"
+product = "Jupyter Notebook 7"
+licence_row = "LIC-04"
+command = [
+    "jupyter", "notebook", "--no-browser",
+    "--ServerApp.sock={socket}",
+    "--ServerApp.sock_mode=0600",
+    "--ServerApp.port=8888",
+    "--ServerApp.certfile=",
+    "--ServerApp.root_dir={workspace}",
+    "--ServerApp.base_url={base_path}/",
+    "--ServerApp.default_url={base_path}{entry_path}",
+    "--ServerApp.allow_remote_access=False",
+    "--ServerApp.local_hostnames=['{session_host}']",
+    "--ServerApp.allow_origin=",
+    "--ServerApp.allow_origin_pat=",
+    "--ServerApp.shutdown_no_activity_timeout=0",
+    "--MappingKernelManager.cull_idle_timeout=0",
+    "--TerminalManager.cull_inactive_timeout=0",
+    "--KernelManager.transport=ipc",
+]
+cwd = "workspace"
+base_path = "{path_prefix}"
+entry_path = "/tree"
+needs_shell = true
+html_origin = "none"
+extensions = "none"
+# The product skips its checks for a request with a valid token, and each
+# request of the bridge has one. The gate is the origin check of the proxy.
+origin_check = "none_relied_on"
+
+[env]
+JUPYTER_TOKEN_FILE = "{runtime_dir}/bridge.secret"
+JUPYTER_RUNTIME_DIR = "{runtime_dir}/jupyter"
+
+[[components]]
+product = "Jupyter Server"
+licence_row = "LIC-02"
+pinned = "2.21.2"
+range = "2.21.x"
+label = "jupyter_server"
+
+[version]
+pinned = "7.7.0"
+range = "7.7.x"
+label = "notebook"
+checked_date = "2026-12-15"
+
+[install]
+presence = ["jupyter", "--version"]
+version = ["jupyter", "--version"]
+
+# A Python kernel keeps one port of loopback, and its debugger one more. The
+# other five are sockets by the transport above (DL-356).
+[listener]
+form = "unix_socket"
+auth = "bridge_secret"
+inject = "authorization_token"
+partial = true
+
+[readiness]
+kind = "http_get"
+path = "/api/status?no_track_activity=1"
+interval = "1s"
+timeout = "120s"
+
+[activity]
+signals = [
+    "user_input", "terminal_input", "kernel_busy", "cgroup_cpu",
+    "open_streams", "established_connections",
+]
+
+[activity.busy_probe]
+path = "/api/kernels?no_track_activity=1"
+rule = "any_kernel_busy"
+
+[stop]
+signal = "SIGTERM"
+grace = "10s"

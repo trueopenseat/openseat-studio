@@ -213,8 +213,7 @@ async fn step_four_refuses_in_its_order() {
     let ana = caller("ana", &["other"], false);
     for (preset, session_type, profile, code) in [
         ("gone", "nothing", "small", Code::SessionTypeUnknown),
-        // A type of a later stage has no definition in this build.
-        ("team", "jupyterlab", "small", Code::SessionTypeUnknown),
+        ("team", "jupyterlab", "small", Code::SessionTypeDisabled),
         ("closed", "code-server", "small", Code::SessionTypeDisabled),
         ("gone", "terminal", "small", Code::PresetUnknown),
         ("closed", "terminal", "gone", Code::PresetNotOffered),
@@ -562,4 +561,67 @@ async fn an_unsupported_home_is_refused_last() {
         refusal(&catalogue, &ana, &request).await.code,
         Code::SessionHomeUnsupported
     );
+}
+
+/// AT-TYPE-02-1, AT-TYPE-05-1: the person learns of the listener, and a
+/// product without a socket gets another port for each plan.
+#[tokio::test]
+async fn a_partial_listener_is_offered_openly() {
+    let host = Host::with_everything();
+    let types = "[\"jupyterlab\", \"pluto\", \"terminal\"]";
+    let more = format!(
+        "[session_types]\nenabled = {types}\n{}",
+        preset("notes", &format!("session_types = {types}"))
+    );
+    let catalogue = host.catalogue(&more);
+    let ana = caller("ana", &[], false);
+    for offered in catalogue.offer(Person::from(&ana)).session_types {
+        let expected = match offered.name.as_str() {
+            "terminal" => vec![],
+            _ => vec![Protection::PrivateListener],
+        };
+        assert_eq!(offered.partial_protections, expected, "{}", offered.name);
+    }
+    let identity = PosixIdentity {
+        uid: 1000,
+        gid: 1000,
+        groups: vec![],
+        name: "ana".into(),
+        home: "/home/ana".into(),
+        shell: "/bin/bash".into(),
+    };
+    let object = Handle::random().unwrap().object_name(1);
+    let ports: std::collections::HashSet<u16> = (0..8)
+        .map(|_| {
+            let plan = catalogue.plan("pluto", &object, &identity, "s.sessions.example.net");
+            match plan.unwrap().listen {
+                Listen::Port(port) => port,
+                Listen::Socket(_) => panic!("Pluto.jl has no socket"),
+            }
+        })
+        .collect();
+    assert!(ports.len() > 1 && !ports.contains(&1234), "{ports:?}");
+}
+
+/// AT-TYPE-03-3: both products of a Jupyter type are read from one output,
+/// and one that is not there or is too old makes the type unavailable.
+#[tokio::test]
+async fn both_products_of_jupyter_have_to_be_in_range() {
+    let host = Host::new();
+    let all = Definition::built_in().unwrap();
+    let notebook = all.iter().find(|d| d.name == "jupyter-notebook").unwrap();
+    for (server, frontend, good) in [
+        ("2.21.2", "7.7.0", true),
+        ("2.21.2", "6.5.7", false),
+        ("2.21.2", "not installed", false),
+        ("2.20.0", "7.7.0", false),
+    ] {
+        host.program(
+            "jupyter",
+            &format!("echo 'jupyter_server : {server}'; echo 'notebook : {frontend}'"),
+        );
+        let products = Products::in_path(host.path());
+        let verdict = products.ask(notebook).await.verdict(notebook);
+        assert_eq!(verdict.is_ok(), good, "{server} {frontend}: {verdict:?}");
+    }
 }

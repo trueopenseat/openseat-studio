@@ -12,18 +12,50 @@ use std::path::{Path, PathBuf};
 /// The definition version that this build knows.
 pub const DEFINITION_VERSION: u32 = 1;
 
-/// The definition files of the types that this build offers. JupyterLab,
-/// Jupyter Notebook and Pluto.jl join them in stage 2.
-pub const BUILT_IN: [(&str, &str); 2] = [
+/// The definition files of the types that this build offers.
+pub const BUILT_IN: [(&str, &str); 5] = [
     (
         "code-server",
         include_str!("../definitions/code-server.toml"),
     ),
     ("terminal", include_str!("../definitions/terminal.toml")),
+    ("jupyterlab", include_str!("../definitions/jupyterlab.toml")),
+    (
+        "jupyter-notebook",
+        include_str!("../definitions/jupyter-notebook.toml"),
+    ),
+    ("pluto", include_str!("../definitions/pluto.toml")),
 ];
 
-/// The names of built-in types that a later stage brings.
-pub const LATER_TYPES: [&str; 3] = ["jupyterlab", "jupyter-notebook", "pluto"];
+/// The types whose listener is private only in part, each by a decision that
+/// names it (DL-150, DL-356): the type, the form of its listener, what an
+/// operator reads and what a person reads.
+const PARTIAL: [(&str, ListenerForm, &str, &str); 3] = [
+    (
+        "jupyterlab",
+        ListenerForm::UnixSocket,
+        KERNEL_PORT,
+        KERNEL_NOTE,
+    ),
+    (
+        "jupyter-notebook",
+        ListenerForm::UnixSocket,
+        KERNEL_PORT,
+        KERNEL_NOTE,
+    ),
+    (
+        "pluto",
+        ListenerForm::LoopbackTcp,
+        "the product listens on a TCP port of loopback, which every account of the host can \
+         connect to; the secret of the session keeps them out",
+        "Other accounts of this host can connect to the port of this notebook. A secret that \
+         only your session holds keeps them out.",
+    ),
+];
+const KERNEL_PORT: &str = "a Python kernel keeps one TCP port on loopback, a second one while \
+     its debugger is used, and every account of the host can connect to them";
+const KERNEL_NOTE: &str = "Other accounts of this host can connect to one port of a running \
+     notebook kernel. Without a secret value of that kernel, what they send is ignored.";
 
 /// Types whose shape is fixed and whose product has not shipped: such a type
 /// can be named, and is never available (STYP-04).
@@ -40,12 +72,13 @@ pub const FIRST_PARTY: &str = "first-party";
 
 /// The rows of the licence ledger that a session type may name: the row, the
 /// product and its licence. A product without a row is not hosted (LEDG-01).
-pub const HOSTED: [(&str, &str, &str); 6] = [
+pub const HOSTED: [(&str, &str, &str); 7] = [
     ("LIC-01", "code-server", "MIT"),
     ("LIC-02", "Jupyter Server", "BSD-3-Clause"),
     ("LIC-03", "JupyterLab", "BSD-3-Clause"),
     ("LIC-04", "Jupyter Notebook 7", "BSD-3-Clause"),
     ("LIC-05", "ttyd", "MIT"),
+    ("LIC-07", "Pluto.jl", "MIT"),
     ("LIC-32", "tmux", "ISC"),
 ];
 
@@ -429,7 +462,10 @@ impl Definition {
                 return bad("a path does not start with a slash");
             }
         }
-        if !self.base_path.is_empty() && !self.base_path.starts_with('/') {
+        if !(self.base_path.is_empty()
+            || self.base_path.starts_with('/')
+            || self.base_path == PATH_PREFIX)
+        {
             return bad("its base_path does not start with a slash");
         }
         if !self.stop.signal.starts_with("SIG") {
@@ -454,14 +490,14 @@ impl Definition {
             (ListenerForm::LoopbackTcp, _) if !l.partial => {
                 return bad("a port is a partial listener and has to say so");
             }
-            (ListenerForm::UnixSocket, _) if l.partial => {
-                return bad("a socket is not a partial listener");
-            }
             _ => {}
         }
-        // Pluto.jl alone may listen on a port, and it comes in stage 2.
-        if l.partial && self.name != "pluto" {
-            return bad("no decision allows this type to listen on a port");
+        let decided = PARTIAL.iter().find(|(name, ..)| *name == self.name);
+        if l.partial != decided.is_some_and(|(_, form, ..)| *form == l.form) {
+            return bad("its listener is not the one that was decided for it");
+        }
+        if self.command.iter().any(|text| opens_the_product(text)) {
+            return bad("its command opens the product to other origins or takes its secret away");
         }
         let secret = l.auth == ListenerAuth::BridgeSecret;
         if secret != l.inject.is_some()
@@ -470,6 +506,18 @@ impl Definition {
             return bad("its listener does not say how the secret is presented");
         }
         Ok(())
+    }
+
+    /// Why the type cannot keep its listener private on a backend, in the
+    /// words for an operator. `shared` says whether the sessions of the
+    /// backend share the loopback of the host.
+    #[must_use]
+    pub fn partial_listener(&self, shared: bool) -> Option<&'static str> {
+        if !self.listener.partial || !(shared || self.listener.form == ListenerForm::LoopbackTcp) {
+            return None;
+        }
+        let found = PARTIAL.iter().find(|(name, ..)| *name == self.name);
+        found.map(|(_, _, why, _)| *why)
     }
 
     /// Every variable that the definition can set.
@@ -557,6 +605,8 @@ impl Definition {
                     .ok_or_else(|| invalid(&self.name, "no port was chosen for it"))?,
             ),
         };
+        // Each session has an origin of its own in this build.
+        let base_path = self.base_path.replace(PATH_PREFIX, "");
         let expand = |text: &str| -> Result<String> {
             let mut out = String::new();
             let mut rest = text;
@@ -565,7 +615,7 @@ impl Definition {
                 match name {
                     "socket" => out.push_str(utf8(&socket)?),
                     "port" => out.push_str(&r.port.unwrap_or_default().to_string()),
-                    "base_path" => out.push_str(&self.base_path),
+                    "base_path" => out.push_str(&base_path),
                     "entry_path" => out.push_str(&self.entry_path),
                     "home" => out.push_str(utf8(r.home)?),
                     "workspace" => out.push_str(utf8(r.workspace)?),
@@ -625,7 +675,7 @@ impl Definition {
                 Cwd::Workspace => r.workspace.to_owned(),
             },
             listen: listen.clone(),
-            base_path: self.base_path.clone(),
+            base_path: base_path.clone(),
             readiness: Readiness {
                 kind: ReadinessKind::Http,
                 target: listen,
@@ -686,6 +736,14 @@ pub struct AiChatChoice {
     /// More variables of the environment.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+}
+
+/// The sentence about a listener that is private only in part, for the person
+/// who starts such a type.
+#[must_use]
+pub fn partial_listener_note(session_type: &str) -> Option<&'static str> {
+    let found = PARTIAL.iter().find(|(name, ..)| *name == session_type);
+    found.map(|(.., note)| *note)
 }
 
 /// `{home}/.local/share`, the local state of a single-host backend.
@@ -758,6 +816,29 @@ fn runs_forbidden_product(command: &[String]) -> bool {
         })
 }
 
+/// Whether an argument is one of the settings that a definition may not have:
+/// another origin or a secret of its own for Jupyter, no secret for Pluto.jl.
+fn opens_the_product(argument: &str) -> bool {
+    let dense: String = argument.split_whitespace().collect();
+    if let Some((setting, value)) = dense.strip_prefix("--").and_then(|a| a.split_once('=')) {
+        let name = setting.rsplit('.').next().unwrap_or_default();
+        return match name {
+            "allow_origin" | "allow_origin_pat" => !value.is_empty(),
+            "token" | "password" | "hashed_password" => true,
+            _ => false,
+        };
+    }
+    [
+        "require_secret_for_access=",
+        "require_secret_for_open_links=",
+    ]
+    .iter()
+    .any(|name| {
+        let mut found = dense.match_indices(name);
+        found.any(|(at, _)| !dense[at + name.len()..].starts_with("true"))
+    })
+}
+
 /// Whether the text is a date such as `2026-12-15`.
 fn is_date(text: &str) -> bool {
     crate::time::Timestamp::parse(&format!("{text}T00:00:00.000Z")).is_ok()
@@ -775,6 +856,9 @@ fn utf8(path: &Path) -> Result<&str> {
         )
     })
 }
+
+/// The one placeholder of `base_path`.
+const PATH_PREFIX: &str = "{path_prefix}";
 
 const PLACEHOLDERS: [&str; 12] = [
     "socket",
@@ -874,22 +958,116 @@ mod tests {
         }
     }
 
-    /// AT-TYPE-01 and AT-TYPE-04: the built-in types listen on a socket only.
+    /// The part of the definitions in AT-TYPE-01, -02, -03, -04 and -05.
     #[test]
     fn the_built_in_types_resolve_to_plans() {
         let gallery = gallery_value(None);
+        let dir = "/run/openseat-studio/s/abcdefghijklmnop-g1";
         for definition in Definition::built_in().unwrap() {
-            let plan = definition.resolve(&resolution(&gallery)).unwrap();
-            assert_eq!(
-                plan.listen,
-                Listen::Socket("/run/openseat-studio/s/abcdefghijklmnop-g1/product.sock".into())
-            );
+            let name = definition.name.as_str();
+            let r = Resolution {
+                port: (name == "pluto").then_some(43210),
+                ..resolution(&gallery)
+            };
+            let plan = definition.resolve(&r).unwrap();
+            let listen = match r.port {
+                Some(port) => Listen::Port(port),
+                None => Listen::Socket(format!("{dir}/product.sock").into()),
+            };
+            assert_eq!((&plan.listen, &plan.readiness.target), (&listen, &listen));
+            let texts = plan.command.iter().chain(plan.env.values());
             assert!(
-                plan.command.iter().all(|a| !a.contains('{')),
-                "{:?}",
-                plan.command
+                !texts.clone().any(|t| !placeholders(t).is_empty()),
+                "{name}"
             );
-            assert!(plan.bridge.is_none());
+            assert_eq!(plan.base_path, "");
+            let inject = plan.bridge.as_ref().map(|b| {
+                assert_eq!(b.secret_file, Path::new(dir).join("bridge.secret"));
+                (b.inject, b.cookie_name.as_deref())
+            });
+            let jupyter = name.starts_with("jupyter");
+            let expected = match name {
+                _ if jupyter => Some((Inject::AuthorizationToken, None)),
+                "pluto" => Some((Inject::Cookie, Some("secret"))),
+                _ => None,
+            };
+            assert_eq!(inject, expected, "{name}");
+            assert_eq!(plan.busy_probe.is_some(), jupyter, "{name}");
+            assert_eq!(
+                definition.partial_listener(true).is_some(),
+                expected.is_some()
+            );
+            assert_eq!(
+                definition.partial_listener(false).is_some(),
+                name == "pluto"
+            );
+            assert_eq!(partial_listener_note(name).is_some(), expected.is_some());
+        }
+    }
+
+    /// AT-TYPE-02-1: what the server is told, which no file of the person
+    /// can change because it stands in the command.
+    #[test]
+    fn the_jupyter_types_are_one_server_with_two_entries() {
+        let all = Definition::built_in().unwrap();
+        let plan = |name: &str| {
+            let found = all.iter().find(|d| d.name == name).unwrap();
+            found.resolve(&resolution("")).unwrap()
+        };
+        let (lab, notebook) = (plan("jupyterlab"), plan("jupyter-notebook"));
+        assert_eq!(lab.env, notebook.env);
+        for (plan, entry) in [(&lab, "/lab"), (&notebook, "/tree")] {
+            for argument in [
+                "--ServerApp.sock_mode=0600",
+                "--ServerApp.base_url=/",
+                "--ServerApp.allow_remote_access=False",
+                "--ServerApp.local_hostnames=['abcdefghijklmnop.content.example.org']",
+                "--ServerApp.allow_origin=",
+                "--ServerApp.allow_origin_pat=",
+                "--KernelManager.transport=ipc",
+                &format!("--ServerApp.default_url={entry}"),
+            ] {
+                assert!(plan.command.iter().any(|a| a == argument), "{argument}");
+            }
+        }
+    }
+
+    /// AT-TYPE-05-2: a listener is only what a decision made it.
+    #[test]
+    fn no_type_weakens_its_listener_by_itself() {
+        let of = |name: &str| BUILT_IN.iter().find(|(n, _)| *n == name).unwrap().1;
+        for (name, from, to) in [
+            (
+                "pluto",
+                "auth = \"bridge_secret\"",
+                "auth = \"none_behind_socket\"",
+            ),
+            ("pluto", "partial = true", "partial = false"),
+            ("pluto", "form = \"loopback_tcp\"", "form = \"unix_socket\""),
+            (
+                "jupyterlab",
+                "form = \"unix_socket\"",
+                "form = \"loopback_tcp\"",
+            ),
+            ("jupyterlab", "partial = true", "partial = false"),
+            ("terminal", "partial = false", "partial = true"),
+            ("jupyterlab", "allow_origin=\"", "allow_origin=*\""),
+            ("jupyterlab", "allow_origin_pat=\"", "allow_origin_pat=.*\""),
+            (
+                "jupyterlab",
+                "ServerApp.sock_mode=0600",
+                "IdentityProvider.token=",
+            ),
+            ("pluto", "for_access = true", "for_access = false"),
+        ] {
+            assert!(Definition::parse(name, of(name)).is_ok());
+            let text = of(name).replacen(from, to, 1);
+            let error = Definition::parse(name, &text).unwrap_err();
+            assert_eq!(
+                error.code,
+                ErrorCode::SessionTypeDefinitionInvalid,
+                "{name} {to}"
+            );
         }
     }
 
@@ -1037,7 +1215,11 @@ mod tests {
             assert_eq!(error.code, ErrorCode::SessionTypeDefinitionInvalid, "{to}");
         }
         let licences = Definition::built_in().unwrap();
-        assert!(licences.iter().all(|d| d.licence() == "MIT"));
+        let licences: Vec<_> = licences.iter().map(Definition::licence).collect();
+        assert_eq!(
+            licences,
+            ["MIT", "MIT", "BSD-3-Clause", "BSD-3-Clause", "MIT"]
+        );
     }
 
     /// AT-TYPE-08-3 and NT-TYPE-01b: VS Code Server in every form, with a

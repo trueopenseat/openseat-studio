@@ -62,6 +62,8 @@
 
 #[session_types]
 # What people can start. The programs are not part of the package.
+# The others are "jupyterlab", "jupyter-notebook" and "pluto". Of these three
+# other accounts of the host can connect to one port; `check` says which.
 #enabled = ["code-server", "terminal"]
 # The AI chat that code-server brings (Copilot). It sends what people ask, and
 # code with it, to a service outside your organisation, so it is off.

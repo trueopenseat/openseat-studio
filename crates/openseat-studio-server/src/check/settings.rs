@@ -7,6 +7,7 @@ use super::report::{Area, Probe, with_code};
 use crate::api::description;
 use crate::catalogue::Catalogue;
 use crate::catalogue::products::Installed;
+use crate::catalogue::shares_loopback;
 use crate::keys;
 use openseat_studio_proxy::ladder::Certificate;
 use openseat_studio_types::config::{Config, Tls, check_secret_file};
@@ -723,7 +724,7 @@ async fn installed(config: &Config, around: &Surroundings) -> Probe {
     for (name, definition) in around.catalogue.definitions() {
         // CHK-STYP-01 tells what is wrong with a definition.
         let Ok(definition) = definition else { continue };
-        let found = around.catalogue.installed(definition).await;
+        let found = around.catalogue.installed_patiently(definition).await;
         if !config.session_types.iter().any(|t| t == name) {
             if matches!(found, Installed::Ready(_)) {
                 disabled.push(name.to_owned());
@@ -737,6 +738,14 @@ async fn installed(config: &Config, around: &Surroundings) -> Probe {
                 "session type {name}: {why} ({})",
                 ErrorCode::SessionTypeUnavailable
             )),
+        }
+        for backend in &config.backends {
+            if let Some(why) = definition.partial_listener(shares_loopback(backend.kind)) {
+                notes.push(format!(
+                    "session type {name}: private_listener is partial on the backend {}: {why}",
+                    backend.name
+                ));
+            }
         }
         let start = config.lifecycle.start_timeout;
         if definition.readiness.timeout >= start {

@@ -3,7 +3,7 @@
 
 use super::Site;
 use super::html::{Html, Icon, encode, html, moment, tile};
-use super::launch::size;
+use super::launch::{listener_note, size};
 use super::open;
 use super::page::{Form, Here, Verb, act, answer, chip, framed, name_of, plain};
 use super::visit::{Page, Visit, see_other};
@@ -401,12 +401,16 @@ fn detail_body(d: &Detail<'_>) -> Html {
     let note = (!own).then(|| {
         html!(r#"<p class="note">This session belongs to someone else. You see its data and its start-up and agent logs, and your visit is recorded. Only its owner can open it.</p>"#)
     });
+    let of_type = d.titles.types.iter().find(|t| t.name == s.session_type);
+    let listener = of_type
+        .and_then(listener_note)
+        .map(|text| html!(r#"<p class="note">{text}</p>"#, text = text));
     html!(
         r#"<a class="crumb" href="/">{back}Your sessions</a>
 <section id="session" aria-label="The session"{live}>
 <div class="top"><div class="head">{tile}<div><h1>{title}</h1><p class="sub"><code>{handle}</code></p></div>{chip}</div>{actions}</div>
 <p class="lead">{why}</p>
-{warnings}{note}
+{warnings}{note}{listener}
 <div class="g">
 <div class="card"><header><h2>Logs</h2>{tabs}</header>{log}</div>
 <div class="card"><header><h2>Details</h2></header><dl>{facts}</dl></div>
@@ -422,6 +426,7 @@ fn detail_body(d: &Detail<'_>) -> Html {
         actions = actions,
         why = why(&s.reason.text, &s.reason.reason.detail),
         note = note,
+        listener = listener,
         tabs = log_tabs(d, own),
         log = log_lines(d),
         facts = facts,

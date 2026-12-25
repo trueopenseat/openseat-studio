@@ -18,12 +18,12 @@ use openseat_studio_types::config::{Backend, Config};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::identity::{IdentitySource, PosixIdentity};
-use openseat_studio_types::launcher::{BackendKind, HomeSpec, Plan};
+use openseat_studio_types::launcher::{BackendKind, HomeSpec, Plan, Protection};
 use openseat_studio_types::names;
 use openseat_studio_types::session::{Environment, SessionSpec};
 use openseat_studio_types::session_type::{
-    BUILT_IN, CONTRACT_ONLY, DEFINITIONS_DIR, Definition, Idle, Resolution, Signal, gallery_value,
-    host_local_state, is_defined,
+    BUILT_IN, CONTRACT_ONLY, DEFINITIONS_DIR, Definition, Idle, ListenerForm, Resolution, Signal,
+    gallery_value, host_local_state, is_defined,
 };
 use products::{Installed, Products};
 use std::collections::BTreeMap;
@@ -165,11 +165,19 @@ impl Catalogue {
         self.products.ask(definition).await
     }
 
+    /// The same with the whole time that a slow product may take.
+    pub async fn installed_patiently(&self, definition: &Definition) -> Installed {
+        self.products.ask_patiently(definition).await
+    }
+
     /// Finds out in advance what the first start would have to wait for.
     pub async fn warm(&self) {
         for name in &self.config.session_types {
             if let Some(Ok(definition)) = self.definitions.get(name.as_str())
-                && let Err(why) = self.products.ask(definition).await.verdict(definition)
+                && let Err(why) = self
+                    .installed_patiently(definition)
+                    .await
+                    .verdict(definition)
             {
                 tracing::warn!(session_type = %name, "{why}");
             }
@@ -409,8 +417,9 @@ impl Catalogue {
         identity: &PosixIdentity,
         session_host: &str,
     ) -> Result<Plan> {
+        let definition = self.definition(session_type)?;
         let gallery = gallery_value(self.config.extensions.gallery_url.as_deref());
-        self.definition(session_type)?.resolve(&Resolution {
+        definition.resolve(&Resolution {
             runtime_dir: &names::session_runtime_dir(object),
             home: &identity.home,
             // The workspace of an environment of the kind preset is the home.
@@ -420,7 +429,10 @@ impl Catalogue {
             session_host,
             gallery: Some(&gallery),
             ai_chat: self.config.code_server_ai_chat,
-            port: None,
+            port: match definition.listener.form {
+                ListenerForm::UnixSocket => None,
+                ListenerForm::LoopbackTcp => Some(free_port()?),
+            },
         })
     }
 
@@ -492,6 +504,15 @@ impl Catalogue {
                 product: d.product.clone(),
                 licence: d.licence().to_owned(),
                 unavailable: self.products.last(d).and_then(|i| i.verdict(d).err()),
+                partial_protections: self
+                    .config
+                    .backends
+                    .iter()
+                    .filter(|b| may_use(b, who))
+                    .any(|b| d.partial_listener(shares_loopback(b.kind)).is_some())
+                    .then_some(Protection::PrivateListener)
+                    .into_iter()
+                    .collect(),
             })
             .collect();
         let profiles = self
@@ -579,6 +600,25 @@ impl Catalogue {
     fn profile(&self, name: &str) -> Option<&ResourceProfile> {
         self.config.profiles.iter().find(|p| p.name == name)
     }
+}
+
+/// Whether the sessions of a backend have the loopback of their host.
+#[must_use]
+pub const fn shares_loopback(kind: BackendKind) -> bool {
+    !matches!(kind, BackendKind::Container | BackendKind::Kubernetes)
+}
+
+/// A port of loopback that nothing uses now, as the kernel picks it. The agent
+/// starts nothing where somebody else was faster.
+fn free_port() -> Result<u16> {
+    let free = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0));
+    let port = free.and_then(|l| l.local_addr()).map(|a| a.port());
+    port.map_err(|e| {
+        Error::new(
+            ErrorCode::LauncherStartFailed,
+            format!("No port of loopback is free for the product: {e}."),
+        )
+    })
 }
 
 fn asked(request: &StartSession) -> (Option<&str>, Option<&str>) {

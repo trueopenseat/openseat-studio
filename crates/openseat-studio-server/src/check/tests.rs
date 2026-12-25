@@ -209,6 +209,32 @@ impl Report {
     }
 }
 
+/// AT-TYPE-02-1, AT-TYPE-05-1: the types whose listener is private only in
+/// part are warned about, each with its reason, and nothing has to be fixed.
+#[tokio::test]
+async fn a_partial_listener_is_a_warning() {
+    let host = Host::new().await;
+    let mut config = config_in(&host.dir, OPEN_CONTENT, "");
+    config.session_types = ["terminal", "jupyterlab", "pluto"].map(Into::into).into();
+    let report = examine(&Arc::new(config), &host.around, false).await;
+    assert_eq!(report.outcome("CHK-STYP-02"), ProbeOutcome::Warning);
+    assert_eq!(report.to_fix(), [""; 0]);
+    let lines = &report.probe("CHK-STYP-02").lines;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for (line, name, why) in [
+        (
+            &lines[0],
+            "jupyterlab",
+            "a Python kernel keeps one TCP port",
+        ),
+        (&lines[1], "pluto", "listens on a TCP port of loopback"),
+    ] {
+        let start =
+            format!("session type {name}: private_listener is partial on the backend local: ");
+        assert!(line.starts_with(&start) && line.contains(why), "{line}");
+    }
+}
+
 /// AT-ADMN-04-2, AT-DEPL-06-1: a good host has nothing to fix, also before the
 /// first start, and what was not run is named.
 #[tokio::test]

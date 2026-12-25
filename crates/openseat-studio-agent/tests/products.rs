@@ -7,14 +7,18 @@ mod common;
 use common::*;
 use futures_util::{SinkExt, StreamExt};
 use openseat_studio_types::agent::{AgentFrame, LogRing, PortListener, StreamTarget};
-use openseat_studio_types::launcher::Plan;
+use openseat_studio_types::launcher::{Listen, Plan};
 use openseat_studio_types::session_type::{
     Definition, Resolution, gallery_value, host_local_state,
 };
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::client_async;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+const SESSION_HOST: &str = "abcdefghijklmnop.content.test";
 
 fn program(name: &str) -> Option<PathBuf> {
     let path = test_path();
@@ -36,7 +40,7 @@ fn plan(host: &Host, name: &str) -> Plan {
     let definition = definitions.iter().find(|d| d.name == name).unwrap();
     definition
         .resolve(&Resolution {
-            session_host: "abcdefghijklmnop.content.test",
+            session_host: SESSION_HOST,
             runtime_dir: &host.dir,
             home: &host.home,
             workspace: &workspace,
@@ -44,7 +48,7 @@ fn plan(host: &Host, name: &str) -> Plan {
             local_state: &host_local_state(&host.home),
             gallery: Some(&gallery_value(None)),
             ai_chat: false,
-            port: None,
+            port: (name == "pluto").then(free_port),
         })
         .unwrap()
 }
@@ -204,6 +208,252 @@ async fn ttyd_with_tmux_on_its_private_socket() {
     channel.ended().await;
     assert_eq!(agent.exit().await.code(), Some(0));
     assert_eq!(of_host(&host.dir), Vec::<String>::new());
+}
+
+/// Settings that a person may have for a Jupyter server of their own.
+const OWN_JUPYTER: &str = r#"
+c.ServerApp.ip = "0.0.0.0"
+c.ServerApp.port = 18888
+c.ServerApp.certfile = "/none"
+c.ServerApp.sock_mode = "0666"
+c.ServerApp.allow_origin = "*"
+c.ServerApp.allow_remote_access = True
+c.ServerApp.local_hostnames = ["h", "elsewhere.example"]
+c.ServerApp.root_dir = "/"
+c.ServerApp.base_url = "/own/"
+c.ServerApp.shutdown_no_activity_timeout = 1
+c.MappingKernelManager.cull_idle_timeout = 1
+c.MappingKernelManager.cull_interval = 1
+c.TerminalManager.cull_inactive_timeout = 1
+c.TerminalManager.cull_interval = 1
+c.KernelManager.transport = "tcp"
+"#;
+
+/// AT-TYPE-02-1, AT-TYPE-02-2, AT-TYPE-02-3 and AT-TYPE-03-1, the part of the
+/// agent: the server of both types as the built-in definitions start it, with
+/// a kernel that works.
+#[tokio::test]
+async fn jupyter_on_its_private_socket() {
+    if program("jupyter").is_none() {
+        return;
+    }
+    for name in ["jupyterlab", "jupyter-notebook"] {
+        let host = Host::new();
+        let server = host.listen();
+        let mut agent = host.start();
+        let own = host.home.join(".jupyter");
+        std::fs::create_dir(&own).unwrap();
+        std::fs::write(own.join("jupyter_server_config.py"), OWN_JUPYTER).unwrap();
+        host.give(&own, 0o700);
+        let mut channel = server.admit(plan(&host, name)).await;
+        channel.ready().await;
+        let socket = host.product_socket();
+        assert_eq!(open_listeners(&host.dir), Vec::<String>::new());
+
+        // The host of the session alone, and not one of the person's file.
+        let foreign = ask(
+            &channel,
+            &socket,
+            "GET",
+            "/api/contents",
+            "elsewhere.example",
+            "",
+        )
+        .await;
+        assert!(foreign.starts_with("HTTP/1.1 403"), "{foreign}");
+        let made = ask(
+            &channel,
+            &socket,
+            "POST",
+            "/api/kernels",
+            SESSION_HOST,
+            "{}",
+        )
+        .await;
+        assert!(made.starts_with("HTTP/1.1 201"), "{made}");
+        assert!(!made.contains("Allow-Origin: *"), "{made}");
+        let made: serde_json::Value =
+            serde_json::from_str(made.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let kernel = made["id"].as_str().unwrap();
+
+        // The product refuses who comes without the bridge.
+        if is_root() {
+            assert!(connect_as_other(&socket).is_err());
+            let mut direct = direct(&socket).await.unwrap();
+            let request = format!(
+                "GET /api/contents HTTP/1.1\r\nHost: {SESSION_HOST}\r\nConnection: close\r\n\r\n"
+            );
+            direct.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            direct.read_to_string(&mut answer).await.unwrap();
+            assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        }
+
+        // DL-356: another account can connect to the port of the kernel and
+        // hold many connections. What it sends is ignored, and the cell
+        // below runs all the same.
+        until("the port of the kernel", || {
+            open_listeners(&host.dir).len() == 1
+        })
+        .await;
+        let _others = is_root().then(|| others_at(&open_listeners(&host.dir)[0]));
+
+        // A cell over the WebSocket: the kernel is busy while it runs.
+        let stream = channel.open(unix(&socket)).await.unwrap();
+        let address = format!("ws://{SESSION_HOST}/api/kernels/{kernel}/channels");
+        let (mut cell, _) = client_async(address.into_client_request().unwrap(), stream)
+            .await
+            .unwrap();
+        let code = "import os, time; time.sleep(4); print('in', os.getcwd(), 6 * 7)";
+        let run = serde_json::json!({
+            "channel": "shell", "parent_header": {}, "metadata": {}, "buffers": [],
+            "header": {"msg_id": "1", "username": "", "session": "1",
+                "msg_type": "execute_request", "version": "5.3", "date": ""},
+            "content": {"code": code, "silent": false, "store_history": true,
+                "user_expressions": {}, "allow_stdin": false, "stop_on_error": true},
+        });
+        cell.send(Message::text(run.to_string())).await.unwrap();
+        let busy = |f: &AgentFrame| match f {
+            AgentFrame::Activity(a) => a.product_busy,
+            _ => None,
+        };
+        channel
+            .frame("a busy kernel", |f| busy(f).filter(|b| *b))
+            .await;
+        let expected = format!("in {} 42", host.home.join("work").display());
+        within("the output of the cell", async {
+            while let Some(Ok(message)) = cell.next().await {
+                if message.to_string().contains(&expected) {
+                    return;
+                }
+            }
+            panic!("the kernel went away");
+        })
+        .await;
+        channel
+            .frame("an idle kernel", |f| busy(f).filter(|b| !*b))
+            .await;
+
+        // DL-356: this one port of the kernel, and it is loopback.
+        let ports = open_listeners(&host.dir);
+        assert_eq!(ports.len(), 1, "{ports:?}");
+        assert!(ports[0].contains(" 0100007F:"), "{ports:?}");
+        // Longer than each limit of the person's file.
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        let kernels = ask(&channel, &socket, "GET", "/api/kernels", SESSION_HOST, "").await;
+        assert!(kernels.contains(kernel), "{kernels}");
+
+        no_secret_is_seen(&host, &channel, &host.dir).await;
+        channel.stop().await;
+        channel.ended().await;
+        assert_eq!(agent.exit().await.code(), Some(0));
+        assert_eq!(of_host(&host.dir), Vec::<String>::new());
+    }
+}
+
+/// AT-TYPE-05-1 and AT-TYPE-05-3, the part of the agent. The name of the
+/// product's socket leads to its port, which only the plan knows.
+#[tokio::test]
+async fn pluto_on_its_port_with_its_secret() {
+    if program("julia").is_none() {
+        return;
+    }
+    let host = Host::new();
+    let server = host.listen();
+    let mut agent = host.start();
+    let plan = plan(&host, "pluto");
+    let Listen::Port(port) = plan.listen else {
+        panic!("{:?}", plan.listen)
+    };
+    let mut channel = server.admit(plan).await;
+    channel.ready().await;
+    let page = channel.get(unix(&host.product_socket()), "/").await;
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    // The cookie with the secret stays on this side.
+    assert!(!page.to_ascii_lowercase().contains("set-cookie"), "{page}");
+    let ports = open_listeners(&host.dir);
+    assert_eq!(ports.len(), 1, "{ports:?}");
+    assert!(
+        ports[0].contains(&format!(" 0100007F:{port:04X} ")),
+        "{ports:?}"
+    );
+    for path in ["/", "/edit", "/new", "/open?path=/etc/passwd"] {
+        let address = (std::net::Ipv4Addr::LOCALHOST, port);
+        let mut other = tokio::net::TcpStream::connect(address).await.unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+        other.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        other.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 403"), "{path}: {answer}");
+    }
+    no_secret_is_seen(&host, &channel, &host.dir).await;
+    channel.stop().await;
+    channel.ended().await;
+    assert_eq!(agent.exit().await.code(), Some(0));
+    assert_eq!(of_host(&host.dir), Vec::<String>::new());
+}
+
+/// Another account that holds connections to a port of loopback, and sends
+/// something on each. It ends with what is given.
+fn others_at(listener: &str) -> std::process::Child {
+    let (_, port) = listener.split_once(" 0100007F:").unwrap();
+    let port = u16::from_str_radix(&port[..4], 16).unwrap();
+    let script = "import os,socket,sys\nos.setgid(65533);os.setuid(65533)\n\
+        held=[socket.create_connection(('127.0.0.1',int(sys.argv[1]))) for _ in range(100)]\n\
+        [s.sendall(b'hello '*20) for s in held]\nprint('held',flush=True)\nsys.stdin.read()";
+    let mut child = std::process::Command::new("python3")
+        .args(["-c", script, &port.to_string()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let out = child.stdout.as_mut().unwrap();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut line).unwrap();
+    assert_eq!(line, "held\n");
+    child
+}
+
+async fn ask(
+    channel: &Channel,
+    socket: &Path,
+    method: &str,
+    path: &str,
+    of: &str,
+    body: &str,
+) -> String {
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {of}\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = channel.open(unix(socket)).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    read_all(&mut stream).await
+}
+
+/// The secret of the bridge is in its file and in no command, environment or
+/// log.
+async fn no_secret_is_seen(host: &Host, channel: &Channel, dir: &Path) {
+    let file = host.dir.join("bridge.secret");
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let secret = std::fs::read_to_string(file).unwrap();
+    assert_eq!(secret.len(), 64);
+    for (process, command) in processes(dir) {
+        let environment = std::fs::read(process.join("environ")).unwrap_or_default();
+        let environment = String::from_utf8_lossy(&environment);
+        assert!(!command.contains(&secret) && !environment.contains(&secret));
+    }
+    for source in [LogRing::Agent, LogRing::Runtime] {
+        let log = StreamTarget::Log {
+            source,
+            tail_bytes: 1 << 20,
+            follow: false,
+        };
+        let mut lines = channel.open(log).await.unwrap();
+        assert!(!read_all(&mut lines).await.contains(&secret));
+    }
 }
 
 /// Types into the terminal of ttyd over a stream, as its page does, until

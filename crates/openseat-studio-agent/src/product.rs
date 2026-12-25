@@ -295,6 +295,7 @@ pub(crate) async fn connect(listen: &Listen) -> io::Result<Box<dyn Io>> {
         Listen::Socket(path) => Box::new(OwnSocket::open(path)?.connect().await?),
         Listen::Port(port) => {
             let io = TcpStream::connect((Ipv4Addr::LOCALHOST, *port)).await?;
+            io.set_nodelay(true)?;
             let uid = rustix::process::geteuid().as_raw();
             let tables = Tables::read()?;
             let mut behind = tables.behind(Ipv4Addr::LOCALHOST.into(), *port);

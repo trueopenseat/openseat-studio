@@ -11,7 +11,8 @@ use axum::response::Response;
 use http::StatusCode;
 use openseat_studio_types::api::{BackendView, List, PresetView, ProfileView, SessionTypeView};
 use openseat_studio_types::error::{Error, ErrorCode};
-use openseat_studio_types::launcher::BackendKind;
+use openseat_studio_types::launcher::{BackendKind, Protection};
+use openseat_studio_types::session_type::partial_listener_note;
 
 /// The page.
 pub async fn launch(State(_): State<Site>, visit: Visit) -> Response {
@@ -184,12 +185,10 @@ fn form_of(preset: &PresetView, choices: &Choices, csrf: &str) -> Html {
         .iter()
         .map(|t| {
             let on = kind.is_some_and(|usual| usual.name == t.name);
-            let product = if t.title.contains(&t.product) {
-                ""
-            } else {
-                &t.product
-            };
-            option("session_type", &t.name, on, &t.title, product)
+            let product = (!t.title.contains(&t.product)).then_some(t.product.as_str());
+            let note = listener_note(t);
+            let more: Vec<&str> = product.into_iter().chain(note).collect();
+            option("session_type", &t.name, on, &t.title, &more.join(". "))
         })
         .collect();
     let (profiles, profile) = choices.profiles_of(preset);
@@ -241,6 +240,14 @@ fn form_of(preset: &PresetView, choices: &Choices, csrf: &str) -> Html {
             icon = Icon::Play,
         )),
     )
+}
+
+/// What a person should know about a type whose listener is private only in
+/// part.
+pub fn listener_note(session_type: &SessionTypeView) -> Option<&'static str> {
+    let partial = &session_type.partial_protections;
+    let shown = partial.contains(&Protection::PrivateListener);
+    shown.then(|| partial_listener_note(&session_type.name))?
 }
 
 /// Where a kind of backend runs a session.

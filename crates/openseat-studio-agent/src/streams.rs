@@ -6,7 +6,7 @@ use crate::channel::{ChannelStream, VERSION, read_body, write_all};
 use crate::files::OwnSocket;
 use crate::http;
 use crate::logs::Ring;
-use crate::product::Io;
+use crate::product::{self, Io};
 use crate::session::Agent;
 use crate::sockets::Tables;
 use crate::terminal;
@@ -15,6 +15,7 @@ use openseat_studio_types::agent::{
 };
 use openseat_studio_types::error::Result;
 use openseat_studio_types::launcher::Listen;
+use openseat_studio_types::names::PRODUCT_SOCKET;
 use openseat_studio_types::time::{Clock, SystemClock, Timestamp};
 use std::io;
 use std::net::IpAddr;
@@ -255,6 +256,20 @@ async fn open_local(
         StreamTarget::Unix { path } => {
             if !path.is_absolute() {
                 return Err(RefusalReason::BadTarget);
+            }
+            // The server knows the product by this name alone. The port of one
+            // that has no socket stands in the plan, which the agent holds.
+            if let Some(listen @ Listen::Port(_)) = listen
+                && path == agent.runtime_dir.join(PRODUCT_SOCKET)
+            {
+                return match product::connect(listen).await {
+                    Ok(io) => Ok(Local {
+                        io,
+                        is_product: true,
+                    }),
+                    Err(e) if e.raw_os_error().is_none() => Err(RefusalReason::TargetNotAllowed),
+                    Err(_) => Err(RefusalReason::ConnectFailed),
+                };
             }
             let real = path
                 .canonicalize()

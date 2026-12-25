@@ -2,7 +2,7 @@
 
 use super::{Answer, Call};
 use crate::App;
-use crate::catalogue::Person;
+use crate::catalogue::{Person, shares_loopback};
 use axum::extract::Query;
 use openseat_studio_launch::{Backends, Protection, ProtectionState};
 use openseat_studio_types::api::{
@@ -11,6 +11,7 @@ use openseat_studio_types::api::{
 };
 use openseat_studio_types::authz::{Target, authorize};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::launcher::Established;
 use openseat_studio_types::session_type::is_defined;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -140,9 +141,11 @@ async fn session_type(app: &App, name: &str) -> Result<SessionTypeStatus> {
     if !is_defined(name) {
         return Err(Error::of(ErrorCode::SessionTypeUnknown));
     }
-    let definition = app.catalogue.definitions().find(|(n, _)| *n == name);
+    let mut definitions = app.catalogue.definitions();
+    let definition = definitions.find(|(n, _)| *n == name);
+    let definition = definition.and_then(|(_, d)| d.ok());
     let installed = match definition {
-        Some((_, Ok(definition))) => {
+        Some(definition) => {
             let found = app.catalogue.installed(definition).await;
             found.verdict(definition).is_ok()
         }
@@ -153,10 +156,24 @@ async fn session_type(app: &App, name: &str) -> Result<SessionTypeStatus> {
         session_type: name.to_owned(),
         enabled: app.catalogue.is_enabled(name),
         backends: backends
-            .map(|b| SessionTypeOnBackend {
-                backend: b.backend,
-                available: b.available && installed,
-                protections: b.protections,
+            .map(|mut b| {
+                let partial = definition.and_then(|d| d.partial_listener(shares_loopback(b.kind)));
+                for view in &mut b.protections {
+                    // The type weakens what the backend has shown, and never
+                    // betters what it has not.
+                    if view.name == Protection::PrivateListener
+                        && view.state != Established::Missing
+                        && let Some(why) = partial
+                    {
+                        view.state = Established::Partial;
+                        view.detail = why.to_owned();
+                    }
+                }
+                SessionTypeOnBackend {
+                    backend: b.backend,
+                    available: b.available && installed,
+                    protections: b.protections,
+                }
             })
             .collect(),
     })
@@ -333,6 +350,16 @@ resource_profiles = ["small"]
         assert_eq!(on["protections"][0]["state"], "tested");
         let unknown = ask(&app, "session_type.status", "rstudio", true, Scope::Admin).await;
         assert_eq!(unknown.unwrap_err().code, ErrorCode::SessionTypeUnknown);
+
+        // The evidence of the backend holds for the type only in part.
+        let status = ask(&app, "session_type.status", "pluto", true, Scope::Admin).await;
+        let status = status.unwrap();
+        let protections = status["backends"][0]["protections"].as_array().unwrap();
+        for protection in protections {
+            let own = protection["name"] == "private_listener";
+            let expected = if own { "partial" } else { "tested" };
+            assert_eq!(protection["state"], expected, "{protection}");
+        }
 
         // A backend that does not answer has shown nothing.
         host.fail("capabilities", ErrorCode::LauncherUnavailable, None);

@@ -1,0 +1,90 @@
+# The session type "jupyterlab" (PROD-03). The settings of the server are
+# arguments, because those win over the configuration files of the person.
+# With a socket the port is not used, but one in a file of the person would
+# end the server.
+# The type "jupyter-notebook" is the same server with another entry.
+definition_version = 1
+name = "jupyterlab"
+title = "JupyterLab"
+product = "JupyterLab"
+licence_row = "LIC-03"
+command = [
+    "jupyter", "lab", "--no-browser",
+    "--ServerApp.sock={socket}",
+    "--ServerApp.sock_mode=0600",
+    "--ServerApp.port=8888",
+    "--ServerApp.certfile=",
+    "--ServerApp.root_dir={workspace}",
+    "--ServerApp.base_url={base_path}/",
+    "--ServerApp.default_url={base_path}{entry_path}",
+    "--ServerApp.allow_remote_access=False",
+    "--ServerApp.local_hostnames=['{session_host}']",
+    "--ServerApp.allow_origin=",
+    "--ServerApp.allow_origin_pat=",
+    "--ServerApp.shutdown_no_activity_timeout=0",
+    "--MappingKernelManager.cull_idle_timeout=0",
+    "--TerminalManager.cull_inactive_timeout=0",
+    "--KernelManager.transport=ipc",
+    # Without these two the server asks other hosts for news and new versions.
+    # The page still offers news, and a yes brings none.
+    "--LabApp.news_url=None",
+    "--LabApp.check_for_updates_class=jupyterlab.NeverCheckForUpdate",
+]
+cwd = "workspace"
+base_path = "{path_prefix}"
+entry_path = "/lab"
+needs_shell = true
+html_origin = "none"
+extensions = "none"
+# The product skips its checks for a request with a valid token, and each
+# request of the bridge has one. The gate is the origin check of the proxy.
+origin_check = "none_relied_on"
+
+[env]
+JUPYTER_TOKEN_FILE = "{runtime_dir}/bridge.secret"
+JUPYTER_RUNTIME_DIR = "{runtime_dir}/jupyter"
+
+[[components]]
+product = "Jupyter Server"
+licence_row = "LIC-02"
+pinned = "2.21.2"
+range = "2.21.x"
+label = "jupyter_server"
+
+[version]
+pinned = "4.7.0"
+range = "4.7.x"
+label = "jupyterlab"
+checked_date = "2026-12-15"
+
+[install]
+presence = ["jupyter", "--version"]
+version = ["jupyter", "--version"]
+
+# A Python kernel keeps one port of loopback, and its debugger one more. The
+# other five are sockets by the transport above (DL-356).
+[listener]
+form = "unix_socket"
+auth = "bridge_secret"
+inject = "authorization_token"
+partial = true
+
+[readiness]
+kind = "http_get"
+path = "/api/status?no_track_activity=1"
+interval = "1s"
+timeout = "120s"
+
+[activity]
+signals = [
+    "user_input", "terminal_input", "kernel_busy", "cgroup_cpu",
+    "open_streams", "established_connections",
+]
+
+[activity.busy_probe]
+path = "/api/kernels?no_track_activity=1"
+rule = "any_kernel_busy"
+
+[stop]
+signal = "SIGTERM"
+grace = "10s"

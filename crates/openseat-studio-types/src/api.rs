@@ -291,6 +291,10 @@ pub struct SessionTypeView {
     /// Why no session of the type can start now, where that is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
+    /// The protections that hold only in part for the type, on a backend that
+    /// the person may use.
+    #[serde(default)]
+    pub partial_protections: Vec<Protection>,
 }
 
 /// A resource profile.

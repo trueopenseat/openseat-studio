@@ -220,6 +220,15 @@ A case that runs through several packages is proved by its one owner above,
 who calls the others through their public interfaces. A case that names a
 part of a later stage is proved for the parts that exist.
 
+## Stage 2: the notebook types
+
+Package I proves TYPE-02, TYPE-03 and TYPE-05 (AT-TYPE-02-1 to -3,
+AT-TYPE-03-1 to -3, AT-TYPE-05-1 to -3). The definitions, the refusals and the
+warnings are tested everywhere. The products run in `tests/products.rs` of the
+agent, when `OPENSEAT_STUDIO_TEST_PRODUCTS` names a directory with `jupyter`
+and `julia`, and in the browser with `at_type_02_notebooks_with_real_products`
+of the server's `tests/pages.rs`, which needs root and is ignored without it.
+
 ## Cases that wait for a later stage
 
 | Stage | Cases |

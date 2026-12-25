@@ -25,6 +25,16 @@ pub const SEARCH_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 
 /// The time for all commands of one type, and for a start to wait for them.
 const DEADLINE: Duration = Duration::from_secs(10);
+/// The time for those of Pluto.jl, which load the whole package.
+const SLOW_DEADLINE: Duration = Duration::from_secs(120);
+
+fn deadline(definition: &Definition) -> Duration {
+    if definition.name == "pluto" {
+        SLOW_DEADLINE
+    } else {
+        DEADLINE
+    }
+}
 
 /// How much of the output of a command is read.
 const MAX_OUTPUT: u64 = 64 * 1024;
@@ -106,6 +116,35 @@ struct Program {
     changed: Option<SystemTime>,
 }
 
+impl Program {
+    fn at(path: PathBuf) -> std::io::Result<Self> {
+        let facts = std::fs::metadata(&path)?;
+        Ok(Self {
+            path,
+            size: facts.len(),
+            changed: facts.modified().ok(),
+        })
+    }
+}
+
+/// The lists of the packages that Julia has for the whole host. They change
+/// with Pluto.jl, and the program does not.
+fn manifests(julia: &Path) -> Vec<PathBuf> {
+    let program = julia.canonicalize().unwrap_or_default();
+    let root = program.ancestors().nth(2).unwrap_or(Path::new("/"));
+    let mut found: Vec<PathBuf> = ["local/share", "share"]
+        .iter()
+        .flat_map(|share| std::fs::read_dir(root.join(share).join("julia/environments")))
+        .flatten()
+        .flat_map(|version| std::fs::read_dir(version.ok()?.path()).ok())
+        .flatten()
+        .filter_map(|file| Some(file.ok()?.path()))
+        .filter(|file| file.extension().is_some_and(|e| e == "toml"))
+        .collect();
+    found.sort();
+    found
+}
+
 struct Kept {
     programs: Vec<Program>,
     answer: watch::Receiver<Option<Installed>>,
@@ -163,6 +202,15 @@ impl Products {
     /// commands go on without the caller, and everybody who asks meanwhile
     /// waits for the same ones.
     pub async fn ask(&self, definition: &Definition) -> Installed {
+        self.ask_for(definition, DEADLINE).await
+    }
+
+    /// The same for a caller that has the time to wait for a slow product.
+    pub async fn ask_patiently(&self, definition: &Definition) -> Installed {
+        self.ask_for(definition, deadline(definition)).await
+    }
+
+    async fn ask_for(&self, definition: &Definition, wait: Duration) -> Installed {
         if let Some(answer) = self.assumption(definition) {
             return answer;
         }
@@ -174,7 +222,7 @@ impl Products {
             }
         };
         let mut answer = self.answer(definition, programs);
-        let waited = timeout(DEADLINE, answer.wait_for(Option::is_some)).await;
+        let waited = timeout(wait, answer.wait_for(Option::is_some)).await;
         match waited {
             Ok(Ok(found)) => found.clone().unwrap_or(Installed::Unanswered),
             _ => Installed::Unanswered,
@@ -225,7 +273,7 @@ impl Products {
         let (sender, answer) = watch::channel(None);
         let (path, task) = (self.path.clone(), definition.clone());
         tokio::spawn(async move {
-            let found = timeout(DEADLINE, read_all(&path, &task)).await;
+            let found = timeout(deadline(&task), read_all(&path, &task)).await;
             sender.send_replace(Some(found.unwrap_or(Installed::Unanswered)));
         });
         kept.insert(
@@ -240,19 +288,16 @@ impl Products {
 
     /// The programs of a type, or the first product that has none.
     fn programs(&self, definition: &Definition) -> Result<Vec<Program>, String> {
-        commands(definition)
-            .into_iter()
-            .map(|(product, command)| {
-                let path = find(&self.path, &command[0]).ok_or(product)?;
-                let facts = std::fs::metadata(&path).map_err(|_| product)?;
-                Ok(Program {
-                    path,
-                    size: facts.len(),
-                    changed: facts.modified().ok(),
-                })
-            })
-            .collect::<Result<_, &str>>()
-            .map_err(str::to_owned)
+        let mut programs = Vec::new();
+        for (product, command) in commands(definition) {
+            let program = find(&self.path, &command[0]).and_then(|path| Program::at(path).ok());
+            programs.push(program.ok_or(product)?);
+        }
+        if definition.name == "pluto" {
+            let manifests = manifests(&programs[0].path);
+            programs.extend(manifests.into_iter().filter_map(|m| Program::at(m).ok()));
+        }
+        Ok(programs)
     }
 }
 
