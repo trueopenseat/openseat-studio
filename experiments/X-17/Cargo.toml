@@ -1,0 +1,43 @@
+[package]
+name = "session-ssh"
+description = "Prototype of the SSH server of the session agent and of its client command (experiment X-17)"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+publish = false
+
+# A package of its own: the experiment does not join a workspace above it.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+# The one test is in the source of the product and runs there.
+[lib]
+test = false
+
+[dependencies]
+# The channel of the product itself, and its types.
+openseat-studio-agent = { path = "../../crates/openseat-studio-agent", default-features = false }
+openseat-studio-types = { path = "../../crates/openseat-studio-types" }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+getrandom = { version = "0.3", features = ["std"] }
+pty-process = { version = "0.5", features = ["async"] }
+russh = { version = "=0.65.4", default-features = false, features = ["ring"] }
+russh-sftp = { version = "4.0", features = ["raw-string"] }
+rustix = { version = "1", features = ["fs", "process", "pty", "termios"] }
+serde_json = "1"
+tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+# The ciphers are far too slow without optimisation.
+[profile.dev]
+opt-level = 1
+debug = 0
+incremental = false
+[profile.dev.package."*"]
+opt-level = 3

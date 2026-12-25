@@ -1,0 +1,147 @@
+# server form agent, client OpenSSH_10.6p2, OpenSSL 3.0.13 30 Jan 2024
+## connecting
+ok   first connection, no question: status 0
+note negotiated: kex: algorithm: mlkem768x25519-sha256
+note negotiated: kex: server->client cipher: chacha20-poly1305@openssh.com MAC: <implicit> compression: none
+note negotiated: Remote protocol version 2.0, remote software version russh_0.65.4
+note negotiated: Authenticated to ALIAS (via proxy) using "none".
+ok   10 connections, one after the other: 0.03 s each
+ok   -C
+ok   8 connections at once
+## programs
+ok   exit status 7: 7
+ok   exit status 0: 0
+ok   exit status 255: 255
+ok   a program ended by a signal: status 255
+ok   exit-signal reaches the client
+ok   stdout and stderr apart and binary: (b'a\x00b\xff', b'e\x00\xfe')
+ok   1.3 MB on each at once: (1288895, 1288895)
+ok   exec: account, home, no login shell, no TERM: x17posix /home/x17posix login_shell off 0
+ok   shell without a terminal is a login shell: /home/x17posix login_shell on
+ok   20 MB to stdin, and its end
+ok   20 MB through cat: (0, 20000000)
+FAIL 20 MB through cat to a slow reader: ('timeout', 2162688)
+ok   a program that leaves its input: (9, 5)
+note a background program that holds stdout: ssh ended after 3.0 s
+ok   one that does not: 0.0 s
+note names in the environment: FROM_BASHRC HOME LANG LOGNAME NIX_PROFILES NIX_SSL_CERT_FILE PATH PWD SHELL SHLVL SSH_CLIENT SSH_CONNECTION USER XDG_DATA_DIRS XDG_RUNTIME_DIR _ __ETC_PROFILE_NIX_SOURCED
+note .bashrc is read for a command: yes
+## terminals
+ok   terminal: size, TERM, login shell
+ok   terminal modes of the client: [m[K [01;31m[Kerase = ^W[m[K
+ok   resize, with SIGWINCH: [?2004h]0;x17posix@vm: ~[01;32mx17posix@vm[00m:[01;34m~[00m$
+ok   Ctrl-C
+ok   Ctrl-Z
+ok   exit status of the shell: 3
+ok   -tt with a command
+ok   the last output of a terminal, slow reader: 100000
+note echo of one key: median 0.6 ms
+ok   the shell ends with its client: []
+## sftp_commands
+ok   sftp mkdir, cd, put, ln -s, ln, rename, chmod, ls, df: sftp> mkdir d sftp> cd d sftp> pwd Remote working directory: /home/x17posix/d sftp> put small ../d/a sftp> ln -s a link sftp> ln a hard sftp> rename a b sftp> chmod 640 b sftp> ls -l b -rw-r----- ? 30034 30034 6 Dec 25 20:30 b sft
+ok   sftp rename onto a file
+ok   sftp: a file that is not there: File "/home/x17posix/nothing" not found.
+ok   sftp: a file that is not allowed: remote open "/etc/shadow": Permission denied
+ok   sftp rm, rmdir: Can't ls: "/home/x17posix/d" not found
+ok   scp to ~, from outside the home, and refused: /opt/x17/openssh/scp: failed to upload file small to /etc/no
+ok   scp -3
+## many_files
+ok   scp -rp, 2006 files, modes, times, odd names: up 5.6 s, down 4.4 s
+ok   scp -O -rp, 2006 files, modes, times, odd names: up 2.5 s, down 1.8 s
+ok   sftp put -rp
+## big_files
+ok   scp up, 128 MiB: 105 MiB/s
+ok   scp down, 128 MiB: 133 MiB/s
+ok   scp -O up, 128 MiB: 127 MiB/s
+ok   scp -O down, 128 MiB: 98 MiB/s
+ok   sftp up, 128 MiB: 105 MiB/s
+ok   sftp down, 128 MiB: 84 MiB/s
+ok   ssh cat up, 128 MiB: 138 MiB/s
+ok   ssh cat down, 128 MiB: 118 MiB/s
+ok   sftp reput
+## rekeying
+ok   new keys by the client, up: 9 exchanges 0
+ok   new keys by the client, down: 8 exchanges 0
+ok   new keys by the client, 4 channels both ways
+ok   new keys by the server, up: 8 exchanges 0
+ok   new keys by the server, down: 8 exchanges 0
+ok   new keys by the server, 4 channels both ways
+## forwarding
+note IPv6: not on this machine
+ok   -L to localhost:47180: x17posix
+ok   -L to 127.0.0.1:47180: x17posix
+ok   -L to 0.0.0.0:47183: x17posix
+ok   -L to 127.0.0.2:47184: x17posix
+ok   -L to x17-loopback:47180: x17posix
+ok   -L to another account's listener: open failed: administratively prohibited: Administratively prohibited
+ok   -L to the address of the host:47183: open failed: administratively prohibited: Administratively prohibited
+ok   -L to 169.254.169.254:80: open failed: administratively prohibited: Administratively prohibited
+ok   -L to example.com:80: open failed: administratively prohibited: Administratively prohibited
+ok   -L to 127.0.0.1:47199: open failed: administratively prohibited: Administratively prohibited
+ok   the connection stays after a refusal
+ok   -D reaches the session only: x17posix 0 97
+ok   -W, with the end of each direction: ri, 25 Dec 2026 20:31:50 GMT x17posix
+ok   -L to a Unix socket is refused: [b'open failed: administratively prohibited: Administratively prohibited']
+ok   -R is refused: Error: remote port forwarding failed for listen port 47192
+ok   -R without ExitOnForwardFailure: Warning: remote port forwarding failed for listen port 47192
+ok   -R of a Unix socket is refused: Error: remote port forwarding failed for listen path /tmp/x17r.sock
+ok   -L while it is switched off: open failed: administratively prohibited: Administratively prohibited
+note events: ['event refused ssh.channel_refused direct-tcpip permission denied']
+## refused_requests
+ok   -X is refused, the command runs: Warning: untrusted X11 forwarding setup failed: xauth key data not generated
+ok   a variable of the client is refused
+ok   an unknown subsystem: subsystem request failed on channel 0
+ok   GSSAPI delegation is never asked
+ok   -A while it is off: none Could not open a connection to your authentication agent.
+ok   -A while it is on: list and sign: srwxr-xr-x 256 SHA256:xzcFJGJWBgRMtAmFchu1pbTEWCRWBIeRhu/ZonLGGUE x17ana@vm (ED25519) signed none
+ok   without -A nothing is forwarded
+ok   nothing is left in the runtime directory: []
+note events of one plain command: ['event connected SSH-2.0-OpenSSH_10.6', 'event refused ssh.channel_refused env "LANG"', 'event closed early eof']
+## identity
+ok   another user name: Received disconnect from UNKNOWN port 65535:14: Too many authentication attempts Disconnected from UNKNOWN port 65535
+ok   the name in capitals: Disconnected from UNKNOWN port 65535
+ok   another name with a key and a certificate: Disconnected from UNKNOWN port 65535
+note methods offered then: [b'']
+note the way in: [b'Authenticated to ALIAS (via proxy) using "none".']
+ok   a key in authorized_keys of the home is not used: status 0
+ok   a wrong host key: Host key verification failed.
+ok   it ends before the sign-in
+ok   an unknown host key: Host key verification failed.
+ok   a new generation, no question
+ok   one line for the alias
+ok   the client key has the mode 0600
+## channels
+ok   10 programs at once on one connection
+ok   60 more, one after the other
+ok   channel 33 of 32: mux_client_request_session: session request failed: Session open refused by peer Connection closed by UNKNOWN port 65535
+ok   and one after the others ended
+FAIL another channel beside input that nobody reads: timeout after 9.0 s
+ok   another channel beside output that nobody takes: 0 after 0.0 s
+## cuts
+ok   ssh ends when its way is cut: 255
+ok   and the programs of its terminal: []
+ok   a copy that is cut: []
+ok   a program that ignores the end goes on
+ok   the next connection
+ok   nothing is left in the runtime directory: []
+ok   the end of the server ends ssh: 0.0 s
+## limits
+ok   silence before the sign-in: closed after 3.0 s
+ok   silence after the version: closed after 3.0 s
+ok   idle, with keep-alives of the client: 4.0 s Disconnected from UNKNOWN port 65535
+ok   not idle while it prints
+ok   other methods for the right name: password refused, offered ['none']; publickey AuthenticationException; closed
+ok   failed attempts on one connection: closed at attempt 2
+ok   channel tun@openssh.com is refused: ChannelException(3, 'Unknown channel type')
+ok   channel x11 is refused: ChannelException(1, 'Administratively prohibited')
+ok   channel forwarded-tcpip is refused: ChannelException(1, 'Administratively prohibited')
+ok   channel auth-agent@openssh.com is refused: ChannelException(1, 'Administratively prohibited')
+ok   channel made-up@example.com is refused: ChannelException(3, 'Unknown channel type')
+ok   an unknown channel request is refused: ChannelException(1, 'Administratively prohibited')
+ok   an unknown global request is refused
+ok   the connection goes on after all of these
+note a message above the agreed size: 200000 bytes of 32768: the connection goes on
+note a client that ignores the window: sent 8 MiB, connection open
+ok   a packet that says it has 2 GB: closed after 0.0 s
+## missing_program
+# 114 ok, 2 failed

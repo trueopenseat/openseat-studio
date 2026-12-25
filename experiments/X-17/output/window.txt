@@ -1,0 +1,5 @@
+agent: the agent holds 7 MiB, the agreed window is 2048 KiB
+stopped by OSError
+agent: after 7 MiB sent the agent holds 7 MiB, the connection is open
+agent-next: the agent holds 6 MiB, the agreed window is 2048 KiB
+agent-next: after 256 MiB sent the agent holds 9 MiB, the connection is open

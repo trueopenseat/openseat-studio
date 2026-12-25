@@ -1,0 +1,40 @@
+# The same programs over the newest russh. It cannot be a second dependency of
+# the package above: the two want different versions of ssh-key 0.7.
+[package]
+name = "session-ssh"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lib]
+path = "../src/lib.rs"
+test = false
+[[bin]]
+name = "agent-next"
+path = "../src/bin/agent.rs"
+
+[dependencies]
+openseat-studio-agent = { path = "../../../crates/openseat-studio-agent", default-features = false }
+openseat-studio-types = { path = "../../../crates/openseat-studio-types" }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+getrandom = { version = "0.3", features = ["std"] }
+pty-process = { version = "0.5", features = ["async"] }
+russh = { version = "=0.67.1", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem"] }
+russh-sftp = { version = "4.0", features = ["raw-string"] }
+rustix = { version = "1", features = ["fs", "process", "pty", "termios"] }
+serde_json = "1"
+tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+[profile.dev]
+opt-level = 1
+debug = 0
+incremental = false
+[profile.dev.package."*"]
+opt-level = 3

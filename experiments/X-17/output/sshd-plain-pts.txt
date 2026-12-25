@@ -1,0 +1,13 @@
+# server form sshd, client OpenSSH_9.6p1 Ubuntu-3ubuntu13.20, OpenSSL 3.0.13 30 Jan 2024
+## terminals
+FAIL terminal: size, TERM, login shell: client_loop: send disconnect: Broken pipe
+FAIL terminal modes of the client: ho T=$TERM $SSH_TTY; shopt login_shell; tty stty -a | grep -o 'erase = [^;]*'
+FAIL resize, with SIGWINCH: ho T=$TERM $SSH_TTY; shopt login_shell; tty stty -a | grep -o 'erase = [^;]*'
+FAIL Ctrl-C
+FAIL Ctrl-Z
+FAIL exit status of the shell: 255
+FAIL -tt with a command
+FAIL the last output of a terminal, slow reader
+note echo of one key: median 0.0 ms
+ok   the shell ends with its client: []
+# 1 ok, 8 failed
