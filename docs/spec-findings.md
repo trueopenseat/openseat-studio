@@ -85,3 +85,14 @@ takes. An entry goes when the specification says the same as the code.
 | 77 | SIGN-15, `role.assigned` | Which refused requesters get an event without a subject is open to two readings. | An administrator whose sign-in is too old or who sent a token is named with the subject; anybody else is not. |
 | 78 | SIGN-16, `user.link` | `local` can be linked, but the new identity has no password and no text says how it gets one. | The administrator resets the password. With two local identities the reset takes the older one. |
 | 79 | DATA-05 | The members of an entry of `home_cleanup` have no names. | `backend`, `state`, `deadline`, `volume` and `last_session` with `id` and `ended_at`. |
+| 80 | REQP-04, error catalogue | `agent.stream_refused` answers content requests but has no HTTP status. | 502. |
+| 81 | WSOK-02, AT-PRXY-02-3 | An idle socket is closed with 1001, but the clients of Jupyter never come back after 1000 or 1001 (X-06). | 1012 with the reason `idle`, as for the lifetime and a stop of the Studio. |
+| 82 | WSOK-02 | Close codes of an application, 3000 to 4999, have no place in the list of what is passed on. | The other hop gets 1000 with the cleaned reason. |
+| 83 | WSOK-02 | A ping behind a direction that stands at its bound cannot be answered within 5 s, because it is read only after the messages before it. | The hop that is not read is not counted as lost; the bound of 30 s without a byte ends it. |
+| 84 | WSOK-01, OPER | It is not said what an upgrade gets while the Studio stops. | `agent.not_connected`, 503. Plain requests are still answered. |
+| 85 | OPEN-03, DATA-02 | The count of openings that do not complete needs a search by challenge and the fact of an admission, and the table of the steps has neither. | The count stands in the memory of the process; a restart forgets it. |
+| 86 | ORIG-04 | A target has no greatest length. | 16 KiB; a longer one is `request.invalid`. |
+| 87 | REQP-01, bound of refusals | It is not said whether only unknown handles count. | Every `access.denied` of a session host and of the open page counts, for its source address; an IPv6 source is its /64. |
+| 88 | ORIG-04 | An exchange whose session stopped in between has no answer of its own. | `proxy.handoff_invalid`, like every other failure. |
+| 89 | REQP-01, DATA-02 | A cookie that a stop revoked must still give the refusal of the state, so the cause of the revocation decides, but its words are not fixed. | `stop` and `resume`, constants of the store. |
+| 90 | ORIG-01, stages | The port hosts and the html host are named in stage 1, but what they serve comes later. | They answer `access.denied`; a cookie or a target for them is never made. |
