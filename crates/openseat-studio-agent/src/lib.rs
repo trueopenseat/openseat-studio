@@ -27,6 +27,8 @@ mod hooks;
 #[cfg(feature = "session")]
 mod http;
 #[cfg(feature = "session")]
+pub mod image;
+#[cfg(feature = "session")]
 mod link;
 #[cfg(feature = "session")]
 pub mod logs;

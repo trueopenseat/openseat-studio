@@ -17,9 +17,30 @@ pub struct Judged {
 /// The limits of a profile and the controller that holds each.
 const LIMITS: [(&str, &str); 3] = [("cpu", "cpu"), ("memory", "memory"), ("processes", "pids")];
 
-/// A host without a supported systemd has no backend at all.
+/// What a backend of a kind says about itself where nothing was tried.
+struct Words {
+    identity: &'static str,
+    survives: &'static str,
+    network: &'static str,
+}
+
+const UNITS: Words = Words {
+    identity: "systemd runs the unit as the account that the helper resolved",
+    survives: "the unit depends on no unit of the Studio",
+    network: "a unit has a network namespace of its own where all outbound network is denied",
+};
+
+const CONTAINERS: Words = Words {
+    identity: "rootless Podman runs as the account of the person, and keeps its uid and gid inside",
+    survives: "the container is in a unit of its own, which depends on no unit of the Studio",
+    network: "a container has no network where all outbound network is denied",
+};
+
+/// A host without a supported systemd has no backend at all, and one without
+/// Podman none with containers.
 pub fn judge(
     backend: &str,
+    kind: BackendKind,
     facts: &HostFacts,
     evidence: Option<&Evidence>,
     max_age: Option<units::Duration>,
@@ -37,6 +58,13 @@ pub fn judge(
         )
         .with("backend", backend));
     }
+    let words = match kind {
+        BackendKind::Container => {
+            podman(backend, facts)?;
+            CONTAINERS
+        }
+        _ => UNITS,
+    };
     let controllers: Vec<String> = facts
         .facts
         .get(fact::CONTROLLERS)
@@ -44,25 +72,20 @@ pub fn judge(
         .unwrap_or_default();
     let shown = |attempt: Attempt| {
         evidence
-            .filter(|e| e.backend == backend && e.kind == BackendKind::Systemd)?
+            .filter(|e| e.backend == backend && e.kind == kind)?
             .entries
             .iter()
             .find(|e| e.attempt == attempt)
-            .filter(|e| counts(e, facts, max_age, now))
+            .filter(|e| counts(e, kind, facts, max_age, now))
     };
     let attempts = Attempt::ALL.into_iter();
     let protections: BTreeMap<Protection, ProtectionState> = attempts
         .map(|attempt| {
             let protection = attempt.protection();
             let state = match protection {
-                Protection::DistinctIdentity => derived(
-                    shown(attempt),
-                    "systemd runs the unit as the account that the helper resolved",
-                ),
-                Protection::SurvivesStudioRestart => {
-                    derived(shown(attempt), "the unit depends on no unit of the Studio")
-                }
-                Protection::NetworkPolicy => network(shown(attempt)),
+                Protection::DistinctIdentity => derived(shown(attempt), words.identity),
+                Protection::SurvivesStudioRestart => derived(shown(attempt), words.survives),
+                Protection::NetworkPolicy => network(shown(attempt), words.network),
                 Protection::ResourceLimits => limits(shown(attempt), &controllers),
                 _ => tested(shown(attempt)),
             };
@@ -70,16 +93,42 @@ pub fn judge(
         })
         .collect();
     let capabilities = Capabilities {
-        kind: BackendKind::Systemd,
+        kind,
         protections,
         logs_follow: true,
         events: false,
-        session_network: false,
+        // A container has a loopback of its own.
+        session_network: kind == BackendKind::Container,
     };
     Ok(Judged {
         capabilities,
         controllers,
     })
+}
+
+/// The version of Podman below which nothing was tried.
+const PODMAN: [u32; 3] = [4, 9, 3];
+
+fn podman(backend: &str, facts: &HostFacts) -> Result<()> {
+    let version = text(facts, fact::PODMAN_VERSION);
+    let numbers: Vec<u32> = version
+        .unwrap_or_default()
+        .split(|c: char| !c.is_ascii_digit())
+        .map_while(|n| n.parse().ok())
+        .take(3)
+        .collect();
+    if numbers.as_slice() >= PODMAN.as_slice() {
+        return Ok(());
+    }
+    let found = version.map_or_else(
+        || "This host has no package podman.".to_owned(),
+        |v| format!("This host has {v}."),
+    );
+    Err(Error::new(
+        ErrorCode::LauncherUnavailable,
+        format!("The backend {backend} needs Podman 4.9.3 or later. {found}"),
+    )
+    .with("backend", backend))
 }
 
 impl Judged {
@@ -131,11 +180,12 @@ fn text<'a>(facts: &'a HostFacts, name: &str) -> Option<&'a str> {
 /// operator lets it.
 fn counts(
     entry: &EvidenceEntry,
+    kind: BackendKind,
     facts: &HostFacts,
     max_age: Option<units::Duration>,
     now: Timestamp,
 ) -> bool {
-    let same = fact::JUDGED.iter().all(|name| {
+    let same = fact::judged(kind).iter().all(|name| {
         let now = facts.facts.get(*name).unwrap_or(&Value::Null);
         entry.facts.get(*name).unwrap_or(&Value::Null) == now
     });
@@ -177,17 +227,12 @@ fn derived(entry: Option<&EvidenceEntry>, why: &str) -> ProtectionState {
     }
 }
 
-fn network(entry: Option<&EvidenceEntry>) -> ProtectionState {
+fn network(entry: Option<&EvidenceEntry>, why: &str) -> ProtectionState {
     const DETAIL: &str = "a launch without any outbound network only; an allow-list is missing";
     match entry {
         Some(e) if !e.passed => tested(entry),
         // No attempt raises the state of this protection.
-        _ => state(
-            Established::Derived,
-            "a unit has a network namespace of its own where all outbound network is denied"
-                .to_owned(),
-            DETAIL,
-        ),
+        _ => state(Established::Derived, why.to_owned(), DETAIL),
     }
 }
 
@@ -258,7 +303,15 @@ mod tests {
     /// canary shows.
     #[test]
     fn without_evidence_only_the_facts_speak() {
-        let judged = judge("host", &host(json!({})), None, None, NOW).unwrap();
+        let judged = judge(
+            "host",
+            BackendKind::Systemd,
+            &host(json!({})),
+            None,
+            None,
+            NOW,
+        )
+        .unwrap();
         assert_eq!(
             states(&judged),
             [
@@ -278,7 +331,7 @@ mod tests {
         let passed = evidence(&facts, true);
         let of = |facts: &HostFacts, name: &str, age: Option<u64>| {
             let age = age.map(units::Duration::secs);
-            states(&judge(name, facts, Some(&passed), age, NOW).unwrap())
+            states(&judge(name, BackendKind::Systemd, facts, Some(&passed), age, NOW).unwrap())
         };
         let good = [
             Tested, Tested, Tested, Tested, Tested, Tested, Tested, Tested, Derived,
@@ -302,7 +355,15 @@ mod tests {
     fn a_failed_attempt_is_missing_and_not_unseen() {
         let facts = host(json!({}));
         let failed = evidence(&facts, false);
-        let judged = judge("host", &facts, Some(&failed), None, NOW).unwrap();
+        let judged = judge(
+            "host",
+            BackendKind::Systemd,
+            &facts,
+            Some(&failed),
+            None,
+            NOW,
+        )
+        .unwrap();
         for (name, p) in &judged.capabilities.protections {
             assert_eq!(p.established, Missing, "{name}");
             assert!(!p.detail.starts_with("not shown"), "{name}");
@@ -317,7 +378,9 @@ mod tests {
             json!({fact::SYSTEMD_VERSION: null}),
             json!({fact::CGROUP_VERSION: 1}),
         ] {
-            let error = judge("host", &host(change), None, None, NOW).err().unwrap();
+            let error = judge("host", BackendKind::Systemd, &host(change), None, None, NOW)
+                .err()
+                .unwrap();
             assert_eq!(error.code, ErrorCode::LauncherUnavailable);
         }
     }
@@ -330,7 +393,15 @@ mod tests {
         let subject = crate::fake::tests::FakeSubject::new();
         let mut request = crate::conformance::request(&subject, InstallationId::new()).unwrap();
         let facts = host(json!({fact::CONTROLLERS: ["memory", "pids"]}));
-        let judged = judge("host", &facts, Some(&evidence(&facts, true)), None, NOW).unwrap();
+        let judged = judge(
+            "host",
+            BackendKind::Systemd,
+            &facts,
+            Some(&evidence(&facts, true)),
+            None,
+            NOW,
+        )
+        .unwrap();
         let state = &judged.capabilities.protections[&Protection::ResourceLimits];
         assert_eq!(state.established, Partial);
         assert!(state.detail.contains("cpu") && !state.detail.contains("memory"));
@@ -351,12 +422,75 @@ mod tests {
         let subject = crate::fake::tests::FakeSubject::new();
         let mut request = crate::conformance::request(&subject, InstallationId::new()).unwrap();
         let facts = host(json!({}));
-        let judged = judge("host", &facts, Some(&evidence(&facts, true)), None, NOW).unwrap();
+        let judged = judge(
+            "host",
+            BackendKind::Systemd,
+            &facts,
+            Some(&evidence(&facts, true)),
+            None,
+            NOW,
+        )
+        .unwrap();
         request.network = NetworkRule::DenyAll;
         assert!(judged.admit("host", &request).is_ok());
         request.network = NetworkRule::AllowList;
         let refused = judged.admit("host", &request).unwrap_err();
         assert_eq!(refused.code, ErrorCode::LauncherProtectionMissing);
         assert!(refused.message.contains("network_policy"));
+    }
+
+    /// AT-LNCH-07-2, AT-LNCH-04-6: the facts of containers count for them,
+    /// and evidence of the other kind does not.
+    #[test]
+    fn containers_are_judged_by_their_own_facts() {
+        const KIND: BackendKind = BackendKind::Container;
+        let facts = |changes: Value| {
+            let mut all = json!({
+                fact::CONTAINER_MODE: "rootless", fact::PODMAN_VERSION: "4.9.3+ds1-1ubuntu0.2",
+                fact::SUBID_SOURCE: "files", fact::STORAGE_FILESYSTEM: "ext4",
+            });
+            for (name, value) in changes.as_object().unwrap() {
+                all[name] = value.clone();
+            }
+            host(all)
+        };
+        let good = facts(json!({}));
+        let units = evidence(&good, true);
+        let own = Evidence {
+            kind: KIND,
+            ..units.clone()
+        };
+        let of = |facts: &HostFacts, evidence| {
+            judge("host", KIND, facts, Some(evidence), None, NOW).unwrap()
+        };
+        let judged = of(&good, &own);
+        assert!(judged.capabilities.session_network);
+        assert_eq!(states(&judged).iter().filter(|s| **s == Tested).count(), 8);
+        let none = states(&of(&good, &units));
+        assert_eq!(none[1], Missing);
+        for change in [
+            json!({fact::PODMAN_VERSION: "4.9.4"}),
+            json!({fact::SUBID_SOURCE: "sss"}),
+            json!({fact::STORAGE_FILESYSTEM: "xfs"}),
+            json!({fact::CONTAINER_MODE: "other"}),
+        ] {
+            assert_eq!(states(&of(&facts(change.clone()), &own)), none, "{change}");
+        }
+        for version in [json!("4.9.2"), json!("4.9"), json!("3.4.4"), json!(null)] {
+            let facts = facts(json!({fact::PODMAN_VERSION: version}));
+            let error = judge("host", KIND, &facts, Some(&own), None, NOW).err();
+            assert_eq!(
+                error.unwrap().code,
+                ErrorCode::LauncherUnavailable,
+                "{version}"
+            );
+        }
+        for version in ["4.9.3", "4.10.0", "5.4.2-1"] {
+            let facts = facts(json!({fact::PODMAN_VERSION: version}));
+            assert!(
+                judge("host", KIND, &facts, None, None, NOW).is_ok(),
+                "{version}"
+            );
+        }
     }
 }

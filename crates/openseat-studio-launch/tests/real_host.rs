@@ -1,14 +1,17 @@
-//! The conformance suite on a real host: the launcher of systemd, the root
-//! helper in its own unit and two accounts of the host.
+//! The conformance suite on a real host: the launcher of systemd or the one
+//! of containers, the root helper in its own unit and two accounts of the
+//! host. `OPENSEAT_STUDIO_TEST_IMAGE` names an image and chooses containers.
 //!
 //! This runs as the account of the server, the only one that the helper
 //! serves. What only the host can do, such as breaking in as another person,
 //! goes through `sudo`. In the place of the agent stands `stand_in_agent.py`,
-//! which does what the suite asks and leaves a canary to the real agent.
-//! `tests/e2e/launcher.sh` prepares all of this, on a machine that is thrown
-//! away.
+//! which does what the suite asks and leaves a canary to the real agent. In a
+//! container it is the example `stand_in` of the agent. The scripts
+//! `launcher.sh` and `containers.sh` in `tests/e2e` prepare all of this, on a
+//! machine that is thrown away.
 
 use openseat_studio_launch::conformance::{self, Subject, Verdict};
+use openseat_studio_launch::container::ContainerLauncher;
 use openseat_studio_launch::systemd::{HelperClient, SystemdLauncher};
 use openseat_studio_launch::{
     BackendKind, BoxFuture, DynLauncher, ListScope, ObjectRef, Protection,
@@ -19,6 +22,7 @@ use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::helper::{self, Operation, Request};
 use openseat_studio_types::id::{InstallationId, RequestId};
 use openseat_studio_types::identity::PosixIdentity;
+use openseat_studio_types::image::ImageRef;
 use openseat_studio_types::launcher::ObjectStatus;
 use openseat_studio_types::names;
 use openseat_studio_types::secret::is_base64url;
@@ -86,9 +90,17 @@ fn account(variable: &str) -> PosixIdentity {
     }
 }
 
+/// The image of the sessions, where they are containers.
+fn image() -> Option<String> {
+    let name = std::env::var("OPENSEAT_STUDIO_TEST_IMAGE").ok();
+    name.filter(|n| !n.is_empty())
+}
+
 struct Host {
     a: PosixIdentity,
     b: PosixIdentity,
+    /// The sessions are containers of it.
+    image: Option<String>,
 }
 
 impl Host {
@@ -97,6 +109,7 @@ impl Host {
         Self {
             a: account("OPENSEAT_STUDIO_TEST_ACCOUNT_A"),
             b: account("OPENSEAT_STUDIO_TEST_ACCOUNT_B"),
+            image: image(),
         }
     }
 
@@ -106,20 +119,65 @@ impl Host {
         let launcher = host.launcher(InstallationId::new());
         let limit = Instant::now() + Duration::from_secs(120);
         launcher.check(limit).await.unwrap();
+        host.bring().await;
         host
+    }
+
+    /// A first copy of an image takes longer than a start has here.
+    async fn bring(&self) {
+        let Some(image) = &self.image else { return };
+        let helper = HelperClient::new(names::HELPER_SOCKET.into());
+        let end = Instant::now() + Duration::from_secs(900);
+        for who in [&self.a, &self.b] {
+            loop {
+                let ask = helper::PullImage {
+                    backend: BACKEND.into(),
+                    container_mode: Default::default(),
+                    user_name: who.name.clone(),
+                    image: ImageRef::parse(image).unwrap(),
+                    container_uid: None,
+                    container_gid: None,
+                };
+                let limit = Instant::now() + Duration::from_secs(12);
+                let answer = helper.call(ask, limit, ErrorCode::LauncherUnavailable);
+                match answer.await.unwrap() {
+                    pull if pull.state == helper::ImageState::Present => break,
+                    pull => assert_eq!(pull.reason, None),
+                }
+                assert!(Instant::now() < end, "the image does not come");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
     }
 
     fn dir(name: &ObjectName) -> String {
         names::session_runtime_dir(name).display().to_string()
     }
 
+    fn unit(name: &ObjectName) -> String {
+        match image() {
+            None => names::session_unit(name),
+            Some(_) => names::container_unit(name),
+        }
+    }
+
     /// The property of a session unit, as systemd itself tells it.
     fn show(object: &ObjectRef, property: &str) -> String {
-        let unit = names::session_unit(&object.name);
+        let unit = Self::unit(&object.name);
         let shown = Command::new("systemctl")
             .args(["show", "-P", property, &unit])
             .output();
         text(&shown.unwrap())
+    }
+
+    /// The agent, as the host sees it.
+    fn pid(object: &ObjectRef) -> String {
+        if image().is_none() {
+            return Self::show(object, "MainPID");
+        }
+        let group = format!("{}/libpod-payload-{}", group(object), object.nonce);
+        let script = "head -n 1 \"/sys/fs/cgroup$1/cgroup.procs\" || true";
+        as_root(script, &[&group]).unwrap()
     }
 
     /// Lets the stand-in do something and waits until it has.
@@ -147,7 +205,7 @@ impl Host {
 
     fn attempted(&self, protection: Protection, session: &ObjectRef) -> Result<bool> {
         let dir = Self::dir(&session.name);
-        let pid = Self::show(session, "MainPID");
+        let pid = Self::pid(session);
         let b = &self.b;
         match protection {
             Protection::CredentialPrivacy => {
@@ -164,7 +222,11 @@ impl Host {
                     numbers.sort_unstable();
                     numbers
                 };
-                let mut groups = self.a.groups.clone();
+                let mut groups = match self.image {
+                    None => self.a.groups.clone(),
+                    // The others are not carried into a container.
+                    Some(_) => vec![self.a.gid],
+                };
                 groups.sort_unstable();
                 Ok(of("Uid:") == [self.a.uid; 4]
                     && of("Gid:") == [self.a.gid; 4]
@@ -198,7 +260,7 @@ s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])' \"$1\"";
                     return Ok(false);
                 };
                 let ended = Self::tell(session, &format!("fill {}", limit * 2), true)?;
-                let alive = Self::show(session, "MainPID") == pid;
+                let alive = Self::pid(session) == pid;
                 Ok(ended == "killed" && alive)
             }
             Protection::SurvivesStudioRestart => {
@@ -207,7 +269,7 @@ s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])' \"$1\"";
                      systemctl try-restart openseat-studio.service",
                     &[],
                 )?;
-                Ok(Self::show(session, "MainPID") == pid && pid != "0")
+                Ok(Self::pid(session) == pid && !["", "0"].contains(&pid.as_str()))
             }
             _ => Err(failed("no attempt is known")),
         }
@@ -224,18 +286,30 @@ fn done<T: Send + 'static>(value: Result<T>) -> BoxFuture<'static, Result<T>> {
 
 impl Subject for Host {
     fn launcher(&self, installation: InstallationId) -> Arc<dyn DynLauncher> {
-        Arc::new(SystemdLauncher::new(
+        let units = SystemdLauncher::new(
             self.backend(),
             installation,
             HelperClient::new(names::HELPER_SOCKET.into()),
             AGENT_SOCKET.into(),
-        ))
+        );
+        match self.image {
+            None => Arc::new(units),
+            Some(_) => Arc::new(ContainerLauncher::over(units)),
+        }
+    }
+
+    fn base(&self) -> String {
+        self.image.clone().unwrap_or_else(|| "host".to_owned())
     }
 
     fn backend(&self) -> Backend {
+        let kind = match self.image {
+            None => BackendKind::Systemd,
+            Some(_) => BackendKind::Container,
+        };
         Backend {
             canary_users: Some((self.a.name.clone(), self.b.name.clone())),
-            ..conformance::test_backend(BACKEND, BackendKind::Systemd)
+            ..conformance::test_backend(BACKEND, kind)
         }
     }
 
@@ -262,7 +336,7 @@ impl Subject for Host {
 
     fn processes<'a>(&'a self, object: &'a ObjectRef) -> BoxFuture<'a, Result<usize>> {
         // By what each process says of itself, whatever became of the unit.
-        let unit = names::session_unit(&object.name);
+        let unit = Self::unit(&object.name);
         let entries = std::fs::read_dir("/proc").into_iter().flatten().flatten();
         let inside = entries.filter(|e| {
             let group = std::fs::read_to_string(e.path().join("cgroup"));
@@ -361,7 +435,7 @@ async fn at_lnch_03_7_no_secret_is_in_sight_of_another_account() {
     assert!(Host::denied(&host.b, "cat \"$1\"", &[&file]).unwrap());
     let modes = as_root("stat -c '%a %U' \"$1\" \"$(dirname \"$1\")\"", &[&file]).unwrap();
     assert_eq!(modes, format!("600 {0}\n700 {0}", host.a.name));
-    let unit = names::session_unit(&object.name);
+    let unit = Host::unit(&object.name);
     let seen = run_as(
         &host.b.name,
         "systemctl show \"$1\"; systemctl status \"$1\"; systemctl cat \"$1\"; ps axww -o args",
@@ -447,15 +521,15 @@ async fn at_lnch_07_8_the_canary_earns_the_evidence() {
     // The helper keeps one empty directory in each, for what it takes apart.
     let left = "find /run/openseat-studio/canary /run/openseat-studio/s -mindepth 1 ! -name .openseat-studio
                 find /run/openseat-studio -name 'aside-*' -o -name 'user-*' -o -name canary.json
-                systemctl list-units --all --plain --no-legend 'openseat-studio-[sq]-*'
-                cat /proc/[0-9]*/cgroup 2>/dev/null | grep 'openseat-studio-[sq]-' || true";
+                systemctl list-units --all --plain --no-legend 'openseat-studio-[scq]-*'
+                cat /proc/[0-9]*/cgroup 2>/dev/null | grep 'openseat-studio-[scq]-' || true";
     assert_eq!(as_root(left, &[]).unwrap(), "", "something is left");
     let mode = as_root("stat -c '%a %U' \"$1\"", &[&evidence]).unwrap();
     assert_eq!(mode, "644 root");
 
     let request = conformance::request(&host, installation).unwrap();
     let material = conformance::material(&request).unwrap();
-    let start = Operation::StartSession(helper::StartSession {
+    let start = helper::StartSession {
         backend: BACKEND.into(),
         session_id: request.session_id,
         generation: 1,
@@ -476,10 +550,30 @@ async fn at_lnch_07_8_the_canary_earns_the_evidence() {
             handle: material.handle,
         },
         start_mark: request.start_mark,
-    });
+    };
+    let operation = match image() {
+        None => Operation::StartSession(start),
+        Some(image) => Operation::StartContainer(helper::StartContainer {
+            backend: start.backend,
+            container_mode: Default::default(),
+            session_id: start.session_id,
+            generation: 1,
+            object_name: start.object_name,
+            user_name: start.user_name,
+            image: ImageRef::parse(&image).unwrap(),
+            container_uid: None,
+            container_gid: None,
+            profile: start.profile,
+            labels: start.labels,
+            needs_shell: false,
+            network: start.network,
+            start_mark: start.start_mark,
+            bootstrap: start.bootstrap,
+        }),
+    };
     let answer = crafted(&Request {
         id: RequestId::new(),
-        operation: start,
+        operation,
     });
     assert!(
         answer.to_string().contains("\"helper.bad_request\""),
@@ -501,10 +595,14 @@ async fn a_session_that_is_killed_from_outside_is_seen() {
     let material = conformance::material(&request).unwrap();
     let limit = || Instant::now() + Duration::from_secs(60);
     let object = launcher.start(request, material, limit()).await.unwrap();
-    as_root("kill -KILL \"$1\"", &[&Host::show(&object, "MainPID")]).unwrap();
+    as_root("kill -KILL \"$1\"", &[&Host::pid(&object)]).unwrap();
     let end = limit();
     let ended = loop {
         match launcher.status(object.clone()).await.unwrap() {
+            // Podman says a signal as a shell does.
+            ObjectStatus::Exited {
+                code: Some(137), ..
+            } if host.image.is_some() => break Some(9),
             ObjectStatus::Exited { signal, .. } => break signal,
             other => assert!(Instant::now() < end, "it stays {other:?}"),
         }

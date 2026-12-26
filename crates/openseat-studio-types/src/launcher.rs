@@ -416,6 +416,25 @@ impl Labels {
     }
 }
 
+/// Whose rights a container runtime has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerMode {
+    /// Podman runs as the person.
+    #[default]
+    Rootless,
+}
+
+impl ContainerMode {
+    /// The name, as the configuration has it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rootless => "rootless",
+        }
+    }
+}
+
 /// The ids that an image needs its user to have inside the container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -118,6 +118,7 @@ impl Case {
             runtime_dir,
             start_mark: StartMark::random().unwrap(),
             object,
+            container: None,
         };
         Self {
             units: Systemd::default(),

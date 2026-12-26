@@ -60,6 +60,19 @@
 # sessions cannot reach each other. No session starts before that test.
 #canary_user_a = "studio-canary-a"
 #canary_user_b = "studio-canary-b"
+
+# Sessions in containers, by the rootless Podman of each person. Every person
+# needs subordinate ids and a directory of their own below
+# /var/lib/openseat-studio-storage; `check` names what is missing. The base of
+# a preset for such a backend is an image with its registry, such as
+# "registry.example.com/team/ide:1", which has the products of its types.
+# A session in a container does not reach its own host at the main address of
+# that host. Other hosts it reaches.
+#[[backends]]
+#name = "containers"
+#kind = "container"
+#runtime = "podman"
+#container_mode = "rootless"
 #canary_evidence_max_age = "30d"
 
 #[session_types]

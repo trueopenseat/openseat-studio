@@ -115,6 +115,7 @@ impl SystemdLauncher {
             attempts: attempts.collect(),
             profile: smallest(),
             network: NetworkRule::DenyAll,
+            container_mode: self.container_mode,
         };
         let code = ErrorCode::LauncherStartFailed;
         judge(name, self.helper.call(ask, deadline, code).await)

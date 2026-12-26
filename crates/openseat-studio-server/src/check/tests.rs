@@ -84,6 +84,7 @@ fn facts() -> Value {
         "min_uid": 1000, "max_uid": 59999, "pamd_min_uid": 1000, "pamd_max_uid": 59999,
         "canary_user_a": {"account": {"uid": 2001, "gid": 2001, "name": "studio-a"}},
         "canary_user_b": {"account": {"uid": 2002, "gid": 2002, "name": "studio-b"}},
+        "linger": {"accounts": [], "may": false},
     })
 }
 
@@ -994,6 +995,26 @@ async fn each_fact_of_the_host_has_its_probe() {
         ("min_uid", json!(0), "CHK-HOST-13", Problem),
         ("max_uid", json!(2000), "CHK-HOST-13", Warning),
         ("pamd_max_uid", json!(2_000_199_999), "CHK-HOST-13", Warning),
+        ("linger", Value::Null, "CHK-HOST-15", NotAttempted),
+        // AT-LNCH-03-8: never a problem.
+        (
+            "linger",
+            json!({"accounts": ["ana"], "may": false}),
+            "CHK-HOST-15",
+            Warning,
+        ),
+        (
+            "linger",
+            json!({"accounts": [], "may": true}),
+            "CHK-HOST-15",
+            Warning,
+        ),
+        (
+            "linger",
+            json!({"accounts": [], "may": null}),
+            "CHK-HOST-15",
+            Warning,
+        ),
         (
             "canary_user_b",
             json!({"refused": "identity.no_account", "detail": ""}),
@@ -1044,7 +1065,7 @@ async fn another_account_learns_that_it_may_not_ask() {
     // The PAM broker answers root as well.
     let sign_in = bad.extract_if(.., |id| *id == "CHK-SIGN-03").count();
     assert_eq!(sign_in, usize::from(host.around.uid != 0));
-    assert_eq!(bad.len(), 8, "{bad:?}");
+    assert_eq!(bad.len(), 9, "{bad:?}");
     assert!(bad.iter().all(|id| id.starts_with("CHK-HOST-")));
     let fix = report.probe("CHK-HOST-02").fix.as_deref().unwrap();
     assert!(fix.contains("root") && fix.contains(PRODUCT));
@@ -1064,7 +1085,7 @@ async fn the_socket_of_the_helper_is_private() {
     assert_eq!(report.to_fix(), ["CHK-HOST-01"]);
     std::fs::remove_file(&socket).unwrap();
     let report = host.report(OPEN_CONTENT, "").await;
-    assert_eq!(report.to_fix().len(), 8);
+    assert_eq!(report.to_fix().len(), 9);
 }
 
 #[test]

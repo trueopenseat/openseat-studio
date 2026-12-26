@@ -351,6 +351,56 @@ pub fn make_runtime_dir(dir: &Path, owner: &PosixIdentity) -> Result<()> {
     make().map_err(|e: Fault| e.into_error(ErrorCode::LauncherStartFailed))
 }
 
+/// Makes a directory in a fresh runtime directory, for the same account.
+pub fn make_inner_dir(dir: &Path, name: &str, owner: &PosixIdentity) -> Result<()> {
+    let make = || {
+        let (open, _) = open_runtime_dir(dir)?;
+        let name = OsStr::new(name);
+        rustix::fs::mkdirat(&open, name, Mode::RWXU).map_err(|e| failed("make", name, e))?;
+        let inner = open_theirs(&open, name)?;
+        give(&inner, name, (owner.uid, owner.gid), 0o700)
+    };
+    make().map_err(|e: Fault| e.into_error(ErrorCode::LauncherStartFailed))
+}
+
+/// Whether an account can come to a directory: each directory above it has
+/// to let the account through. One with an access list of its own is left to
+/// the kernel, and one that cannot be looked at too.
+pub fn check_way(to: &Path, who: &PosixIdentity) -> Result<()> {
+    for dir in to.ancestors().skip(1) {
+        let Ok(found) = std::fs::metadata(dir) else {
+            continue;
+        };
+        if lets_through(&found, who) || has_access_list(dir) {
+            continue;
+        }
+        let dir = dir.display().to_string();
+        return Err(Error::new(
+            ErrorCode::LauncherStartFailed,
+            format!("The account {} cannot pass through {dir}.", who.name),
+        )
+        .with("path", dir));
+    }
+    Ok(())
+}
+
+fn lets_through(dir: &std::fs::Metadata, who: &PosixIdentity) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let bit = if dir.uid() == who.uid {
+        0o100
+    } else if dir.gid() == who.gid || who.groups.contains(&dir.gid()) {
+        0o010
+    } else {
+        0o001
+    };
+    dir.mode() & bit != 0
+}
+
+fn has_access_list(dir: &Path) -> bool {
+    let mut some = [0_u8; 0];
+    rustix::fs::getxattr(dir, "system.posix_acl_access", &mut some).is_ok_and(|size| size > 0)
+}
+
 /// Writes the bootstrap file, or replaces it. The directory has to belong to
 /// the account and nobody else. Without the directory it is
 /// [`Placement::Absent`].

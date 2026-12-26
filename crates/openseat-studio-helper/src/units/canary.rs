@@ -6,7 +6,8 @@
 //! with [`QUERY`]; its exit status is the answer.
 
 use super::bus::{Phase, Refusal};
-use super::host::{Host, Query, RUN_ROOT, blocking, clear_aside, processes, set_aside};
+use super::containers::{ContainerSpec, Engine, Root};
+use super::host::{Host, Query, RUN_ROOT, blocking, clear_aside, group_of, processes, set_aside};
 use super::remove::open_from_parent;
 use super::{UnitSpec, evidence};
 use crate::files;
@@ -15,18 +16,25 @@ use openseat_studio_types::agent::{
 };
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::Handle;
-use openseat_studio_types::helper::{Attempt, AttemptOutcome, Attempted, Attempts, Probe};
+use openseat_studio_types::helper::{
+    Attempt, AttemptOutcome, Attempted, Attempts, HostFacts, Probe,
+};
 use openseat_studio_types::id::{RequestId, SessionId};
 use openseat_studio_types::identity::PosixIdentity;
-use openseat_studio_types::launcher::{Labels, NetworkRule, ObjectRef, ProbeReason, StartMark};
+use openseat_studio_types::launcher::{
+    BackendKind, Labels, NetworkRule, ObjectRef, ProbeReason, StartMark,
+};
 use openseat_studio_types::names;
 use rustix::fs::{FileType, OFlags};
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The empty root of a canary in a container, in its scratch directory.
+const ROOT: &str = "root";
 /// The first argument of the program as a query.
 pub const QUERY: &str = "canary-query";
 /// The exit status of a query that got through.
@@ -75,9 +83,81 @@ pub fn query(arguments: &[String]) -> Option<ExitCode> {
 /// What was seen of one attempt: held off, or why not.
 type Seen = std::result::Result<String, String>;
 
+/// Where a canary runs. It takes the way of a session of the same backend.
+pub(crate) enum Place {
+    /// A unit of the host.
+    Units(Arc<Host>),
+    /// A container.
+    Containers(Arc<Engine>),
+}
+
+impl Place {
+    fn host(&self) -> &Host {
+        match self {
+            Self::Units(host) => host,
+            Self::Containers(engine) => &engine.host,
+        }
+    }
+
+    const fn kind(&self) -> BackendKind {
+        match self {
+            Self::Units(_) => BackendKind::Systemd,
+            Self::Containers(_) => BackendKind::Container,
+        }
+    }
+
+    async fn facts(&self) -> Result<HostFacts> {
+        match self {
+            Self::Units(host) => host.facts().await,
+            Self::Containers(engine) => engine.facts().await,
+        }
+    }
+
+    async fn start(&self, spec: &UnitSpec, limit: Instant) -> Result<ObjectRef> {
+        match self {
+            Self::Units(host) => host.start(spec, limit).await,
+            Self::Containers(engine) => engine.start(spec, limit).await,
+        }
+    }
+
+    async fn stop(&self, object: &ObjectRef, limit: Instant) -> Result<()> {
+        match self {
+            Self::Units(host) => host.stop(object, STOP_GRACE, limit).await,
+            Self::Containers(engine) => engine.stop(object, STOP_GRACE, limit).await,
+        }
+        .map(drop)
+    }
+
+    async fn delete(&self, object: &ObjectRef, limit: Instant) -> Result<()> {
+        match self {
+            Self::Units(host) => host.delete(object, limit).await,
+            Self::Containers(engine) => engine.delete(object, limit).await,
+        }
+        .map(drop)
+    }
+
+    /// The control group of the canary and a process in it.
+    async fn group(&self, object: &ObjectRef) -> Result<Option<(PathBuf, Option<u32>)>> {
+        let failed = |e: Refusal| e.into_error(ErrorCode::LauncherStartFailed);
+        match self {
+            Self::Units(host) => {
+                let unit = host.incarnation(object).await.map_err(failed)?;
+                Ok(unit.map(|u| (group_of(&u).unwrap_or_default(), u.main_pid())))
+            }
+            Self::Containers(engine) => {
+                let group = engine.group(object).await.map_err(failed)?;
+                Ok(group.map(|group| {
+                    let first = processes(&group).first().copied();
+                    (group, first)
+                }))
+            }
+        }
+    }
+}
+
 /// The parts of a canary that have to go again.
 struct Canary<'a> {
-    host: &'a Host,
+    place: &'a Place,
     request: RequestId,
     queries: u32,
     a: &'a PosixIdentity,
@@ -86,8 +166,8 @@ struct Canary<'a> {
     scratch: [PathBuf; 2],
 }
 
-pub async fn attempt(
-    host: &Host,
+pub(crate) async fn attempt(
+    place: &Place,
     probe: &Probe,
     a: &PosixIdentity,
     b: &PosixIdentity,
@@ -102,7 +182,7 @@ pub async fn attempt(
         ));
     }
     let limit = deadline.checked_sub(CLEAN_UP).unwrap_or(deadline);
-    let facts = host.facts().await?;
+    let facts = place.facts().await?;
     let (handle, other) = (Handle::random()?, Handle::random()?);
     let scratch = [&handle, &other].map(|h| Path::new(names::CANARY_ROOT).join(h.as_str()));
     let object = handle.object_name(1);
@@ -122,6 +202,13 @@ pub async fn attempt(
         },
         network: probe.network,
         start_mark: StartMark::random()?,
+        container: match place {
+            Place::Units(_) => None,
+            Place::Containers(_) => Some(ContainerSpec {
+                root: Root::Empty(scratch[0].join(ROOT)),
+                ids: None,
+            }),
+        },
     };
     // No secret at all: it grants nothing and matches no stored one.
     let launch_token = serde_json::from_value(CANARY_TOKEN.into())
@@ -139,7 +226,7 @@ pub async fn attempt(
         canary_memory_bytes: probe.profile.memory.map(|m| m.get().saturating_mul(2)),
     };
     let mut canary = Canary {
-        host,
+        place,
         request: RequestId::new(),
         queries: 0,
         a,
@@ -161,7 +248,7 @@ pub async fn attempt(
         .iter()
         .map(|attempt| judged(*attempt, &seen))
         .collect();
-    evidence::keep(&probe.backend, &attempts, &facts).await?;
+    evidence::keep(&probe.backend, place.kind(), &attempts, &facts).await?;
     Ok(Attempts { attempts })
 }
 
@@ -176,7 +263,7 @@ fn judged(attempt: Attempt, seen: &[(Attempt, Seen)]) -> Attempted {
                 Attempt::Egress | Attempt::PrivateListenerAttempt => {
                     "only a canary without outbound network has a network of its own to judge"
                 }
-                _ => "a unit has no dependency on the units of the Studio; no attempt is made",
+                _ => "the unit has no dependency on the units of the Studio; no attempt is made",
             }
             .to_owned(),
             Some(ProbeReason::NotApplicable),
@@ -198,31 +285,39 @@ impl Canary<'_> {
             self.b.clone(),
             self.spec.runtime_dir.clone(),
         );
+        let contained = self.spec.container.is_some();
         blocking(move || {
             files::make_runtime_dir(&mine, &a)?;
             files::make_runtime_dir(&theirs, &b)?;
             files::make_runtime_dir(&dir, &a)?;
+            if contained {
+                files::make_inner_dir(&mine, ROOT, &a)?;
+                files::make_inner_dir(&dir, names::XDG_DIR, &a)?;
+            }
             files::place_bootstrap(&dir, &a, &material).map(drop)
         })
         .await?;
-        self.host.start(&self.spec, limit).await
+        self.place.start(&self.spec, limit).await
     }
 
     async fn remove(&self, object: Option<&ObjectRef>, deadline: Instant) -> Result<()> {
         let gone = match object {
-            Some(object) => self.host.delete(object, deadline).await.map(drop),
+            Some(object) => self.place.delete(object, deadline).await,
             None => Ok(()),
         };
         for n in 0..self.queries {
             // One that is still there waits for nobody any more.
-            self.host.discard(&self.query_name(n), deadline).await;
+            self.place
+                .host()
+                .discard(&self.query_name(n), deadline)
+                .await;
         }
         // A directory in use by a unit that did not go stays with it.
         gone?;
         let mut dirs = self.scratch.to_vec();
         dirs.push(self.spec.runtime_dir.clone());
         blocking(move || dirs.iter().try_for_each(|d| set_aside(d))).await?;
-        clear_aside(RUN_ROOT.into(), &self.host.removing).await;
+        clear_aside(RUN_ROOT.into(), &self.place.host().removing).await;
         Ok(())
     }
 
@@ -245,7 +340,7 @@ impl Canary<'_> {
             argv,
         };
         let properties = query.properties(Duration::from_secs(90));
-        let started = self.host.bus.start(&name, &properties).await;
+        let started = self.place.host().bus.start(&name, &properties).await;
         started.map_err(|e| e.into_error(ErrorCode::LauncherStartFailed))?;
         Ok(name)
     }
@@ -256,7 +351,7 @@ impl Canary<'_> {
         let limit = Instant::now() + QUERY_WAIT;
         let what = format!("{} by the account {}", action[0], who.name);
         loop {
-            let unit = self.host.executed(&name, limit).await?;
+            let unit = self.place.host().executed(&name, limit).await?;
             if unit.phase() == Phase::Ended {
                 let (code, _) = unit.ended();
                 return Ok(match code {
@@ -297,7 +392,7 @@ impl Canary<'_> {
         seen.push((Attempt::FsIsolationAttempt, both(there, back)));
 
         let holder = self.ask(&b, &["hold"]).await?;
-        let running = self.host.executed(&holder, limit).await?;
+        let running = self.place.host().executed(&holder, limit).await?;
         let pid = running.main_pid().map(|p| p.to_string());
         let peer = match pid {
             Some(pid) => both(
@@ -318,7 +413,7 @@ impl Canary<'_> {
 
         // Last, because it ends the canary.
         let before = processes(&agent.0).len();
-        let stopped = self.host.stop(object, STOP_GRACE, limit).await;
+        let stopped = self.place.stop(object, limit).await;
         let cleaned = match stopped {
             _ if before < 3 => Err("the canary had no children to end".to_owned()),
             Err(e) => Err(e.message),
@@ -330,18 +425,12 @@ impl Canary<'_> {
 
     /// The control group and the main process of the canary.
     async fn unit(&self, object: &ObjectRef) -> Result<(PathBuf, Option<u32>)> {
-        let failed = |e: Refusal| e.into_error(ErrorCode::LauncherStartFailed);
-        let unit = self.host.incarnation(object).await.map_err(failed)?;
-        let unit = unit.ok_or_else(|| {
+        self.place.group(object).await?.ok_or_else(|| {
             Error::new(
                 ErrorCode::LauncherStartFailed,
                 "The canary ended by itself.",
             )
-        })?;
-        Ok((
-            super::host::group_of(&unit).unwrap_or_default(),
-            unit.main_pid(),
-        ))
+        })
     }
 
     /// Waits for what the canary writes about itself.
@@ -360,12 +449,25 @@ impl Canary<'_> {
         None
     }
 
+    /// A container has the ids of the person and no other group, and a
+    /// runtime directory of its own.
+    fn same_account(&self, report: &CanaryReport) -> Seen {
+        if self.spec.container.is_none() {
+            return same_account(report, self.a, &names::user_runtime_dir(self.a.uid));
+        }
+        let alone = PosixIdentity {
+            groups: Vec::new(),
+            ..self.a.clone()
+        };
+        same_account(report, &alone, &self.spec.runtime_dir.join(names::XDG_DIR))
+    }
+
     fn judge_report(&self, report: Option<&CanaryReport>) -> [(Attempt, Seen); 3] {
         let none = || Err("the canary left no report".to_owned());
         [
             (
                 Attempt::DistinctIdentityAttempt,
-                report.map_or_else(none, |r| same_account(r, self.a)),
+                report.map_or_else(none, |r| self.same_account(r)),
             ),
             (
                 Attempt::ResourceLimitsAttempt,
@@ -410,10 +512,9 @@ fn both(one: Seen, two: Seen) -> Seen {
     }
 }
 
-fn same_account(report: &CanaryReport, who: &PosixIdentity) -> Seen {
+fn same_account(report: &CanaryReport, who: &PosixIdentity, runtime: &Path) -> Seen {
     // The kernel lists the primary group among the others or does not.
     let all = |groups: &[u32], gid| groups.iter().copied().chain([gid]).collect::<BTreeSet<_>>();
-    let runtime = names::user_runtime_dir(who.uid);
     if (report.uid, report.gid) != (who.uid, who.gid) {
         Err(format!(
             "the canary ran as {}:{} and not as {}:{}",
@@ -421,7 +522,7 @@ fn same_account(report: &CanaryReport, who: &PosixIdentity) -> Seen {
         ))
     } else if all(&report.groups, report.gid) != all(&who.groups, who.gid) {
         Err("the canary ran with other groups than the account has".to_owned())
-    } else if report.xdg_runtime_dir.as_deref().map(Path::new) != Some(&runtime) {
+    } else if report.xdg_runtime_dir.as_deref().map(Path::new) != Some(runtime) {
         Err("the canary had another runtime directory than its account".to_owned())
     } else {
         Ok(format!(
@@ -520,7 +621,8 @@ mod tests {
     #[test]
     fn a_canary_with_one_wrong_id_is_not_the_account() {
         let who = spec().identity;
-        assert!(same_account(&report(&who), &who).is_ok());
+        let runtime = names::user_runtime_dir(who.uid);
+        assert!(same_account(&report(&who), &who, &runtime).is_ok());
         for spoil in [
             |r: &mut CanaryReport| r.uid = 0,
             |r: &mut CanaryReport| r.gid = 0,
@@ -530,7 +632,7 @@ mod tests {
         ] {
             let mut wrong = report(&who);
             spoil(&mut wrong);
-            assert!(same_account(&wrong, &who).is_err(), "{wrong:?}");
+            assert!(same_account(&wrong, &who, &runtime).is_err(), "{wrong:?}");
         }
     }
 

@@ -11,7 +11,7 @@ use openseat_studio_types::api::{
 };
 use openseat_studio_types::authz::{Target, authorize};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
-use openseat_studio_types::launcher::Established;
+use openseat_studio_types::launcher::{BackendKind, Established};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -168,9 +168,16 @@ async fn session_type(app: &App, name: &str) -> Result<SessionTypeStatus> {
                         view.detail = why.to_owned();
                     }
                 }
+                // What an image holds is known when a person has it.
+                let has_product = match b.kind {
+                    BackendKind::Container => {
+                        definition.is_some() && app.catalogue.is_served(name, &b.backend)
+                    }
+                    _ => installed,
+                };
                 SessionTypeOnBackend {
                     backend: b.backend,
-                    available: b.available && installed,
+                    available: b.available && has_product,
                     protections: b.protections,
                 }
             })

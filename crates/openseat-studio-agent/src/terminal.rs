@@ -49,11 +49,16 @@ pub(crate) fn is_term(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"+-._".contains(&b))
 }
 
-/// The shell of the person.
+/// The shell of the person, where it is there: an image does not have every
+/// shell of its host.
 pub(crate) fn login_shell() -> PathBuf {
-    std::env::var_os("SHELL")
-        .map(PathBuf::from)
-        .filter(|s| s.is_absolute())
+    let own = std::env::var_os("SHELL").map(PathBuf::from);
+    shell_of(own, |shell| shell.is_file())
+}
+
+fn shell_of(own: Option<PathBuf>, there: impl Fn(&std::path::Path) -> bool) -> PathBuf {
+    own.filter(|s| s.is_absolute() && there(s))
+        .or_else(|| Some(PathBuf::from("/bin/bash")).filter(|s| there(s)))
         .unwrap_or_else(|| "/bin/sh".into())
 }
 
@@ -163,4 +168,26 @@ fn start(rows: u16, cols: u16, term: &str, id: RequestId) -> io::Result<(Termina
         .current_dir(home());
     let shell = first_to_go(|| command.spawn(pts).map_err(io::Error::other))?;
     Ok((Terminal { pty, shell, id }, control))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_that_an_image_does_not_have_is_replaced() {
+        let of = |own: Option<&str>, there: &[&str]| {
+            let found = shell_of(own.map(PathBuf::from), |s| {
+                there.iter().any(|t| s.as_os_str() == *t)
+            });
+            found.display().to_string()
+        };
+        assert_eq!(
+            of(Some("/usr/bin/zsh"), &["/usr/bin/zsh", "/bin/bash"]),
+            "/usr/bin/zsh"
+        );
+        assert_eq!(of(Some("/usr/bin/zsh"), &["/bin/bash"]), "/bin/bash");
+        assert_eq!(of(Some("zsh"), &["zsh"]), "/bin/sh");
+        assert_eq!(of(None, &[]), "/bin/sh");
+    }
 }

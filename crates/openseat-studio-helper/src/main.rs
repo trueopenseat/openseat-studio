@@ -1,7 +1,8 @@
 //! `openseat-studio-helper`, started by its socket.
 
 use openseat_studio_helper::accounts::{self, Accounts, HostAccounts};
-use openseat_studio_helper::{Helper, server, units, units::Systemd};
+use openseat_studio_helper::units::{self, Systemd, containers::Podman};
+use openseat_studio_helper::{Helper, server};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::helper::Policy;
 use openseat_studio_types::names::HELPER_CONFIG_FILE;
@@ -28,7 +29,10 @@ async fn run() -> Result<()> {
                 "helper.toml: the account of peer_user does not exist.",
             )
         })?;
-    let helper = Helper::new(policy, Arc::new(accounts), Arc::new(Systemd::default()));
+    let accounts = Arc::new(accounts);
+    let podman = Podman::new(accounts.clone(), &policy);
+    let helper = Helper::new(policy, accounts, Arc::new(Systemd::default()))
+        .with_containers(Arc::new(podman));
     let no_socket = |why: String| {
         Error::new(
             ErrorCode::InternalUnexpected,

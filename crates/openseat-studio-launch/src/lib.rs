@@ -2,10 +2,11 @@
 //!
 //! The contract, [`Launcher`] with its twin [`DynLauncher`], stands in the
 //! types crate, because the helper and the lifecycle speak its types too.
-//! This crate holds the backends: [`systemd`] in this stage.
+//! This crate holds the backends: [`systemd`] and [`container`].
 
 #![warn(missing_docs)]
 
+pub mod container;
 pub mod systemd;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -37,15 +38,17 @@ impl Backends {
         let mut backends = Self::default();
         for backend in &config.backends {
             let helper = systemd::HelperClient::new(helper_socket.clone());
-            backends.insert(
-                &backend.name,
-                Arc::new(systemd::SystemdLauncher::new(
-                    backend.clone(),
-                    installation,
-                    helper,
-                    config.agent.unix_socket.clone(),
-                )),
+            let units = systemd::SystemdLauncher::new(
+                backend.clone(),
+                installation,
+                helper,
+                config.agent.unix_socket.clone(),
             );
+            let launcher: Arc<dyn DynLauncher> = match backend.kind {
+                BackendKind::Container => Arc::new(container::ContainerLauncher::over(units)),
+                _ => Arc::new(units),
+            };
+            backends.insert(&backend.name, launcher);
         }
         backends
     }

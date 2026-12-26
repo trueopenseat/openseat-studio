@@ -23,6 +23,7 @@ pub mod helper;
 pub mod hooks;
 pub mod id;
 pub mod identity;
+pub mod image;
 pub mod launcher;
 pub mod names;
 #[cfg(feature = "nss")]

@@ -125,7 +125,8 @@ fn look(uid: u32) -> io::Result<HashMap<u64, bool>> {
         .filter(|l| l.uid == uid)
         .map(|l| (l.inode, Held::default()))
         .collect();
-    if let Some(unit) = group_of(Path::new("/proc/self")).filter(|g| g != "/") {
+    let own = group_of(Path::new("/proc/self"));
+    if let Some(unit) = own.and_then(|g| unit_of(g, std::process::id() == 1)) {
         find(uid, &unit, &mut sockets)?;
     }
     // One that nobody was seen to hold is nobody's of this session.
@@ -189,6 +190,18 @@ fn group_of(process: &Path) -> Option<String> {
     Some(group.to_owned())
 }
 
+/// The unit of the session, from the group of the agent. In a container that
+/// is the root, for what is above it cannot be seen. The first process has a
+/// process namespace, and with it a network, of the session alone, so there
+/// every group is the session's. Elsewhere the root says nothing.
+fn unit_of(group: String, is_first: bool) -> Option<String> {
+    match (group.as_str(), is_first) {
+        ("/", true) => Some(String::new()),
+        ("/", false) => None,
+        _ => Some(group),
+    }
+}
+
 /// Whether a group is the unit or below it. A group outside the namespace of
 /// the agent begins with `/..`.
 fn is_below(group: &str, unit: &str) -> bool {
@@ -218,6 +231,17 @@ mod tests {
         ] {
             assert!(!is_below(other, unit), "{other}");
         }
+    }
+
+    #[test]
+    fn in_a_container_every_group_that_is_seen_is_of_the_session() {
+        assert_eq!(unit_of("/".into(), false), None);
+        let unit = unit_of("/".into(), true).unwrap();
+        assert!(is_below("/", &unit));
+        assert!(is_below("/of/a/program", &unit));
+        assert!(!is_below("/../b-g1.service", &unit));
+        let on_host = "/openseat.slice/a-g1.service";
+        assert_eq!(unit_of(on_host.into(), true).as_deref(), Some(on_host));
     }
 
     #[test]

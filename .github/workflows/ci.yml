@@ -207,7 +207,11 @@ jobs:
   # in and work: with real accounts, units and products.
   sessions:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [systemd, container]
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -239,11 +243,27 @@ jobs:
           program=$(cargo test --locked -p openseat-studio-launch --features test-support --test real_host --no-run --message-format=json |
             jq -r 'select(.target.name == "real_host") | .executable // empty')
           cp "$program" "$RUNNER_TEMP/real_host"
+          target="$(uname -m)-unknown-linux-musl"
+          cargo build --locked -p openseat-studio-agent --example stand_in --target "$target"
+          cp "${CARGO_TARGET_DIR:-target}/$target/debug/examples/stand_in" "$RUNNER_TEMP/stand_in"
       - name: Install
         run: sudo apt-get install -y -q --no-install-recommends "$RUNNER_TEMP"/deb/openseat-studio_*.deb
       - name: The launcher and the root helper
+        if: matrix.backend == 'systemd'
         run: sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes tests/e2e/launcher.sh "$RUNNER_TEMP/real_host"
       - name: The way of two persons
+        if: matrix.backend == 'systemd'
         run: sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes tests/e2e/session.sh "$RUNNER_TEMP/products"
       - name: The homes of deleted users
+        if: matrix.backend == 'systemd'
         run: sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes tests/e2e/homes.sh
+      - name: The launcher and the root helper with containers
+        if: matrix.backend == 'container'
+        run: |
+          for name in studio-suite-a studio-suite-b; do sudo useradd --create-home --shell /bin/bash $name; done
+          sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes tests/e2e/containers-host.sh studio-suite-a studio-suite-b
+          sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes tests/e2e/containers.sh \
+            "$RUNNER_TEMP/real_host" "$RUNNER_TEMP/stand_in" 127.0.0.1:5000/studio-test:1
+      - name: The way of two persons in containers
+        if: matrix.backend == 'container'
+        run: sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes tests/e2e/session.sh "$RUNNER_TEMP/products" 127.0.0.1:5000/studio-test:1

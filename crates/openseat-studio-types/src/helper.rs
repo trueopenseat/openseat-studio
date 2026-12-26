@@ -11,9 +11,10 @@ use crate::frame;
 use crate::handle::ObjectName;
 use crate::id::{InstallationId, RequestId, SessionId};
 use crate::identity::Account;
+use crate::image::ImageRef;
 use crate::launcher::{
-    BackendKind, HomeSpec, Labels, Listing, LogStream, NetworkRule, ObjectRef, ObjectStatus,
-    ProbeReason, Protection, StartMark,
+    BackendKind, ContainerMode, HomeSpec, Labels, Listing, LogStream, NetworkRule, ObjectRef,
+    ObjectStatus, ProbeReason, Protection, StartMark,
 };
 use crate::names;
 use crate::secret::{AgentSecretKind, Secret};
@@ -87,8 +88,8 @@ macro_rules! operations {
             pub struct $name { $( pub $field: $ty, )* }
         )*
 
-        /// An operation of the helper. The operations of containers and of
-        /// repository jobs come with their stages.
+        /// An operation of the helper. The operations of repository jobs come
+        /// with their stage.
         #[derive(Clone, Debug, PartialEq, Eq)]
         #[allow(missing_docs)]
         pub enum Operation { $( $name($name), )* }
@@ -183,6 +184,73 @@ operations! {
         tail: Option<u32>,
         cursor: Option<String>,
     };
+    /// Start the container of a session.
+    StartContainer => "start_container", 45, {
+        backend: String,
+        container_mode: ContainerMode,
+        session_id: SessionId,
+        generation: u32,
+        object_name: ObjectName,
+        user_name: String,
+        image: ImageRef,
+        container_uid: Option<u32>,
+        container_gid: Option<u32>,
+        profile: Resources,
+        labels: Labels,
+        needs_shell: bool,
+        network: NetworkRule,
+        start_mark: StartMark,
+        bootstrap: Bootstrap,
+    };
+    /// Bring an image into the storage of an account, or say how far that is.
+    PullImage => "pull_image", 10, {
+        backend: String,
+        container_mode: ContainerMode,
+        user_name: String,
+        image: ImageRef,
+        container_uid: Option<u32>,
+        container_gid: Option<u32>,
+    };
+    /// Stop one incarnation of a container.
+    StopContainer => "stop_container", 40, {
+        backend: String,
+        container_mode: ContainerMode,
+        generation: u32,
+        object_name: ObjectName,
+        nonce: String,
+        grace: Duration,
+    };
+    /// Remove one incarnation of a container.
+    DeleteContainer => "delete_container", 40, {
+        backend: String,
+        container_mode: ContainerMode,
+        generation: u32,
+        object_name: ObjectName,
+        nonce: String,
+    };
+    /// List the containers of an installation.
+    ListContainers => "list_containers", 10, {
+        backend: String,
+        container_mode: ContainerMode,
+        installation_id: InstallationId,
+    };
+    /// The status of one incarnation of a container.
+    ContainerStatus => "container_status", 10, {
+        backend: String,
+        container_mode: ContainerMode,
+        object_name: ObjectName,
+        nonce: String,
+    };
+    /// The output of one incarnation of a container.
+    ContainerLogs => "container_logs", 10, {
+        backend: String,
+        container_mode: ContainerMode,
+        object_name: ObjectName,
+        nonce: String,
+        since: Option<Timestamp>,
+        tail: Option<u32>,
+        cursor: Option<String>,
+    };
     /// Make a home ready.
     PrepareHome => "prepare_home", 30, {
         backend: String,
@@ -204,12 +272,14 @@ operations! {
         attempts: Vec<Attempt>,
         profile: Resources,
         network: NetworkRule,
+        container_mode: Option<ContainerMode>,
     };
     /// Read the facts of the host.
     CheckHost => "check_host", 10, {
         backend: String,
         canary_user_a: Option<String>,
         canary_user_b: Option<String>,
+        container_mode: Option<ContainerMode>,
     };
 }
 
@@ -348,22 +418,55 @@ impl Operation {
                 object(&o.object_name, o.generation)?;
                 user(&o.user_name)?;
                 resources(&o.profile)?;
-                if o.labels.session_id != o.session_id || o.labels.generation != o.generation {
-                    return Err(bad_request("labels"));
-                }
-                if o.network == NetworkRule::AllowList {
-                    return Err(bad_request("network"));
-                }
+                labels(&o.labels, o.session_id, o.generation)?;
+                rule(o.network)?;
                 bootstrap(&o.bootstrap, &o.object_name)
+            }
+            Self::StartContainer(o) => {
+                backend(&o.backend)?;
+                object(&o.object_name, o.generation)?;
+                user(&o.user_name)?;
+                ids(o.container_uid, o.container_gid)?;
+                resources(&o.profile)?;
+                labels(&o.labels, o.session_id, o.generation)?;
+                rule(o.network)?;
+                bootstrap(&o.bootstrap, &o.object_name)
+            }
+            Self::PullImage(o) => {
+                backend(&o.backend)?;
+                user(&o.user_name)?;
+                if o.image.is_id() {
+                    return Err(bad_request("image"));
+                }
+                ids(o.container_uid, o.container_gid)
+            }
+            Self::StopContainer(o) => {
+                backend(&o.backend)?;
+                object(&o.object_name, o.generation)?;
+                nonce(&o.nonce)?;
+                container_id(&o.nonce)?;
+                grace(o.grace)
+            }
+            Self::DeleteContainer(o) => {
+                backend(&o.backend)?;
+                object(&o.object_name, o.generation)?;
+                nonce(&o.nonce)?;
+                container_id(&o.nonce)
+            }
+            Self::ListContainers(o) => backend(&o.backend),
+            Self::ContainerStatus(o) => {
+                backend(&o.backend)?;
+                container_id(&o.nonce)
+            }
+            Self::ContainerLogs(o) => {
+                backend(&o.backend)?;
+                container_id(&o.nonce)
             }
             Self::StopSession(o) => {
                 backend(&o.backend)?;
                 object(&o.object_name, o.generation)?;
                 nonce(&o.nonce)?;
-                if o.grace.millis() > MAX_GRACE_SECS * 1000 {
-                    return Err(bad_request("grace"));
-                }
-                Ok(())
+                grace(o.grace)
             }
             Self::DeleteSession(o) => {
                 backend(&o.backend)?;
@@ -431,6 +534,45 @@ fn nonce(nonce: &str) -> Result<()> {
         .ok_or_else(|| bad_request("nonce"))
 }
 
+/// The nonce of a container is its id. It becomes a part of a path and an
+/// argument, so it has no other form. An empty one asks for whatever has the
+/// name, where that is allowed.
+fn container_id(id: &str) -> Result<()> {
+    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    (id.is_empty() || (id.len() == 64 && id.bytes().all(hex)))
+        .then_some(())
+        .ok_or_else(|| bad_request("nonce"))
+}
+
+fn grace(grace: Duration) -> Result<()> {
+    (grace.millis() <= MAX_GRACE_SECS * 1000)
+        .then_some(())
+        .ok_or_else(|| bad_request("grace"))
+}
+
+fn labels(labels: &Labels, session_id: SessionId, generation: u32) -> Result<()> {
+    (labels.session_id == session_id && labels.generation == generation)
+        .then_some(())
+        .ok_or_else(|| bad_request("labels"))
+}
+
+fn rule(network: NetworkRule) -> Result<()> {
+    (network != NetworkRule::AllowList)
+        .then_some(())
+        .ok_or_else(|| bad_request("network"))
+}
+
+/// The ids of a person inside a container: both or none, and never root's.
+fn ids(uid: Option<u32>, gid: Option<u32>) -> Result<()> {
+    let good = match (uid, gid) {
+        (None, None) => true,
+        (Some(uid), Some(gid)) => uid > 0 && gid > 0 && uid < u32::MAX && gid < u32::MAX,
+        _ => false,
+    };
+    good.then_some(())
+        .ok_or_else(|| bad_request("container_uid"))
+}
+
 fn resources(r: &Resources) -> Result<()> {
     let good =
         r.processes.is_none_or(|n| n >= MIN_PROCESSES) && r.memory.is_none_or(|m| m.get() > 0);
@@ -466,6 +608,29 @@ pub struct Started {
 pub struct Ended {
     pub code: Option<i32>,
     pub signal: Option<i32>,
+}
+
+/// How far an image is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageState {
+    /// A session can start from it.
+    Present,
+    /// A job brings it.
+    Pulling,
+    /// The job ended without it. This is said once, and the next request
+    /// starts another one.
+    Failed,
+}
+
+/// The answer to [`PullImage`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct ImagePull {
+    pub state: ImageState,
+    /// Why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// The answer to [`PlaceBootstrap`].
@@ -575,6 +740,11 @@ pub mod fact {
     /// does not have, null where that is not known.
     pub const TRANSIENT_PROPERTIES: &str = "transient_properties";
 
+    /// Object, for `check` alone: `accounts`, those whose user manager starts
+    /// without a sign-in, and `may`, whether a process of a person can make
+    /// that so without a password, null where polkit was not asked.
+    pub const LINGER: &str = "linger";
+
     /// The oldest systemd on which the session units were tried.
     pub const SYSTEMD_FLOOR: (u32, u32) = (255, 4);
 
@@ -592,15 +762,89 @@ pub mod fact {
         (major, minor) >= SYSTEMD_FLOOR
     }
 
+    /// Text: the mode of the containers. This fact and those below are of a
+    /// backend with containers.
+    pub const CONTAINER_MODE: &str = "container_mode";
+    /// Text: the version of the installed Podman.
+    pub const PODMAN_VERSION: &str = "podman_version";
+    /// Text: where the subordinate ids come from, `files` or `sss`.
+    pub const SUBID_SOURCE: &str = "subid_source";
+    /// Text: the file system of the container storages.
+    pub const STORAGE_FILESYSTEM: &str = "storage_filesystem";
+    /// Object, for `check` alone as those below: a program or a package that
+    /// containers need, by its name, and whether it is there. A program that
+    /// needs rights is there with them or not at all.
+    pub const CONTAINER_TOOLS: &str = "container_tools";
+    /// Bool: whether AppArmor has the profile of Podman, null where that
+    /// cannot be seen.
+    pub const PODMAN_PROFILE: &str = "podman_profile";
+    /// Number: the setting that keeps user namespaces from programs without
+    /// a profile, null where the kernel has none.
+    pub const USERNS_RESTRICTED: &str = "userns_restricted";
+    /// Text: the network backend in the files of the host, null without one.
+    pub const NETWORK_BACKEND: &str = "network_backend";
+    /// Object: `path`, the storage of a person as the files of the host name
+    /// it, and `more`, the list of the further image stores.
+    pub const STORAGE_CONFIG: &str = "storage_config";
+    /// List of [`Containing`](super::Containing), null where the storages
+    /// cannot be listed.
+    pub const CONTAINER_PEOPLE: &str = "container_people";
+
     /// The facts on which evidence rests. When one of them changes, the
     /// evidence counts no more.
-    pub const JUDGED: [&str; 5] = [
-        SYSTEMD_VERSION,
-        BRANCH,
-        CONTROLLERS,
-        AGENT_VERSION,
-        AGENT_FILE,
-    ];
+    #[must_use]
+    pub const fn judged(kind: super::BackendKind) -> &'static [&'static str] {
+        match kind {
+            super::BackendKind::Container => &[
+                SYSTEMD_VERSION,
+                CONTROLLERS,
+                AGENT_VERSION,
+                AGENT_FILE,
+                CONTAINER_MODE,
+                PODMAN_VERSION,
+                SUBID_SOURCE,
+                STORAGE_FILESYSTEM,
+            ],
+            _ => &[
+                SYSTEMD_VERSION,
+                BRANCH,
+                CONTROLLERS,
+                AGENT_VERSION,
+                AGENT_FILE,
+            ],
+        }
+    }
+}
+
+/// What the host has for the containers of one account. A text says what is
+/// wrong, with the repair where there is one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Containing {
+    /// The account.
+    pub name: String,
+    /// Its uid.
+    pub uid: u32,
+    /// Whether it is one of the canary.
+    pub canary: bool,
+    /// Why the account itself cannot be asked.
+    pub refused: Option<String>,
+    /// How many subordinate ids it has from which number on, uids first.
+    pub ranges: Option<[Vec<(u32, u32)>; 2]>,
+    /// What is wrong with them.
+    pub ranges_fault: Option<String>,
+    /// Where its storage is.
+    pub storage: String,
+    /// The file system there, null where it cannot be seen.
+    pub filesystem: Option<String>,
+    /// Whether that kind was tried.
+    pub tried: bool,
+    /// What is wrong with the storage.
+    pub storage_fault: Option<String>,
+    /// Why nothing holds its user namespace for containers.
+    pub holder_fault: Option<String>,
+    /// What is wrong with its Podman, which only an account of the canary is
+    /// asked.
+    pub podman_fault: Option<String>,
 }
 
 /// What the canary showed about one backend of this host (HOST-05). The
@@ -629,7 +873,7 @@ pub struct EvidenceEntry {
     pub detail: String,
     /// When.
     pub at: Timestamp,
-    /// The facts of the host then, by the names of [`fact::JUDGED`].
+    /// The facts of the host then, by the names of [`fact::judged`].
     pub facts: BTreeMap<String, Value>,
 }
 
@@ -668,6 +912,13 @@ calls! {
     ListSessions => Listing,
     SessionStatus => StatusAnswer,
     SessionLogs => Lines,
+    StartContainer => Started,
+    PullImage => ImagePull,
+    StopContainer => Ended,
+    DeleteContainer => Ended,
+    ListContainers => Listing,
+    ContainerStatus => StatusAnswer,
+    ContainerLogs => Lines,
     PrepareHome => HomePrepared,
     RemoveHome => HomeRemoved,
     Probe => Attempts,
@@ -751,8 +1002,6 @@ pub struct Policy {
     pub profile_max_memory: Option<Size>,
     /// The largest process limit of a request.
     pub profile_max_processes: Option<u32>,
-    /// Whether containers may run as root. Nothing uses it before stage 3.
-    pub allow_rootful_containers: bool,
     /// Where homes may be made and removed.
     pub home_roots: Vec<PathBuf>,
     /// Whether a missing home is made.
@@ -773,7 +1022,6 @@ impl Default for Policy {
             profile_max_cpu: None,
             profile_max_memory: None,
             profile_max_processes: None,
-            allow_rootful_containers: false,
             home_roots: vec!["/home".into()],
             create_missing_home: false,
             allow_home_removal: false,
@@ -959,7 +1207,7 @@ mod tests {
             ("protocol_version", json!(2)),
             ("protocol_version", json!(0)),
             ("network", json!("allow_list")),
-            ("op", json!("start_container")),
+            ("op", json!("start_anything")),
             ("profile", json!({"processes": 1})),
             ("profile", json!({"io": 1})),
         ] {
@@ -973,6 +1221,85 @@ mod tests {
         let mut labels = good;
         labels["labels"]["session_id"] = json!(SessionId::new());
         assert_eq!(code(&labels), ErrorCode::HelperBadRequest);
+    }
+
+    fn container() -> StartContainer {
+        let s = start();
+        StartContainer {
+            backend: "box".into(),
+            container_mode: ContainerMode::Rootless,
+            session_id: s.session_id,
+            generation: 1,
+            object_name: s.object_name,
+            user_name: s.user_name,
+            image: ImageRef::parse("registry.example/a:1").unwrap(),
+            container_uid: None,
+            container_gid: None,
+            profile: s.profile,
+            labels: s.labels,
+            needs_shell: false,
+            network: NetworkRule::Default,
+            start_mark: s.start_mark,
+            bootstrap: s.bootstrap,
+        }
+    }
+
+    /// The negative tests of the boundary for containers (HLPR-01, CNTR-01).
+    #[test]
+    fn a_container_carries_no_argument_of_podman() {
+        let good = value(container().into());
+        assert!(Request::decode(good.to_string().as_bytes()).is_ok());
+        for extra in [
+            "uid",
+            "args",
+            "podman_args",
+            "mounts",
+            "env",
+            "user",
+            "entrypoint",
+        ] {
+            let mut bad = good.clone();
+            bad[extra] = json!("--privileged");
+            assert_eq!(code(&bad), ErrorCode::HelperBadRequest, "{extra}");
+        }
+        for missing in ["container_mode", "image", "start_mark", "network"] {
+            let mut bad = good.clone();
+            bad.as_object_mut().unwrap().remove(missing);
+            assert_eq!(code(&bad), ErrorCode::HelperBadRequest, "{missing}");
+        }
+        for (member, wrong) in [
+            ("image", json!("--privileged")),
+            ("image", json!("ubuntu")),
+            ("container_mode", json!("root")),
+            ("container_mode", json!(null)),
+            // One id of the pair, and those of root.
+            ("container_uid", json!(1000)),
+            ("container_gid", json!(1000)),
+        ] {
+            let mut bad = good.clone();
+            bad[member] = wrong.clone();
+            assert_eq!(code(&bad), ErrorCode::HelperBadRequest, "{member} {wrong}");
+        }
+        for (uid, gid, ok) in [(1000, 100, true), (0, 1000, false), (1000, 0, false)] {
+            let mut pair = good.clone();
+            pair["container_uid"] = json!(uid);
+            pair["container_gid"] = json!(gid);
+            let read = Request::decode(pair.to_string().as_bytes());
+            assert_eq!(read.is_ok(), ok, "{uid}:{gid}");
+        }
+        let status = |nonce: &str| {
+            let ask = ContainerStatus {
+                backend: "box".into(),
+                container_mode: ContainerMode::Rootless,
+                object_name: container().object_name,
+                nonce: nonce.into(),
+            };
+            Operation::from(ask).check().is_ok()
+        };
+        assert!(status("") && status(&"a1".repeat(32)));
+        for bad in ["x", "../..", "--all", &"A1".repeat(32), &"a".repeat(65)] {
+            assert!(!status(bad), "{bad}");
+        }
     }
 
     #[test]

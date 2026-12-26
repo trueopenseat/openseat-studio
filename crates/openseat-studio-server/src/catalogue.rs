@@ -22,6 +22,7 @@ use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::id::UserId;
 use openseat_studio_types::identity::{IdentitySource, PosixIdentity};
+use openseat_studio_types::image::ImageRef;
 use openseat_studio_types::launcher::{
     BackendKind, HomeSpec, Plan, Protection, protection_missing,
 };
@@ -279,7 +280,8 @@ impl Catalogue {
     /// Finds out in advance what the first start would have to wait for.
     pub async fn warm(&self) {
         for name in &self.config.session_types {
-            if let Some(Ok(definition)) = self.definitions.get(name.as_str())
+            if self.is_of_host(name)
+                && let Some(Ok(definition)) = self.definitions.get(name.as_str())
                 && let Err(why) = self
                     .installed_patiently(definition)
                     .await
@@ -496,28 +498,31 @@ impl Catalogue {
         if own.is_some_and(|own| own.script.is_some()) && !self.config.scripts_enabled {
             return Err(unavailable("scripts are disabled".into()));
         }
-        // A process backend has the software of its host, under a name.
-        if backend.kind != BackendKind::Systemd || !names::is_entry_name(&preset.base) {
+        if !serves(backend, preset) {
             return Err(unavailable(format!(
                 "the backend {} cannot serve its base",
                 backend.name
             )));
         }
-        let installed = self.products.ask(definition).await;
-        installed.verdict(definition).map_err(|why| {
-            let mut error = unavailable(format!("{why} (base {})", preset.base))
-                .with("product", installed.product(definition))
-                .with("base", preset.base.as_str());
-            if let Installed::OutOfRange { range, found, .. } = &installed {
-                error = error
-                    .with("range", range.as_str())
-                    .with("found", found.as_str());
-            }
-            if matches!(installed, Installed::Unanswered) {
-                error = error.with("undecided", true);
-            }
-            error
-        })?;
+        // What an image holds is not known before the person has it. The
+        // start brings it, and fails where the product is not in it.
+        if backend.kind == BackendKind::Systemd {
+            let installed = self.products.ask(definition).await;
+            installed.verdict(definition).map_err(|why| {
+                let mut error = unavailable(format!("{why} (base {})", preset.base))
+                    .with("product", installed.product(definition))
+                    .with("base", preset.base.as_str());
+                if let Installed::OutOfRange { range, found, .. } = &installed {
+                    error = error
+                        .with("range", range.as_str())
+                        .with("found", found.as_str());
+                }
+                if matches!(installed, Installed::Unanswered) {
+                    error = error.with("undecided", true);
+                }
+                error
+            })?;
+        }
         // The file may have been changed since it was read. The new text is
         // for the next restart, but one that is refused starts nothing.
         if own.is_some() {
@@ -747,7 +752,15 @@ impl Catalogue {
                 title: d.title.clone(),
                 product: d.product.clone(),
                 licence: d.licence().to_owned(),
-                unavailable: self.why_not(d),
+                unavailable: self.why_not(d, |d| {
+                    // An image can have what the host has not.
+                    admitted.iter().any(|p| {
+                        p.session_types.contains(&d.name)
+                            && self.config.backends.iter().any(|b| {
+                                b.kind == BackendKind::Container && may_use(b, who) && serves(b, p)
+                            })
+                    })
+                }),
                 partial_protections: self
                     .config
                     .backends
@@ -834,12 +847,20 @@ impl Catalogue {
     }
 
     /// Why a type cannot be started now, as far as that is known.
-    fn why_not(&self, definition: &Definition) -> Option<String> {
+    /// `in_image` tells whether the person can have the type from an image.
+    fn why_not(
+        &self,
+        definition: &Definition,
+        in_image: impl Fn(&Definition) -> bool,
+    ) -> Option<String> {
         let own = self.found.types.get(&definition.name);
         if own.is_some_and(|own| own.script.is_some()) && !self.config.scripts_enabled {
             return Some("scripts are disabled".to_owned());
         }
-        let installed = self.products.last(definition)?;
+        let installed = self
+            .products
+            .last(definition)
+            .filter(|_| !in_image(definition))?;
         installed.verdict(definition).err()
     }
 
@@ -849,12 +870,48 @@ impl Catalogue {
         self.config.session_types.iter().any(|t| t == name)
     }
 
+    /// Whether sessions of the type have the product of the host: with a
+    /// process backend, unless every preset with the type names an image.
+    #[must_use]
+    pub fn is_of_host(&self, session_type: &str) -> bool {
+        let mut offers = self.offers(session_type).peekable();
+        self.config
+            .backends
+            .iter()
+            .any(|b| b.kind == BackendKind::Systemd)
+            && (offers.peek().is_none() || offers.any(|p| names::is_entry_name(&p.base)))
+    }
+
+    /// Whether some preset with the type has a base for the backend.
+    #[must_use]
+    pub fn is_served(&self, session_type: &str, backend: &str) -> bool {
+        let backend = self.config.backends.iter().find(|b| b.name == backend);
+        backend.is_some_and(|b| self.offers(session_type).any(|p| serves(b, p)))
+    }
+
+    fn offers<'c>(&'c self, session_type: &'c str) -> impl Iterator<Item = &'c Preset> {
+        let presets = self.config.presets.iter();
+        presets.filter(move |p| p.session_types.iter().any(|t| t == session_type))
+    }
+
     fn preset(&self, name: &str) -> Option<&Preset> {
         self.config.presets.iter().find(|p| p.name == name)
     }
 
     fn profile(&self, name: &str) -> Option<&ResourceProfile> {
         self.config.profiles.iter().find(|p| p.name == name)
+    }
+}
+
+/// Whether a backend can start from the base of a preset: a process backend
+/// has the software of its host, under a name, and one with containers an
+/// image.
+#[must_use]
+pub fn serves(backend: &Backend, preset: &Preset) -> bool {
+    match backend.kind {
+        BackendKind::Systemd => names::is_entry_name(&preset.base),
+        BackendKind::Container => ImageRef::parse(&preset.base).is_some(),
+        _ => false,
     }
 }
 

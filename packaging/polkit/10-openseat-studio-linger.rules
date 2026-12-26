@@ -1,0 +1,11 @@
+// Nobody switches on lingering for their own account: a program that a
+// session left in the home would then run at each boot, outside every
+// session. Root still can, for anybody: loginctl enable-linger NAME.
+//
+// An administrator who wants it otherwise returns another result from a file
+// of the same name, or of an earlier one, in /etc/polkit-1/rules.d.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.login1.set-self-linger") {
+        return polkit.Result.NO;
+    }
+});

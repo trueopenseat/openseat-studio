@@ -25,6 +25,7 @@ ORIGIN = f"https://{HOST}:{PORT}"
 TRUST = ssl.create_default_context(cafile=sys.argv[1])
 PASSWORD = "four ordinary words here"
 SERVER, HELPER = "openseat-studio.service", "openseat-studio-helper.service"
+CONTAINERS = os.environ["KIND"] == "container"
 DATABASE = "file:/var/lib/openseat-studio/studio.db"
 
 
@@ -37,7 +38,7 @@ def check(what, holds):
         raise SystemExit(f"FAILED: {what}")
 
 
-def until(what, ready, seconds=180):
+def until(what, ready, seconds=2400 if CONTAINERS else 180):
     end = time.monotonic() + seconds
     while True:
         found = ready()
@@ -210,11 +211,11 @@ class Browser:
 
 
 class Session:
-    def __init__(self, browser, kind):
+    def __init__(self, browser, kind, preset="standard"):
         self.browser = browser
         body = {
             "session_type": kind,
-            "environment": {"kind": "preset", "name": "standard"},
+            "environment": {"kind": "preset", "name": preset},
             "resource_profile": "small",
         }
 
@@ -235,7 +236,8 @@ class Session:
 
     @property
     def unit(self):
-        return f"openseat-studio-s-{self.handle}-g{self.generation}.service"
+        letter = "c" if CONTAINERS else "s"
+        return f"openseat-studio-{letter}-{self.handle}-g{self.generation}.service"
 
     @property
     def dir(self):
@@ -289,18 +291,25 @@ class Session:
             except FileNotFoundError:
                 pass
         check("the processes have sockets", mine)
-        # Other than that of the host with a network of its own.
+        # A container has a network of its own beside that of the host.
+        networks = {}
+        for pid in self.processes():
+            try:
+                networks[os.readlink(f"/proc/{pid}/ns/net")] = pid
+            except FileNotFoundError:
+                pass
+        check(f"its networks: {networks}", len(networks) == (2 if CONTAINERS else 1))
         found = []
-        pid = self.processes()[0]
-        for table in ("tcp", "tcp6"):
-            for line in pathlib.Path(f"/proc/{pid}/net/{table}").read_text().splitlines()[1:]:
+        for pid in networks.values():
+            for table in ("tcp", "tcp6"):
+                for line in pathlib.Path(f"/proc/{pid}/net/{table}").read_text().splitlines()[1:]:
+                    parts = line.split()
+                    if parts[3] == "0A" and parts[9] in mine:
+                        found.append(f"{table} {parts[1]}")
+            for line in pathlib.Path(f"/proc/{pid}/net/unix").read_text().splitlines()[1:]:
                 parts = line.split()
-                if parts[3] == "0A" and parts[9] in mine:
-                    found.append(f"{table} {parts[1]}")
-        for line in pathlib.Path(f"/proc/{pid}/net/unix").read_text().splitlines()[1:]:
-            parts = line.split()
-            if len(parts) > 7 and parts[7].startswith("@") and parts[6] in mine:
-                found.append(parts[7])
+                if len(parts) > 7 and parts[7].startswith("@") and parts[6] in mine:
+                    found.append(parts[7])
         return found
 
 
@@ -446,8 +455,12 @@ class Laptop:
         out, _ = self.run("ssh", self.name, "id -un; pwd; cat; exit 7", status=7, text="carried")
         check(f"a command over SSH: {out}", out == "studio-ana\n/home/studio-ana\ncarried")
         group = pathlib.Path("/proc/self/cgroup").read_text()
-        out, _ = self.run("ssh", self.name, "cat /proc/self/cgroup")
-        check(f"it runs in the unit: {out}", self.session.unit in out and out != group)
+        if CONTAINERS:
+            out, _ = self.run("ssh", self.name, "cat /proc/1/comm")
+            check(f"it runs in the container: {out}", out.startswith("openseat"))
+        else:
+            out, _ = self.run("ssh", self.name, "cat /proc/self/cgroup")
+            check(f"it runs in the unit: {out}", self.session.unit in out and out != group)
         out, _ = self.run("ssh", "-tt", self.name, text="tty; exit 5\n", status=5)
         check(f"a shell on a terminal: {out}", "/dev/pts/" in out)
         whole = os.urandom(3 << 20).hex()
@@ -499,6 +512,36 @@ def neighbours(session):
     check(f"listeners of {session.unit}: {session.listeners()}", session.listeners() == [])
 
 
+def notebook(browser):
+    session = Session(browser, "jupyterlab")
+    page = session.open()
+    check("the page of JupyterLab", "JupyterLab" in page and "jupyter-config-data" in page)
+    base = json.loads(re.search(r'id="jupyter-config-data"[^>]*>(.*?)</script>', page, re.S)[1])["baseUrl"]
+    made = browser.ask("GET", f"https://{session.host}:{PORT}{base}api/kernelspecs")
+    check(f"its server answers: {made.status}", made.status == 200 and "python3" in made.text)
+    return session
+
+
+def shared_port(ana, ben, session, terminal):
+    """A program in the session listens on a port, and ana lets ben in."""
+    terminal.run("mkdir -p www; echo shown-to-ben > www/index.html; "
+                 "(python3 -m http.server -d www --bind 127.0.0.1 8123 >/dev/null 2>&1 &)")
+
+    def listed():
+        ports = ana.api("GET", f"{session.path}/ports", 200)["ports"]
+        return any(p.get("port") == 8123 and p["shareable"] for p in ports)
+
+    until("the port is listed", listed, 120)
+    stranger = Browser()
+    grant = ana.api("POST", f"{session.path}/ports/8123/grants", 201,
+                    {"audience": "named", "principals": ["user:ben"]})
+    until("ben sees it", lambda: "shown-to-ben" in ben.go(grant["url"])[1].text, 60)
+    check("nobody else does", "shown-to-ben" not in stranger.go(grant["url"])[1].text)
+    # No port of the container is one of the host.
+    with socket.socket() as host:
+        check("the host has no such port", host.connect_ex(("127.0.0.1", 8123)) != 0)
+
+
 def main():
     ana, ben = Browser(), Browser()
 
@@ -518,9 +561,25 @@ def main():
     made = pathlib.Path("/home/studio-ana/made.txt")
     check("the file", made.read_text() == "42\n" and made.owner() == "studio-ana")
 
+    # AT-LNCH-03-8: what a session leaves in the home never runs by itself.
+    said = terminal.run('loginctl enable-linger studio-ana; echo "came to $?"')
+    check(f"a session cannot switch on lingering: {said}", re.search(r"came to [1-9]", said))
+    check("ana does not linger", not pathlib.Path("/var/lib/systemd/linger/studio-ana").exists())
+
     step("the editor beside it")
     code = start_editor(ana)
     stream = editor(code)
+
+    if CONTAINERS:
+        step("a notebook, and a port that is shared")
+        book = notebook(ana)
+        shared_port(ana, ben, session, terminal)
+        ana.api("DELETE", book.path, 204)
+        step("a session that nobody uses ends by itself")
+        quiet = Session(ben, "terminal", "brief")
+        quiet.comes_to("stopped")
+        check("its unit is gone", show(quiet.unit, "ActiveState")[0] in ("inactive", "failed"))
+        ben.api("DELETE", quiet.path, 204)
 
     step("ssh, scp and sftp")
     laptop = Laptop(ana, session)

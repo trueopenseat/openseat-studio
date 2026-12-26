@@ -42,6 +42,3 @@
 #home_roots = ["/home"]
 #create_missing_home = false
 #allow_home_removal = false
-
-# Whether a container backend may run containers as root.
-#allow_rootful_containers = false

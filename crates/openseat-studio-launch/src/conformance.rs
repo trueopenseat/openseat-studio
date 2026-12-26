@@ -65,6 +65,10 @@ pub trait Subject: Send + Sync {
     fn launcher(&self, installation: InstallationId) -> Arc<dyn DynLauncher>;
     /// Its entry in the configuration.
     fn backend(&self) -> Backend;
+    /// The base of its presets.
+    fn base(&self) -> String {
+        "host".to_owned()
+    }
     /// The accounts A and B of the attempts. Both have a home.
     fn accounts(&self) -> [PosixIdentity; 2];
     /// The time of the host.
@@ -557,7 +561,7 @@ impl<'a> Run<'a> {
         })
         .await?;
         let other = ObjectRef {
-            nonce: "another".into(),
+            nonce: other_nonce(&object.nonce),
             ..object.clone()
         };
         expect(
@@ -660,7 +664,7 @@ impl<'a> Run<'a> {
             "a removal without a nonce",
         )?;
         let other = ObjectRef {
-            nonce: "another".into(),
+            nonce: other_nonce(&object.nonce),
             ..object.clone()
         };
         self.stop(&other).await?;
@@ -1132,7 +1136,7 @@ pub fn request(subject: &dyn Subject, installation: InstallationId) -> Result<La
         start_mark: StartMark::random()?,
         owner: UserId::new(),
         identity: a.clone(),
-        base: "host".into(),
+        base: subject.base(),
         plan: Plan {
             command: vec!["/bin/sleep".into(), "infinity".into()],
             env: BTreeMap::new(),
@@ -1229,4 +1233,11 @@ pub fn test_backend(name: &str, kind: BackendKind) -> Backend {
         canary_users: None,
         canary_evidence_max_age: None,
     }
+}
+
+/// A nonce of the same form that no object has. What a nonce looks like is a
+/// matter of the backend.
+fn other_nonce(nonce: &str) -> String {
+    let (first, rest) = nonce.split_at(1);
+    format!("{}{rest}", if first == "a" { "b" } else { "a" })
 }

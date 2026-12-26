@@ -10,7 +10,7 @@ Homepage: https://github.com/trueopenseat/openseat-studio
 Package: openseat-studio
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}, systemd (>= 255), dbus | dbus-system-bus, libpam-modules, libpam-runtime, ca-certificates, publicsuffix
-Recommends: podman, uidmap, passt, libpam-systemd
+Recommends: podman, uidmap, passt, netavark
 Suggests: tmux
 Description: development sessions in the browser on your own host
  OpenSeat Studio gives people an editor, a terminal or a notebook in the

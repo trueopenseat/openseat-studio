@@ -13,7 +13,7 @@ mod sign_in;
 use crate::catalogue::{Limits, Preset, Principal, ResourceProfile};
 use crate::error::{Error, ErrorCode};
 use crate::hooks::Hooks;
-use crate::launcher::BackendKind;
+use crate::launcher::{BackendKind, ContainerMode};
 use crate::names;
 use crate::policy::Policy;
 use crate::session_type::{is_defined, is_type_name};
@@ -165,6 +165,15 @@ pub struct Backend {
     /// The two canary accounts, both or none.
     pub canary_users: Option<(String, String)>,
     pub canary_evidence_max_age: Option<Duration>,
+}
+
+impl Backend {
+    /// How its containers run, where it has them. The other mode is refused
+    /// when the file is read.
+    #[must_use]
+    pub fn container_mode(&self) -> Option<ContainerMode> {
+        (self.kind == BackendKind::Container).then_some(ContainerMode::Rootless)
+    }
 }
 
 /// How much isolation the operator claims for session hosts (ORIG-02).
@@ -615,10 +624,16 @@ fn backends(d: &mut Document<'_>) -> Vec<Backend> {
             }
         }
         let kind = d.text(&at("kind"));
+        let containers = kind == BackendKind::Container.as_str();
         match BACKEND_KINDS.iter().find(|(word, _)| *word == kind) {
-            Some((_, 1)) => {
+            Some((_, 1 | 3)) => {
                 for path in d.later_keys_of("backends[]", &entry) {
                     d.unknown_on_kind(&path, &kind);
+                }
+                for path in ["runtime", "container_mode"].map(at) {
+                    if !containers && d.is_set(&path) {
+                        d.unknown_on_kind(&path, &kind);
+                    }
                 }
             }
             Some((_, stage)) => d.later(&at("kind"), *stage),
@@ -663,7 +678,11 @@ fn backends(d: &mut Document<'_>) -> Vec<Backend> {
         };
         out.push(Backend {
             name,
-            kind: BackendKind::Systemd,
+            kind: if containers {
+                BackendKind::Container
+            } else {
+                BackendKind::Systemd
+            },
             default: d.flag(&at("default")),
             allow_users: d.texts(&at("allow_users")),
             allow_groups: d.texts(&at("allow_groups")),

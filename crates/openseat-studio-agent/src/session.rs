@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal as Signals, SignalKind, signal};
 use tokio::sync::{Semaphore, watch};
 
 /// The time for the last frames when the agent ends.
@@ -39,6 +39,34 @@ pub struct Start {
     pub bootstrap: BootstrapFile,
     /// The ring that the lines of the agent go to.
     pub lines: Ring,
+    /// The signals that ask it to end.
+    pub stops: Stops,
+}
+
+/// The signals that ask the agent to end.
+pub struct Stops {
+    terminate: Signals,
+    interrupt: Signals,
+}
+
+impl Stops {
+    /// Handles them from now on. One that comes before the session runs is
+    /// kept until then. It needs the runtime of the agent.
+    pub fn new() -> Result<Self> {
+        let of = |kind| signal(kind).map_err(|e| system("wait for signals", &e));
+        Ok(Self {
+            terminate: of(SignalKind::terminate())?,
+            interrupt: of(SignalKind::interrupt())?,
+        })
+    }
+
+    /// Waits for either of them.
+    pub async fn asked(&mut self) {
+        tokio::select! {
+            _ = self.terminate.recv() => tracing::info!("The backend asks the agent to end."),
+            _ = self.interrupt.recv() => tracing::info!("The agent was interrupted."),
+        }
+    }
 }
 
 /// Where the product stands.
@@ -148,12 +176,9 @@ pub async fn run(start: Start) -> Result<u8> {
         places,
         bootstrap,
         lines,
+        mut stops,
     } = start;
     openseat_shim::sweep::become_reaper();
-    let mut stops = [
-        signal(SignalKind::terminate()).map_err(|e| system("wait for signals", &e))?,
-        signal(SignalKind::interrupt()).map_err(|e| system("wait for signals", &e))?,
-    ];
     let runtime_dir = places
         .runtime_dir
         .canonicalize()
@@ -191,13 +216,11 @@ pub async fn run(start: Start) -> Result<u8> {
 
     let mut link = tokio::spawn(link::run(Arc::clone(&agent)));
     let mut ending = agent.ending.subscribe();
-    let [terminate, interrupt] = &mut stops;
     let mut status = 0;
     let mut link_ended = false;
     tokio::select! {
         _ = ending.wait_for(Option::is_some) => {}
-        _ = terminate.recv() => tracing::info!("The backend asks the agent to end."),
-        _ = interrupt.recv() => tracing::info!("The agent was interrupted."),
+        () = stops.asked() => {}
         _ = &mut link => {
             // The server refuses this agent for good.
             status = 1;
@@ -222,8 +245,7 @@ pub async fn run(start: Start) -> Result<u8> {
         tokio::select! {
             () = agent.hooks.finish(ran) => {}
             _ = &mut link => link_ended = true,
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
+            () = stops.asked() => {}
         }
         end_all(Signal::TERM, LAST_WORDS, None).await;
     }

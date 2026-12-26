@@ -629,3 +629,39 @@ async fn both_products_of_jupyter_have_to_be_in_range() {
         assert_eq!(verdict.is_ok(), good, "{server} {frontend}: {verdict:?}");
     }
 }
+
+/// AT-TYPE-06-4, AT-ENVR-02-4 (the bases): a type is there for a base. A
+/// product that the host lacks can stand in an image, and neither kind of
+/// backend takes the base of the other.
+#[tokio::test]
+async fn an_image_has_its_own_products() {
+    let host = Host::new();
+    let boxes = "[[backends]]\nname = \"boxes\"\nkind = \"container\"\n";
+    let image = "[[presets]]\nname = \"image\"\nbase = \"registry.example/team/ide:1\"\nresource_profiles = [\"small\"]\nsession_types = [\"code-server\"]\n";
+    let catalogue = host.catalogue(&format!("{ENABLED}{boxes}{image}"));
+    let ana = caller("ana", &[], false);
+    let on = |preset: &str, backend: &str| {
+        let mut request = start(preset, Some("code-server"), Some("small"));
+        request.backend = Some(backend.into());
+        request
+    };
+    let spec = catalogue.resolve(&ana, &on("image", "boxes")).await;
+    assert_eq!(spec.unwrap().backend, "boxes");
+    for (preset, backend, why) in [
+        ("team", "local", "code-server"),
+        ("team", "boxes", "cannot serve its base"),
+        ("image", "local", "cannot serve its base"),
+    ] {
+        let error = refusal(&catalogue, &ana, &on(preset, backend)).await;
+        assert_eq!(
+            error.code,
+            Code::SessionTypeUnavailable,
+            "{preset} {backend}"
+        );
+        assert!(error.message.contains(why), "{}", error.message);
+    }
+    // Both kinds of preset have the type, and only one has the terminal.
+    assert!(catalogue.is_of_host("code-server") && catalogue.is_of_host("terminal"));
+    assert!(catalogue.is_served("code-server", "boxes"));
+    assert!(!catalogue.is_served("terminal", "boxes"));
+}

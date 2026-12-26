@@ -6,7 +6,7 @@
 
 mod check;
 mod client;
-mod logs;
+pub(crate) mod logs;
 mod protections;
 
 pub use client::HelperClient;
@@ -30,18 +30,20 @@ const MAX_EVIDENCE: u64 = 1024 * 1024;
 /// The backend of the kind `systemd`.
 pub struct SystemdLauncher {
     backend: Backend,
-    installation: InstallationId,
-    helper: HelperClient,
+    pub(crate) installation: InstallationId,
+    pub(crate) helper: HelperClient,
     agent_socket: PathBuf,
     evidence_file: PathBuf,
+    /// Set where this is the common part of a backend with containers.
+    pub(crate) container_mode: Option<ContainerMode>,
 }
 
-fn soon() -> Instant {
+pub(crate) fn soon() -> Instant {
     Instant::now() + QUESTION
 }
 
 /// The answer of a call must be about the account that the session is for.
-fn same_account(identity: &PosixIdentity, found: &Account) -> Result<()> {
+pub(crate) fn same_account(identity: &PosixIdentity, found: &Account) -> Result<()> {
     if identity.account() == *found {
         Ok(())
     } else {
@@ -49,7 +51,7 @@ fn same_account(identity: &PosixIdentity, found: &Account) -> Result<()> {
     }
 }
 
-fn bootstrap(material: BootstrapMaterial) -> helper::Bootstrap {
+pub(crate) fn bootstrap(material: BootstrapMaterial) -> helper::Bootstrap {
     helper::Bootstrap {
         launch_token: material.launch_token,
         server_address: material.server_address,
@@ -73,19 +75,23 @@ impl SystemdLauncher {
             installation,
             helper,
             agent_socket,
+            container_mode: None,
         }
     }
 
-    fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         self.backend.name.clone()
     }
 
-    async fn judged(&self) -> Result<Judged> {
-        let accounts = self.backend.canary_users.clone().unzip();
+    pub(crate) async fn judged(&self) -> Result<Judged> {
+        // With the accounts Podman would be asked too, which is for `check`.
+        let accounts = self.backend.canary_users.clone();
+        let accounts = accounts.filter(|_| self.container_mode.is_none()).unzip();
         let ask = helper::CheckHost {
             backend: self.name(),
             canary_user_a: accounts.0,
             canary_user_b: accounts.1,
+            container_mode: self.container_mode,
         };
         let facts = self
             .helper
@@ -93,6 +99,7 @@ impl SystemdLauncher {
             .await?;
         protections::judge(
             &self.backend.name,
+            self.backend.kind,
             &facts,
             self.evidence().await.as_ref(),
             self.backend.canary_evidence_max_age,
@@ -271,21 +278,16 @@ impl Launcher for SystemdLauncher {
     }
 
     async fn status(&self, object: ObjectRef) -> Result<ObjectStatus> {
-        let ask = helper::SessionStatus {
-            backend: self.name(),
-            object_name: object.name,
-            nonce: object.nonce,
-        };
-        let code = ErrorCode::LauncherUnavailable;
+        let answer = self.helper.status(None, object).await;
         // What cannot be asked is not known. It is never absent.
-        Ok(match self.helper.call(ask, soon(), code).await {
-            Ok(answer) => answer.status,
+        Ok(match answer {
+            Ok(status) => status,
             Err(e) => ObjectStatus::Unknown { why: e.message },
         })
     }
 
     async fn logs(&self, object: ObjectRef, query: LogQuery) -> Result<Box<dyn Source<LogChunk>>> {
-        let pages = logs::Pages::open(self.helper.clone(), object, query).await?;
+        let pages = logs::Pages::open(self.helper.clone(), None, object, query).await?;
         Ok(Box::new(pages))
     }
 
@@ -323,7 +325,7 @@ impl Launcher for SystemdLauncher {
 }
 
 #[cfg(all(test, feature = "test-support"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::conformance;
     use crate::fake::tests::FakeSubject;
@@ -352,12 +354,21 @@ mod tests {
     }
 
     /// What a scripted helper was asked.
-    type Asked = Arc<Mutex<Vec<Operation>>>;
+    pub type Asked = Arc<Mutex<Vec<Operation>>>;
 
     /// A helper that answers by the script.
     fn helper(
         script: impl Fn(&Operation) -> Result<Value> + Send + Sync + 'static,
     ) -> (Arc<dyn DynLauncher>, Asked) {
+        let (launcher, asked) = scripted(BackendKind::Systemd, script);
+        (Arc::new(launcher), asked)
+    }
+
+    /// The launcher of a kind over such a helper.
+    pub fn scripted(
+        kind: BackendKind,
+        script: impl Fn(&Operation) -> Result<Value> + Send + Sync + 'static,
+    ) -> (SystemdLauncher, Asked) {
         let dir = ScratchDir::new();
         let path = dir.0.join("helper.sock");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
@@ -379,7 +390,7 @@ mod tests {
             }
         });
         let mut launcher = SystemdLauncher::new(
-            conformance::test_backend("host", BackendKind::Systemd),
+            conformance::test_backend("host", kind),
             InstallationId::new(),
             HelperClient::new(path),
             "/nonexistent/agent.sock".into(),
@@ -395,30 +406,31 @@ mod tests {
         });
         let evidence = Evidence {
             backend: "host".into(),
-            kind: BackendKind::Systemd,
+            kind,
             entries: entries.into(),
         };
         launcher.evidence_file = evidence_file;
         let text = serde_json::to_vec(&evidence).unwrap();
         std::fs::write(&launcher.evidence_file, text).unwrap();
-        (Arc::new(launcher), asked)
+        (launcher, asked)
     }
 
-    fn facts() -> Value {
+    pub fn facts() -> Value {
         json!({"facts": {
             fact::SYSTEMD_VERSION: "255.4", fact::CGROUP_VERSION: 2,
             fact::CONTROLLERS: ["cpu", "memory", "pids"],
+            fact::PODMAN_VERSION: "4.9.3",
         }})
     }
 
-    fn wanted() -> (LaunchRequest, BootstrapMaterial) {
+    pub fn wanted() -> (LaunchRequest, BootstrapMaterial) {
         let subject = FakeSubject::new();
         let request = conformance::request(&subject, InstallationId::new()).unwrap();
         let material = conformance::material(&request).unwrap();
         (request, material)
     }
 
-    fn object(request: &LaunchRequest) -> ObjectRef {
+    pub fn object(request: &LaunchRequest) -> ObjectRef {
         ObjectRef {
             backend: "host".into(),
             name: request.object_name.clone(),
@@ -426,11 +438,11 @@ mod tests {
         }
     }
 
-    fn later() -> Instant {
+    pub fn later() -> Instant {
         Instant::now() + Duration::from_secs(20)
     }
 
-    fn names(asked: &Asked) -> Vec<&'static str> {
+    pub fn names(asked: &Asked) -> Vec<&'static str> {
         asked.lock().unwrap().iter().map(Operation::name).collect()
     }
 

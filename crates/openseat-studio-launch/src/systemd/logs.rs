@@ -1,9 +1,9 @@
 //! The log of a session in pages. One connection to the helper carries one
 //! answer, so a log is followed by asking again after the last line.
 
-use super::{HelperClient, soon};
+use super::HelperClient;
 use crate::*;
-use openseat_studio_types::helper::{Lines, LogLine, SessionLogs, SessionStatus};
+use openseat_studio_types::helper::{Lines, LogLine, SessionLogs};
 use std::collections::VecDeque;
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ const WAIT: Duration = Duration::from_secs(1);
 
 pub struct Pages {
     helper: HelperClient,
+    mode: Option<ContainerMode>,
     object: ObjectRef,
     query: LogQuery,
     lines: VecDeque<LogLine>,
@@ -27,10 +28,16 @@ pub struct Pages {
 impl Pages {
     /// Asks for the first page, so that a helper that is not there is an
     /// error and no empty log.
-    pub async fn open(helper: HelperClient, object: ObjectRef, query: LogQuery) -> Result<Self> {
+    pub async fn open(
+        helper: HelperClient,
+        mode: Option<ContainerMode>,
+        object: ObjectRef,
+        query: LogQuery,
+    ) -> Result<Self> {
         use openseat_studio_types::time::{Clock, SystemClock};
         let mut pages = Self {
             helper,
+            mode,
             object,
             query,
             lines: VecDeque::new(),
@@ -52,8 +59,7 @@ impl Pages {
             tail: self.query.tail.filter(|_| first),
             cursor: self.cursor.clone(),
         };
-        let code = ErrorCode::LauncherUnavailable;
-        let Lines { lines, cursor } = self.helper.call(ask, soon(), code).await?;
+        let Lines { lines, cursor } = self.helper.lines(self.mode, ask).await?;
         let more = !lines.is_empty() && cursor.is_some() && cursor != self.cursor;
         if cursor.is_some() {
             self.cursor = cursor;
@@ -68,16 +74,8 @@ impl Pages {
 
     /// Whether nothing can be added to the log any more.
     async fn gone(&self) -> bool {
-        let ask = SessionStatus {
-            backend: self.object.backend.clone(),
-            object_name: self.object.name.clone(),
-            nonce: self.object.nonce.clone(),
-        };
-        let answer = self
-            .helper
-            .call(ask, soon(), ErrorCode::LauncherUnavailable)
-            .await;
-        matches!(answer, Ok(a) if a.status == ObjectStatus::Absent)
+        let answer = self.helper.status(self.mode, self.object.clone()).await;
+        matches!(answer, Ok(ObjectStatus::Absent))
     }
 }
 

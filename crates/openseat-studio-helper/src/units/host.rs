@@ -21,15 +21,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::Mutex;
 
-const GROUPS: &str = "/sys/fs/cgroup";
+pub const GROUPS: &str = "/sys/fs/cgroup";
 /// The time at the end of a start that is kept for its cleaning up.
 const CLEAN_UP: Duration = Duration::from_secs(5);
 /// How long a unit that is found starting may take to become judgeable.
 const SETTLE: Duration = Duration::from_secs(5);
-const POLL: Duration = Duration::from_millis(50);
+pub const POLL: Duration = Duration::from_millis(50);
 
 /// The units of this host.
 #[derive(Default)]
@@ -51,7 +51,7 @@ pub async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|_| Err(Error::of(ErrorCode::InternalUnexpected)))
 }
 
-fn conflict(object: &ObjectName) -> Error {
+pub fn conflict(object: &ObjectName) -> Error {
     Error::new(
         ErrorCode::LauncherObjectConflict,
         format!("Another object has the name {object}. It was left as it is."),
@@ -59,7 +59,7 @@ fn conflict(object: &ObjectName) -> Error {
     .with("object_name", object.to_string())
 }
 
-fn failed(why: impl Into<String>) -> Error {
+pub fn failed(why: impl Into<String>) -> Error {
     Error::new(ErrorCode::LauncherStartFailed, why)
 }
 
@@ -78,7 +78,7 @@ pub fn processes(group: &Path) -> Vec<u32> {
 
 /// Whether a unit has ended and left nothing behind. systemd gives a unit up
 /// whose processes no signal ends, and calls it failed while they are there.
-fn ended(unit: &Unit) -> bool {
+pub fn ended(unit: &Unit) -> bool {
     unit.phase() == Phase::Ended && group_of(unit).is_none_or(|g| processes(&g).is_empty())
 }
 
@@ -124,13 +124,7 @@ impl Host {
                 Some(found) => break found,
             }
         };
-        let ours = template::marks(&found).is_some_and(|m| {
-            m.installation == spec.labels.installation_id
-                && m.session == spec.labels.session_id
-                && m.backend == spec.backend
-                // One without a mark was not made by this start either.
-                && m.start.as_ref() == Some(&spec.start_mark)
-        });
+        let ours = template::marks(&found).is_some_and(|m| m.are_of(spec));
         match found.invocation() {
             Some(nonce) if ours => Ok(Some(ObjectRef {
                 backend: spec.backend.clone(),
@@ -224,6 +218,47 @@ impl Host {
                 return Err(deadline_passed(ErrorCode::LauncherStartFailed));
             }
             tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// The last lines that a unit wrote.
+    pub async fn last_words(&self, name: &str, unit: &Unit) -> Vec<String> {
+        let Some(nonce) = unit.invocation() else {
+            return Vec::new();
+        };
+        journal::settle().await;
+        let of = journal::Incarnation {
+            unit: name.to_owned(),
+            nonce,
+            since: unit
+                .time("InactiveExitTimestamp")
+                .unwrap_or(Timestamp::from_millis(i64::MAX)),
+        };
+        let query = LogQuery {
+            since: None,
+            tail: Some(20),
+            follow: false,
+        };
+        let lines = journal::read(&of, &query, None).await;
+        let said = lines.map_or_else(|_| Vec::new(), |l| l.lines);
+        let own = said
+            .into_iter()
+            .filter(|l| l.stream != openseat_studio_types::launcher::LogStream::System)
+            .map(|l| l.text.chars().take(500).collect::<String>());
+        let own: Vec<String> = own.collect();
+        own[own.len().saturating_sub(5)..].to_vec()
+    }
+
+    /// Takes away the units of old questions. Each one keeps its status until
+    /// somebody has read it, which a helper that was killed never did.
+    pub async fn forget_questions(&self) {
+        const AT_ONCE: usize = 20;
+        let now = SystemTime::now();
+        let names = self.bus.names("openseat-studio-q-*").await;
+        let old = names.unwrap_or_default().into_iter();
+        for name in old.filter(|n| is_old_question(n, now)).take(AT_ONCE) {
+            let _ = self.bus.stop(&name).await;
+            let _ = self.bus.reset(&name).await;
         }
     }
 
@@ -353,6 +388,7 @@ impl Host {
     }
 
     pub async fn list(&self, backend: &str, installation: InstallationId) -> Result<Listing> {
+        self.forget_questions().await;
         let mut listing = self.list_once(backend, installation).await?;
         if !listing.complete {
             // A unit changed under the first try.
@@ -591,7 +627,7 @@ fn user_dirs(root: &Path) -> Vec<PathBuf> {
 /// A directory that exists is used only as the helper made it, and is never
 /// repaired. Its parent is root's alone, so what was looked at is what the
 /// session gets.
-fn ensure_user_dir(dir: &Path, owner: &PosixIdentity) -> Result<()> {
+pub fn ensure_user_dir(dir: &Path, owner: &PosixIdentity) -> Result<()> {
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW;
     let found = remove::open_from_parent(dir, flags).and_then(rustix::fs::fstat);
     match found {
@@ -612,6 +648,21 @@ fn ensure_user_dir(dir: &Path, owner: &PosixIdentity) -> Result<()> {
             ))
         }
     }
+}
+
+/// Whether the request that a question is named after is long over. Its id
+/// begins with its time.
+fn is_old_question(unit: &str, now: SystemTime) -> bool {
+    const AGE: Duration = Duration::from_secs(600);
+    let id = unit
+        .strip_prefix("openseat-studio-q-")
+        .and_then(|r| r.get(..36));
+    let id = id.and_then(|id| uuid::Uuid::parse_str(id).ok());
+    id.and_then(|id| id.get_timestamp()).is_some_and(|at| {
+        let made = Duration::from_secs(at.to_unix().0);
+        now.duration_since(SystemTime::UNIX_EPOCH)
+            .is_ok_and(|now| now > made + AGE)
+    })
 }
 
 /// What a short unit runs as an account. Its exit status is the answer.
@@ -659,6 +710,18 @@ mod tests {
     use super::super::template::tests::spec;
     use super::*;
     use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn a_question_is_old_by_the_time_in_its_name() {
+        let now = SystemTime::now();
+        let name = format!("openseat-studio-q-{}-3.service", RequestId::new());
+        assert!(!is_old_question(&name, now));
+        assert!(is_old_question(&name, now + Duration::from_secs(660)));
+        assert!(!is_old_question(
+            "openseat-studio-q-x-3.service",
+            now + Duration::from_secs(660)
+        ));
+    }
 
     #[test]
     fn a_runtime_directory_that_is_not_ours_is_refused_and_not_repaired() {

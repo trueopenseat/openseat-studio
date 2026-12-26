@@ -254,6 +254,7 @@ pub fn listener_note(session_type: &SessionTypeView) -> Option<&'static str> {
 const fn place(kind: BackendKind) -> &'static str {
     match kind {
         BackendKind::Systemd => "On the host of the Studio",
+        BackendKind::Container => "In a container on the host of the Studio",
         _ => "",
     }
 }

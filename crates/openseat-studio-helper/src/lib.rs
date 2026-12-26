@@ -17,14 +17,14 @@ use openseat_studio_types::agent::BootstrapFile;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::helper::{
-    Bootstrap, CheckHost, DeleteSession, Ended, HomePrepared, HomeRemoved, HostFacts, Operation,
-    PlaceBootstrap, Placed, Placement, Policy, Pong, Probe, RemoveHome, SessionLogs, StartSession,
-    Started, StatusAnswer, StopSession,
+    Bootstrap, CheckHost, DeleteSession, Ended, HomePrepared, HomeRemoved, HostFacts, ImagePull,
+    Operation, PlaceBootstrap, Placed, Placement, Policy, Pong, Probe, PullImage, RemoveHome,
+    SessionLogs, StartContainer, StartSession, Started, StatusAnswer, StopSession,
 };
 use openseat_studio_types::id::SessionId;
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::launcher::{
-    BootstrapMaterial, LogQuery, ObjectRef, ObjectStatus, deadline_passed,
+    BootstrapMaterial, ContainerMode, LogQuery, ObjectRef, ObjectStatus, deadline_passed,
 };
 use openseat_studio_types::{names, pamd};
 use serde::Serialize;
@@ -35,6 +35,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
+use units::containers::{ContainerSpec, Containers, Root};
 use units::{UnitSpec, Units};
 
 /// What a request holds while anything is done for it: its place among the
@@ -46,6 +47,7 @@ struct Hold {
 }
 
 /// One lock for each thing that has work now.
+#[derive(Default)]
 struct Turns<K>(Mutex<HashMap<K, Weak<tokio::sync::Mutex<()>>>>);
 
 impl<K: Eq + Hash> Turns<K> {
@@ -113,6 +115,7 @@ pub struct Helper {
     policy: Policy,
     accounts: Arc<dyn Accounts>,
     units: Arc<dyn Units>,
+    containers: Option<Arc<dyn Containers>>,
     runtime_root: PathBuf,
     /// Two requests about one object do not run at once.
     objects: Turns<ObjectName>,
@@ -128,9 +131,17 @@ impl Helper {
             policy,
             accounts,
             units,
+            containers: None,
             runtime_root: names::SESSION_RUNTIME_ROOT.into(),
             objects: Turns(Mutex::default()),
         }
+    }
+
+    /// With a runtime for containers.
+    #[must_use]
+    pub fn with_containers(mut self, containers: Arc<dyn Containers>) -> Self {
+        self.containers = Some(containers);
+        self
     }
 
     /// Another place for the runtime directories, which a test needs.
@@ -173,26 +184,76 @@ impl Helper {
             Operation::Ping(_) => members(&Pong {
                 helper_version: env!("CARGO_PKG_VERSION").to_owned(),
             }),
-            Operation::StartSession(o) => members(&self.start(o, limit, &hold).await?),
-            Operation::StopSession(o) => members(&self.stop(o, limit).await?),
-            Operation::DeleteSession(o) => members(&self.delete(o, limit, &hold).await?),
+            Operation::StartSession(o) => {
+                members(&self.start(&*self.units, o, None, limit, &hold).await?)
+            }
+            Operation::StartContainer(o) => {
+                let runtime = self.runtime(o.container_mode)?;
+                let (o, container) = parts(o);
+                let container = Some(container);
+                members(&self.start(runtime, o, container, limit, &hold).await?)
+            }
+            Operation::PullImage(o) => members(&self.pull(o, limit).await?),
+            Operation::StopSession(o) => members(&self.stop(&*self.units, o, limit).await?),
+            Operation::StopContainer(o) => {
+                let runtime = self.runtime(o.container_mode)?;
+                let o = StopSession {
+                    backend: o.backend,
+                    generation: o.generation,
+                    object_name: o.object_name,
+                    nonce: o.nonce,
+                    grace: o.grace,
+                };
+                members(&self.stop(runtime, o, limit).await?)
+            }
+            Operation::DeleteSession(o) => {
+                members(&self.delete(&*self.units, o, limit, &hold).await?)
+            }
+            Operation::DeleteContainer(o) => {
+                let runtime = self.runtime(o.container_mode)?;
+                let o = DeleteSession {
+                    backend: o.backend,
+                    generation: o.generation,
+                    object_name: o.object_name,
+                    nonce: o.nonce,
+                };
+                members(&self.delete(runtime, o, limit, &hold).await?)
+            }
             Operation::PlaceBootstrap(o) => members(&Placed {
                 placement: self.place(o, &hold).await?,
             }),
             Operation::ListSessions(o) => {
                 members(&self.units.list(o.backend, o.installation_id).await?)
             }
+            Operation::ListContainers(o) => {
+                let runtime = self.runtime(o.container_mode)?;
+                members(&runtime.list(o.backend, o.installation_id).await?)
+            }
             Operation::SessionStatus(o) => members(&StatusAnswer {
                 status: self
                     .units
-                    .status(ObjectRef {
-                        backend: o.backend,
-                        name: o.object_name,
-                        nonce: o.nonce,
-                    })
+                    .status(reference(o.backend, o.object_name, o.nonce))
                     .await?,
             }),
-            Operation::SessionLogs(o) => self.logs(o).await,
+            Operation::ContainerStatus(o) => members(&StatusAnswer {
+                status: self
+                    .runtime(o.container_mode)?
+                    .status(reference(o.backend, o.object_name, o.nonce))
+                    .await?,
+            }),
+            Operation::SessionLogs(o) => Self::logs(&*self.units, o).await,
+            Operation::ContainerLogs(o) => {
+                let runtime = self.runtime(o.container_mode)?;
+                let o = SessionLogs {
+                    backend: o.backend,
+                    object_name: o.object_name,
+                    nonce: o.nonce,
+                    since: o.since,
+                    tail: o.tail,
+                    cursor: o.cursor,
+                };
+                Self::logs(runtime, o).await
+            }
             Operation::PrepareHome(o) => {
                 let account = self.account(&o.user_name, time).await?;
                 accounts::admit(&account, &self.policy)?;
@@ -202,6 +263,26 @@ impl Helper {
             Operation::Probe(o) => self.probe(o, limit).await,
             Operation::CheckHost(o) => members(&self.check_host(o, limit).await?),
         }
+    }
+
+    /// The runtime of containers. There is one mode of them: none runs as
+    /// root on the host.
+    fn runtime(&self, ContainerMode::Rootless: ContainerMode) -> Result<&dyn Containers> {
+        self.containers.as_deref().ok_or_else(|| {
+            Error::new(
+                ErrorCode::LauncherUnavailable,
+                "This helper runs no containers.",
+            )
+        })
+    }
+
+    async fn pull(&self, o: PullImage, limit: Instant) -> Result<ImagePull> {
+        let runtime = self.runtime(o.container_mode)?;
+        let time = limit.saturating_duration_since(Instant::now());
+        let account = self.account(&o.user_name, time).await?;
+        accounts::admit(&account, &self.policy)?;
+        let ids = o.container_uid.zip(o.container_gid);
+        runtime.pull(account.identity, o.image, ids, limit).await
     }
 
     fn runtime_dir(&self, object: &ObjectName) -> PathBuf {
@@ -257,7 +338,14 @@ impl Helper {
         Ok(home)
     }
 
-    async fn start(&self, o: StartSession, limit: Instant, hold: &Arc<Hold>) -> Result<Started> {
+    async fn start(
+        &self,
+        units: &(impl Units + ?Sized),
+        o: StartSession,
+        container: Option<ContainerSpec>,
+        limit: Instant,
+        hold: &Arc<Hold>,
+    ) -> Result<Started> {
         let time = limit.saturating_duration_since(Instant::now());
         self.policy.admit(&o.profile)?;
         let identity = self.admitted(&o.user_name, o.needs_shell, time).await?;
@@ -272,11 +360,12 @@ impl Helper {
             network: o.network,
             runtime_dir: dir.clone(),
             start_mark: o.start_mark,
+            container,
         };
         let material = bootstrap_file(o.bootstrap, o.session_id, o.generation);
         // An object that stands is found before anything is made for it.
         // Another one of the same name is a conflict and stays as it is.
-        if let Some(object) = self.units.find(&spec).await? {
+        if let Some(object) = units.find(&spec).await? {
             let placed = blocking(hold.clone(), move || {
                 files::place_bootstrap(&dir, &identity, &material)
             });
@@ -286,10 +375,20 @@ impl Helper {
             };
         }
         self.home(identity.clone()).await?;
+        let contained = spec.container.is_some();
+        if contained {
+            // Podman runs as the person and has to come to what it mounts.
+            let owner = identity.clone();
+            let way = move || files::check_way(&owner.home, &owner);
+            self.homes.work(identity.uid, way).await?;
+        }
         blocking(hold.clone(), {
             let dir = dir.clone();
             move || {
                 files::make_runtime_dir(&dir, &identity)?;
+                if contained {
+                    files::make_inner_dir(&dir, names::XDG_DIR, &identity)?;
+                }
                 files::place_bootstrap(&dir, &identity, &material)
             }
         })
@@ -300,12 +399,12 @@ impl Helper {
             nonce,
         };
         let any = reference(String::new());
-        match self.units.start(spec, limit).await {
+        match units.start(spec, limit).await {
             Ok(object) => Ok(Started { object, account }),
             Err(error) => {
                 // Nothing is left of a failed start, unless a unit still
                 // uses the directory: then the delete removes both.
-                if matches!(self.units.status(any).await, Ok(ObjectStatus::Absent)) {
+                if matches!(units.status(any).await, Ok(ObjectStatus::Absent)) {
                     let _ = blocking(hold.clone(), move || files::remove_runtime_dir(&dir)).await;
                 }
                 Err(error)
@@ -313,17 +412,28 @@ impl Helper {
         }
     }
 
-    async fn stop(&self, o: StopSession, limit: Instant) -> Result<Ended> {
+    async fn stop(
+        &self,
+        units: &(impl Units + ?Sized),
+        o: StopSession,
+        limit: Instant,
+    ) -> Result<Ended> {
         let object = ObjectRef {
             backend: o.backend,
             name: o.object_name,
             nonce: o.nonce,
         };
         let grace = Duration::from_millis(o.grace.millis());
-        self.units.stop(object, grace, limit).await
+        units.stop(object, grace, limit).await
     }
 
-    async fn delete(&self, o: DeleteSession, limit: Instant, hold: &Arc<Hold>) -> Result<Ended> {
+    async fn delete(
+        &self,
+        units: &(impl Units + ?Sized),
+        o: DeleteSession,
+        limit: Instant,
+        hold: &Arc<Hold>,
+    ) -> Result<Ended> {
         let dir = self.runtime_dir(&o.object_name);
         let object = ObjectRef {
             backend: o.backend,
@@ -334,10 +444,10 @@ impl Helper {
             nonce: String::new(),
             ..object.clone()
         };
-        let ended = self.units.delete(object, limit).await?;
+        let ended = units.delete(object, limit).await?;
         // The directory is found by the name alone, so it goes only when no
         // unit has the name: another incarnation may be using it.
-        match self.units.status(any).await? {
+        match units.status(any).await? {
             ObjectStatus::Absent => {
                 blocking(hold.clone(), move || files::remove_runtime_dir(&dir)).await?;
             }
@@ -356,7 +466,12 @@ impl Helper {
             name: o.object_name,
             nonce: String::new(),
         };
-        match self.units.status(any).await? {
+        // The request does not say of which kind the session is.
+        let mut status = self.units.status(any.clone()).await?;
+        if let (ObjectStatus::Absent, Some(containers)) = (&status, &self.containers) {
+            status = containers.status(any).await?;
+        }
+        match status {
             ObjectStatus::Absent => return Ok(Placement::Absent),
             ObjectStatus::Unknown { .. } => {
                 return Err(start_failed("the state of the unit is not known"));
@@ -370,7 +485,7 @@ impl Helper {
         .await
     }
 
-    async fn logs(&self, o: SessionLogs) -> Result<Value> {
+    async fn logs(units: &(impl Units + ?Sized), o: SessionLogs) -> Result<Value> {
         let object = ObjectRef {
             backend: o.backend,
             name: o.object_name,
@@ -381,7 +496,7 @@ impl Helper {
             tail: o.tail,
             follow: false,
         };
-        members(&self.units.logs(object, query, o.cursor).await?)
+        members(&units.logs(object, query, o.cursor).await?)
     }
 
     async fn remove_home(&self, o: RemoveHome, limit: Instant) -> Result<HomeRemoved> {
@@ -444,21 +559,47 @@ impl Helper {
         if a.uid == b.uid {
             return Err(openseat_studio_types::helper::bad_request("canary_user_b"));
         }
-        members(&self.units.attempt(o, a, b, limit).await?)
+        let answer = match o.container_mode {
+            None => self.units.attempt(o, a, b, limit),
+            Some(mode) => self.runtime(mode)?.attempt(o, a, b, limit),
+        };
+        members(&answer.await?)
+    }
+
+    /// Who has a user manager without a sign-in, and whether a person can
+    /// get one without a password.
+    async fn linger(&self, canary: Option<PosixIdentity>, limit: Instant) -> Value {
+        const MOST: usize = 50;
+        let Some(who) = canary else {
+            return json!({ "accounts": [], "may": null });
+        };
+        let time = Duration::from_secs(2);
+        let mut accounts = Vec::new();
+        for name in units::linger::names(MOST) {
+            // One that no session can have is no matter of the Studio.
+            let account = self.account(&name, time).await;
+            if account.is_ok_and(|a| accounts::admit_uid(&a.identity, &self.policy).is_ok()) {
+                accounts.push(name);
+            }
+        }
+        // Late, it must not cost what else is known.
+        let limit = limit.checked_sub(Duration::from_secs(2)).unwrap_or(limit);
+        let may = self.units.may_linger(who, limit).await;
+        let may = may.inspect_err(|e| tracing::warn!(error = %e.message, "polkit was not asked"));
+        json!({ "accounts": accounts, "may": may.ok() })
     }
 
     async fn check_host(&self, o: CheckHost, limit: Instant) -> Result<HostFacts> {
-        let mut facts = self.units.facts().await?;
+        let mut facts = match o.container_mode {
+            None => self.units.facts().await?,
+            Some(mode) => self.runtime(mode)?.facts().await?,
+        };
         let mut say = |name: &str, value: Value| facts.facts.insert(name.to_owned(), value);
         let policy = &self.policy;
         say("min_uid", policy.min_uid.into());
         say("max_uid", policy.max_uid.into());
         say("create_missing_home", policy.create_missing_home.into());
         say("allow_home_removal", policy.allow_home_removal.into());
-        say(
-            "allow_rootful_containers",
-            policy.allow_rootful_containers.into(),
-        );
         // The two ranges are meant to be one (CHK-HOST-13). A file that
         // cannot be read gives no fact, which is not the same as no file.
         match std::fs::read_to_string(names::PAMD_CONFIG_FILE) {
@@ -482,19 +623,71 @@ impl Helper {
         });
         say("home_roots", roots.await?);
         let time = limit.saturating_duration_since(Instant::now());
+        let mut canary = Vec::new();
         for (name, user) in [
             ("canary_user_a", o.canary_user_a),
             ("canary_user_b", o.canary_user_b),
         ] {
             let Some(user) = user else { continue };
             let account = match self.admitted(&user, true, time).await {
-                Ok(identity) => json!({"account": identity.account()}),
+                Ok(identity) => {
+                    let account = json!({"account": identity.account()});
+                    canary.push(identity);
+                    account
+                }
                 Err(error) => json!({"refused": error.code.as_str(), "detail": error.detail}),
             };
             say(name, account);
         }
+        // Only `check` names the accounts. A launch asks this often, and
+        // needs nothing of the people.
+        let first = canary.first().cloned();
+        let details = async {
+            match o.container_mode.filter(|_| !canary.is_empty()) {
+                Some(mode) => self.runtime(mode)?.details(canary, limit).await.map(Some),
+                None => Ok(None),
+            }
+        };
+        let (details, linger) = tokio::join!(details, self.linger(first, limit));
+        facts
+            .facts
+            .extend(details?.into_iter().flat_map(|d| d.facts));
+        facts.facts.insert(
+            openseat_studio_types::helper::fact::LINGER.to_owned(),
+            linger,
+        );
         Ok(facts)
     }
+}
+
+const fn reference(backend: String, name: ObjectName, nonce: String) -> ObjectRef {
+    ObjectRef {
+        backend,
+        name,
+        nonce,
+    }
+}
+
+/// The start of a container as the start of a session and what is more.
+fn parts(o: StartContainer) -> (StartSession, ContainerSpec) {
+    let container = ContainerSpec {
+        root: Root::Image(o.image),
+        ids: o.container_uid.zip(o.container_gid),
+    };
+    let session = StartSession {
+        backend: o.backend,
+        session_id: o.session_id,
+        generation: o.generation,
+        object_name: o.object_name,
+        user_name: o.user_name,
+        profile: o.profile,
+        labels: o.labels,
+        needs_shell: o.needs_shell,
+        network: o.network,
+        start_mark: o.start_mark,
+        bootstrap: o.bootstrap,
+    };
+    (session, container)
 }
 
 /// The object whose requests take turns. The questions about an object do
@@ -504,6 +697,9 @@ fn object_of(operation: &Operation) -> Option<ObjectName> {
         Operation::StartSession(o) => Some(o.object_name.clone()),
         Operation::StopSession(o) => Some(o.object_name.clone()),
         Operation::DeleteSession(o) => Some(o.object_name.clone()),
+        Operation::StartContainer(o) => Some(o.object_name.clone()),
+        Operation::StopContainer(o) => Some(o.object_name.clone()),
+        Operation::DeleteContainer(o) => Some(o.object_name.clone()),
         Operation::PlaceBootstrap(o) => Some(o.object_name.clone()),
         _ => None,
     }
@@ -513,8 +709,12 @@ fn object_of(operation: &Operation) -> Option<ObjectName> {
 #[must_use]
 pub fn late(operation: &str) -> Error {
     deadline_passed(match operation {
-        "start_session" | "place_bootstrap" | "prepare_home" => ErrorCode::LauncherStartFailed,
-        "stop_session" | "delete_session" => ErrorCode::LauncherStopFailed,
+        "start_session" | "start_container" | "place_bootstrap" | "prepare_home" => {
+            ErrorCode::LauncherStartFailed
+        }
+        "stop_session" | "delete_session" | "stop_container" | "delete_container" => {
+            ErrorCode::LauncherStopFailed
+        }
         _ => ErrorCode::LauncherUnavailable,
     })
 }

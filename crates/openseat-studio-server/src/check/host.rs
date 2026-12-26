@@ -1,5 +1,6 @@
-//! What the root helper tells about this host: CHK-HOST (HOST-04). The probes
-//! of containers have no backend to be about in this version.
+//! What the root helper tells about this host: CHK-HOST (HOST-04).
+
+mod containers;
 
 use super::Surroundings;
 use super::report::{Area, Probe, with_code};
@@ -9,6 +10,7 @@ use openseat_studio_store::model::{Page, SessionFilter};
 use openseat_studio_types::config::{Backend, Config};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::helper::{CheckHost, HostFacts, Ping, fact};
+use openseat_studio_types::launcher::BackendKind;
 use openseat_studio_types::names::{AGENT_PROGRAM, PRODUCT};
 use openseat_studio_types::session::{Session, SessionState};
 use serde_json::Value;
@@ -31,11 +33,21 @@ const OF_FACTS: [&str; 6] = [
     "CHK-HOST-13",
 ];
 const CANARY: &str = "CHK-HOST-14";
+const LINGER: &str = "CHK-HOST-15";
 
 pub(super) async fn probes(config: &Config, around: &Surroundings, out: &mut Vec<Probe>) {
     let is_server = around.server.as_ref().is_some_and(|s| s.uid == around.uid);
     if !is_server {
-        let ids = ["CHK-HOST-01"].into_iter().chain(OF_FACTS).chain([CANARY]);
+        let with_containers = config
+            .backends
+            .iter()
+            .any(|b| b.kind == BackendKind::Container);
+        let of_containers = containers::PROBES.into_iter().filter(|_| with_containers);
+        let ids = ["CHK-HOST-01"]
+            .into_iter()
+            .chain(OF_FACTS)
+            .chain(of_containers)
+            .chain([CANARY, LINGER]);
         out.extend(ids.map(|id| {
             Probe::not_run(
                 id,
@@ -53,12 +65,14 @@ pub(super) async fn probes(config: &Config, around: &Surroundings, out: &mut Vec
     );
     out.push(helper(ping.await.err(), around));
 
+    let mut linger = None;
     for (index, backend) in config.backends.iter().enumerate() {
         let (a, b) = backend.canary_users.clone().unzip();
         let call = CheckHost {
             backend: backend.name.clone(),
             canary_user_a: a,
             canary_user_b: b,
+            container_mode: backend.container_mode(),
         };
         let facts = around
             .helper
@@ -75,11 +89,30 @@ pub(super) async fn probes(config: &Config, around: &Surroundings, out: &mut Vec
                 Err(error) => out.extend(OF_FACTS.map(|id| no_answer(id, error))),
             }
         }
+        if backend.kind == BackendKind::Container {
+            match &facts {
+                Ok(facts) => out.extend(containers::probes(backend, facts)),
+                Err(error) => out.extend(containers::PROBES.map(|id| no_answer(id, error))),
+            }
+        }
+        // The host is the same here too, but it takes an account to ask with.
+        let has_answer = |f: &HostFacts| {
+            f.facts
+                .get(fact::LINGER)
+                .is_some_and(|l| l["may"].is_boolean())
+        };
+        if linger.is_none() || facts.as_ref().is_ok_and(has_answer) {
+            linger = Some(match &facts {
+                Ok(facts) => lingering(facts),
+                Err(error) => no_answer(LINGER, error),
+            });
+        }
         out.push(match facts {
             Ok(facts) => canary(backend, &facts, around).await,
             Err(error) => no_answer(CANARY, &error),
         });
     }
+    out.extend(linger);
 }
 
 fn no_answer(id: &str, error: &Error) -> Probe {
@@ -229,6 +262,17 @@ fn pam_file(facts: &HostFacts) -> Probe {
 
 fn controllers(facts: &HostFacts) -> Probe {
     const ID: &str = "CHK-HOST-04";
+    if known(facts, fact::CGROUP_VERSION).and_then(Value::as_u64) == Some(1) {
+        return Probe::problem(
+            ID,
+            Area::Host,
+            format!(
+                "host controllers: this host has control groups of version 1 ({})",
+                ErrorCode::LauncherProtectionMissing
+            ),
+            "start the host with control groups of version 2, which is the default of the distribution",
+        );
+    }
     let Some(found) = known(facts, fact::CONTROLLERS) else {
         return not_known(ID, "the controllers of the control groups");
     };
@@ -374,6 +418,47 @@ fn agent(facts: &HostFacts) -> Probe {
             fix,
         ),
     }
+}
+
+/// What a session leaves in the home can run on the host by itself where the
+/// account has a user manager without a sign-in (CNTR-01).
+fn lingering(facts: &HostFacts) -> Probe {
+    const ID: &str = LINGER;
+    const RULE: &str = "/usr/share/polkit-1/rules.d/10-openseat-studio-linger.rules";
+    let Some(linger) = known(facts, fact::LINGER) else {
+        return not_known(ID, "who has lingering");
+    };
+    let mut lines: Vec<String> = texts(&linger["accounts"])
+        .into_iter()
+        .map(|name| {
+            format!(
+                "host lingering of {name}: on, so a program that a session leaves in the home can \
+                 run at each boot; switch it off with loginctl disable-linger {name} where nobody \
+                 needs it"
+            )
+        })
+        .collect();
+    match linger["may"].as_bool() {
+        Some(false) => {}
+        Some(true) => lines.push(format!(
+            "host lingering: a program of a person can switch it on without a password, as was \
+             asked for the first account of the canary; the rule of the package against it, \
+             {RULE}, is missing, or another rule comes before it"
+        )),
+        None => lines.push(
+            "host lingering: whether a person can switch it on is not known, because no account \
+             of the canary is set or polkit did not answer"
+                .into(),
+        ),
+    }
+    let mut lines = lines.into_iter();
+    let Some(first) = lines.next() else {
+        let good = "host lingering: off, and refused to the persons";
+        return Probe::ok(ID, Area::Host, good);
+    };
+    let mut probe = Probe::warning(ID, Area::Host, first);
+    probe.lines.extend(lines);
+    probe
 }
 
 fn uid_ranges(facts: &HostFacts) -> Probe {

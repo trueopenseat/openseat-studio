@@ -26,6 +26,8 @@ pub const PAMD_CONFIG_FILE: &str = "/etc/openseat-studio/pamd.toml";
 pub const HELPER_SOCKET: &str = "/run/openseat-studio-helper/helper.sock";
 /// The socket of the PAM broker.
 pub const PAMD_SOCKET: &str = "/run/openseat-studio-pamd/pamd.sock";
+/// The directory of everything that does not outlive the host.
+pub const RUNTIME_ROOT: &str = "/run/openseat-studio";
 /// The directory that holds one directory per session object.
 pub const SESSION_RUNTIME_ROOT: &str = "/run/openseat-studio/s";
 /// The bootstrap file inside the runtime directory of a session.
@@ -106,6 +108,72 @@ pub const LABEL_INSTALLATION: &str = "studio.openseat.eu/installation-id";
 pub const LABEL_SESSION: &str = "studio.openseat.eu/session-id";
 /// The label with the generation.
 pub const LABEL_GENERATION: &str = "studio.openseat.eu/generation";
+
+/// The label with the start mark of the generation.
+pub const LABEL_START_MARK: &str = "studio.openseat.eu/start-mark";
+/// The label with the name of the backend. Two entries of the configuration
+/// can use the same storage, and each lists its own objects alone.
+pub const LABEL_BACKEND: &str = "studio.openseat.eu/backend";
+
+/// The directory of the agent socket, which holds nothing else.
+pub const AGENT_SOCKET_DIR: &str = "/run/openseat-studio/agent";
+/// The directory with one directory of container storage per account.
+pub const CONTAINER_STORAGE_ROOT: &str = "/var/lib/openseat-studio-storage";
+/// The home of every Podman command of the Studio. Root alone writes it.
+pub const PODMAN_HOME: &str = "/usr/lib/openseat-studio/podman";
+/// The directory in the storage of an account that Podman uses for the rest.
+pub const PODMAN_DATA_DIR: &str = "openseat-studio-podman";
+/// The directory in the runtime directory of a container session that is its
+/// `XDG_RUNTIME_DIR`.
+pub const XDG_DIR: &str = "xdg";
+/// The options with which every Podman command of the Studio works: where a
+/// person's images and containers are, and that Podman makes control groups
+/// itself.
+#[must_use]
+pub fn podman_options(root: &std::path::Path, run_root: &std::path::Path) -> [String; 4] {
+    [
+        "--cgroup-manager=cgroupfs".into(),
+        "--storage-driver=overlay".into(),
+        format!("--root={}", root.display()),
+        format!("--runroot={}", run_root.display()),
+    ]
+}
+
+/// The local name that an image gets when a session can start from it. The
+/// tag is the key of the job that made it ready.
+pub const READY_IMAGE: &str = "localhost/openseat-studio-ready";
+
+/// The container of a session object.
+#[must_use]
+pub fn session_container(object: &crate::handle::ObjectName) -> String {
+    format!("openseat-studio-{object}")
+}
+
+/// The unit that runs the client of Podman for a session object:
+/// `openseat-studio-c-<handle>-g<generation>.service`.
+#[must_use]
+pub fn container_unit(object: &crate::handle::ObjectName) -> String {
+    format!(
+        "openseat-studio-c-{}-g{}.service",
+        object.handle(),
+        object.generation()
+    )
+}
+
+/// The object name of a unit with a client of Podman, else `None`.
+#[must_use]
+pub fn object_of_container_unit(unit: &str) -> Option<crate::handle::ObjectName> {
+    let name = unit
+        .strip_prefix("openseat-studio-c-")?
+        .strip_suffix(".service")?;
+    crate::handle::ObjectName::parse(&format!("s-{name}")).ok()
+}
+
+/// The object name of a container, else `None`.
+#[must_use]
+pub fn object_of_container(name: &str) -> Option<crate::handle::ObjectName> {
+    crate::handle::ObjectName::parse(name.strip_prefix("openseat-studio-")?).ok()
+}
 
 /// The systemd unit of a session object. No wider pattern than
 /// `openseat-studio-s-*` may be used to list them: the Hub has units too.
@@ -206,6 +274,14 @@ mod tests {
             object_of_unit("openseat-s-abcdefghijklmnop-g3.service"),
             None
         );
+        let unit = container_unit(&object);
+        assert_eq!(unit, "openseat-studio-c-abcdefghijklmnop-g3.service");
+        assert_eq!(object_of_container_unit(&unit), Some(object.clone()));
+        assert_eq!(object_of_unit(&unit), None);
+        assert_eq!(object_of_container_unit(&session_unit(&object)), None);
+        let container = session_container(&object);
+        assert_eq!(container, "openseat-studio-s-abcdefghijklmnop-g3");
+        assert_eq!(object_of_container(&container), Some(object.clone()));
         assert_eq!(
             session_runtime_dir(&object).to_str(),
             Some("/run/openseat-studio/s/abcdefghijklmnop-g3")

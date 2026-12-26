@@ -7,7 +7,7 @@ use super::{Surroundings, pam};
 use crate::api::description;
 use crate::catalogue::Catalogue;
 use crate::catalogue::products::Installed;
-use crate::catalogue::shares_loopback;
+use crate::catalogue::{serves, shares_loopback};
 use crate::keys;
 use openseat_studio_proxy::ladder::Certificate;
 use openseat_studio_store::Address;
@@ -15,7 +15,7 @@ use openseat_studio_store::model::Page;
 use openseat_studio_types::config::{Config, OidcMode, Tls, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::identity::{LookupAnswer, SignInMethod};
-use openseat_studio_types::launcher::ProbeOutcome;
+use openseat_studio_types::launcher::{BackendKind, ProbeOutcome};
 use openseat_studio_types::ops;
 use openseat_studio_types::session_type::{Signal, is_defined};
 use openseat_studio_types::time::Timestamp;
@@ -56,6 +56,7 @@ pub(super) async fn probes(
     out.push(first_administrator(config, around).await);
     out.push(definitions(around));
     out.push(installed(config, around).await);
+    out.extend(images(config));
     out.push(Probe::ok(
         "CHK-STYP-03",
         Area::SessionTypes,
@@ -977,6 +978,38 @@ pub(super) fn idle_policy(config: &Config, catalogue: &Catalogue, tells: bool) -
     probe
 }
 
+/// CHK-STYP-06. No operation of the helper looks into an image, and an image
+/// that nobody looked into is never said to be good.
+fn images(config: &Config) -> Option<Probe> {
+    const ID: &str = "CHK-STYP-06";
+    let mut backends = config.backends.iter();
+    let backend = backends.find(|b| b.kind == BackendKind::Container)?;
+    let of_images = config.presets.iter().filter(|p| serves(backend, p));
+    let mut lines = of_images.map(|p| {
+        format!(
+            "preset images: {} of the preset {} is not looked into; a start shows whether it has {}",
+            p.base,
+            p.name,
+            p.session_types.join(", ")
+        )
+    });
+    let Some(first) = lines.next() else {
+        return Some(Probe::ok(
+            ID,
+            Area::SessionTypes,
+            "preset images: no preset names one",
+        ));
+    };
+    let mut probe = Probe::not_run(
+        ID,
+        Area::SessionTypes,
+        first,
+        "start a session of each type from each image, and rebuild an image that lacks a product",
+    );
+    probe.lines.extend(lines);
+    Some(probe)
+}
+
 async fn installed(config: &Config, around: &Surroundings) -> Probe {
     const ID: &str = "CHK-STYP-02";
     const FIX: &str =
@@ -986,14 +1019,22 @@ async fn installed(config: &Config, around: &Surroundings) -> Probe {
     for (name, definition) in around.catalogue.definitions() {
         // CHK-STYP-01 tells what is wrong with a definition.
         let Ok(definition) = definition else { continue };
-        let found = around.catalogue.installed_patiently(definition).await;
-        if !config.session_types.iter().any(|t| t == name) {
+        let is_enabled = config.session_types.iter().any(|t| t == name);
+        // CHK-STYP-06 is about the images.
+        let of_images = is_enabled && !around.catalogue.is_of_host(name);
+        let found = if of_images {
+            Installed::Ready(Vec::new())
+        } else {
+            around.catalogue.installed_patiently(definition).await
+        };
+        if !is_enabled {
             if matches!(found, Installed::Ready(_)) {
                 disabled.push(name.to_owned());
             }
             continue;
         }
         match found.verdict(definition) {
+            Ok(()) if of_images => good.push(format!("{name} (from images alone)")),
             Ok(()) => good.push(name.to_owned()),
             Err(why) if found == Installed::Unanswered => unanswered.push(why),
             Err(why) => wrong.push(format!(

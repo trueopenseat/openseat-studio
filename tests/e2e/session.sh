@@ -3,29 +3,64 @@
 # two persons with accounts of the host, `check`, the sign-in, a terminal and
 # an editor over HTTPS and WebSocket, `ssh`, `scp` and `sftp`, stop, resume,
 # delete, a restart of the server and the end of the helper in between, and
-# shared ports. AT-LNCH-03-3, -03-6, AT-SSHX-01-1, -01-3, -01-5, -01-7,
+# shared ports. AT-LNCH-03-3, -03-6, -03-8, AT-SSHX-01-1, -01-3, -01-5, -01-7,
 # -01-18, -02-1 to -02-3, and AT-PORT-07-9 and -07-11.
 #
-# usage: session.sh PRODUCTS
+# usage: session.sh PRODUCTS [BASE]
 #   PRODUCTS is a directory with the program `ttyd` and the unpacked release
 #   of code-server as `code-server`. With `julia-env`, a directory that has
 #   `bin/julia` with Pluto, the notebooks are real. The package has to be installed, on a
 #   host without users of the Studio. See lib.sh for the host.
 #   It needs the packages tmux, dnsmasq-base, openssl, ca-certificates and
 #   openssh-client, and python3.
-#   With KEEP=yes the server and the persons stay, for a browser.
+#   With BASE every session runs in a container instead. BASE is the image of
+#   containers-host.sh, which has to have run. An image with the products and
+#   JupyterLab is made from it. AT-LNCH-04-1, -04-7, AT-IDEN-05-1, -05-3 and
+#   AT-PRXY-04-2.
+#   With KEEP=yes the server and the persons stay, for a browser. SLOW=yes is
+#   for a machine that is emulated.
 . "$(dirname "$0")/lib.sh"
 
 [ "${OPENSEAT_STUDIO_CHANGE_THIS_HOST:-}" = yes ] ||
     fail 'refused: this changes the machine. Set OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes on one that is thrown away'
-[ $# = 1 ] || fail "usage: session.sh PRODUCTS"
-products=$(realpath "$1")
+[ $# = 1 ] || [ $# = 2 ] || fail "usage: session.sh PRODUCTS [BASE]"
+products=$(realpath "$1") from=${2:-}
+base=host kind=systemd types='"terminal", "code-server", "pluto"' more=
 service=openseat-studio.service
 config=/etc/openseat-studio/studio.toml
 tls=/etc/openseat-studio/tls
 [ ! -e /var/lib/openseat-studio/studio.db ] || fail "the Studio of this host was used before"
 
 step "the products"
+if [ -n "$from" ]; then
+    base=${from%:*}-products:1 kind=container types='"terminal", "code-server", "jupyterlab"'
+    # The first start of a person brings the image, which takes long on an
+    # emulated machine.
+    more='start_timeout = "40m"'
+    # An earlier run on this machine can have made it.
+    if ! curl -fsS "http://${base%%/*}/v2/studio-test-products/tags/list" 2>/dev/null | grep -q '"1"'; then
+    work=$(mktemp -d /var/tmp/products.XXXX)
+    cp -r "$products/ttyd" "$products/code-server" "$work/"
+    chmod -R u=rwX,go=rX "$work/code-server"
+    cat >"$work/Containerfile" <<IMAGE
+FROM $from
+USER root
+RUN apt-get update -q && apt-get install -y -q --no-install-recommends tmux python3-venv ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/jupyter && /opt/jupyter/bin/pip install -q --cert /host-ca.pem --no-cache-dir jupyterlab==4.7.0 jupyter_server==2.21.2 && ln -s /opt/jupyter/bin/jupyter* /usr/local/bin/
+COPY --chmod=755 ttyd /usr/local/bin/ttyd
+COPY code-server /opt/code-server
+RUN ln -s /opt/code-server/bin/code-server /usr/local/bin/code-server
+USER www-data
+IMAGE
+    root=(podman --root "$work/store" --runroot "$work/run" --storage-driver overlay)
+    # What this host trusts, so that a proxy of the site does no harm.
+    "${root[@]}" build -q --network=host -v /etc/ssl/certs/ca-certificates.crt:/host-ca.pem:ro \
+        -t "$base" "$work" >/dev/null
+    "${root[@]}" push -q "$base"
+    "${root[@]}" rmi -af >/dev/null
+    rm -rf "$work"
+    fi
+else
 command -v tmux >/dev/null || fail "there is no tmux"
 install -m 755 "$products/ttyd" /usr/local/bin/ttyd
 rm -rf /opt/code-server
@@ -33,8 +68,11 @@ cp -r "$products/code-server" /opt/code-server
 chown -R root:root /opt/code-server
 chmod -R u=rwX,go=rX /opt/code-server
 ln -sf /opt/code-server/bin/code-server /usr/local/bin/code-server
+fi
 
-if [ -d "$products/julia-env" ]; then
+if [ -n "$from" ]; then
+    :
+elif [ -d "$products/julia-env" ]; then
     # Its packages are below it, so it stays where it is.
     ln -sf "$products/julia-env/bin/julia" /usr/local/bin/julia
 else
@@ -51,6 +89,12 @@ id studio-laptop >/dev/null 2>&1 || useradd --create-home --shell /bin/bash stud
 for name in studio-canary-a studio-canary-b; do
     id $name >/dev/null 2>&1 || useradd --create-home --shell /bin/bash $name
 done
+if [ -n "$from" ]; then
+    "$here/containers-host.sh" studio-ana studio-ben studio-canary-a studio-canary-b
+fi
+
+# A server of Ubuntu has it.
+command -v pkcheck >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -q polkitd >/dev/null 2>&1
 
 step "names that lead to this host"
 command -v dnsmasq >/dev/null || fail "there is no dnsmasq (package dnsmasq-base)"
@@ -104,7 +148,7 @@ tls_cert = "$tls/content.pem"
 tls_key_file = "$tls/content.key"
 
 [session_types]
-enabled = ["terminal", "code-server", "pluto"]
+enabled = [$types]
 
 [lifecycle]
 max_active_per_user = 4
@@ -123,9 +167,16 @@ processes = 512
 [[presets]]
 name = "standard"
 title = "Standard"
-base = "host"
-session_types = ["terminal", "code-server", "pluto"]
+base = "$base"
+session_types = [$types]
 resource_profiles = ["small"]
+
+[[presets]]
+name = "brief"
+base = "$base"
+session_types = ["terminal"]
+resource_profiles = ["small"]
+idle_timeout = "1m"
 
 [[identity.mapping]]
 method = "local"
@@ -139,10 +190,11 @@ account = "studio-ben"
 
 [[backends]]
 name = "host"
-kind = "systemd"
+kind = "$kind"
 default = true
 canary_user_a = "studio-canary-a"
 canary_user_b = "studio-canary-b"
+$more
 TOML
 systemctl start $service
 for _ in $(seq 60); do
@@ -155,12 +207,26 @@ done
 step "check, with the canary"
 for _ in 1 2 3 4 5; do
     if found=$(as $account openseat-studio check --probe-external 2>&1); then break; fi
+    if [ -n "$from" ]; then
+        # The first command of Podman for a person takes longest.
+        [ "${SLOW:-}" != yes ] || break
+        case "$found" in *"did not finish in time"*) continue ;; *) break ;; esac
+    fi
     # On a slow machine a product does not say its version in time.
     has "check" "is still being read" "$found"
     [ "$(grep -c 'PROBLEM:\|NOT ATTEMPTED:' <<<"$found")" = 1 ] || fail "$found"
 done
 echo "$found"
-has "check" "result: ready" "$found"
+has "check" "host lingering: off, and refused to the persons" "$found"
+if [ -z "$from" ]; then
+    has "check" "result: ready" "$found"
+else
+    # Nothing looks into an image yet, and check says so.
+    has "check" "preset images: $base" "$found"
+    # An emulated machine has SLOW=yes: there some answers come too late.
+    [ "${SLOW:-}" = yes ] ||
+        is "what check finds" 2 "$(grep -c 'PROBLEM:\|NOT ATTEMPTED:' <<<"$found")"
+fi
 
 step "the persons"
 ana=$(as $account openseat-studio --json user add ana)
@@ -168,16 +234,20 @@ ben=$(as $account openseat-studio --json user add ben)
 
 step "the way"
 since=$(date '+%F %T')
-if ! ANA=$ana BEN=$ben python3 -I "$here/session.py" $tls/ca.pem; then
+if ! ANA=$ana BEN=$ben KIND=$kind python3 -I "$here/session.py" $tls/ca.pem; then
     journalctl -u $service -u openseat-studio-helper.service --since "$since" -o cat -n 80 >&2
     fail "the way"
 fi
 
-step "the ports"
-since=$(date '+%F %T')
-if ! python3 -I "$here/ports.py" $tls/ca.pem; then
-    journalctl -u $service -u 'openseat-studio-s-*' --since "$since" -o cat -n 80 >&2
-    fail "the ports"
+# The servers of these are on the loopback of the host, which a container
+# does not share.
+if [ -z "$from" ]; then
+    step "the ports"
+    since=$(date '+%F %T')
+    if ! python3 -I "$here/ports.py" $tls/ca.pem; then
+        journalctl -u $service -u 'openseat-studio-s-*' --since "$since" -o cat -n 80 >&2
+        fail "the ports"
+    fi
 fi
 [ "${KEEP:-}" != yes ] || exit 0
 
@@ -198,7 +268,7 @@ as $account openseat-studio storage cleanup --dismiss "$gone" --backend host --c
 [ -d /home/studio-ben ] || fail "the home is gone"
 
 step "nothing is left"
-is "the units" "" "$(systemctl list-units --all --plain --no-legend 'openseat-studio-[sq]-*')"
+is "the units" "" "$(systemctl list-units --all --plain --no-legend 'openseat-studio-[scqj]-*')"
 is "the directories" "" "$(ls /run/openseat-studio/s /run/openseat-studio/canary | grep -v : | xargs)"
 is "failed units" "" "$(systemctl list-units --failed --plain --no-legend 'openseat-studio*')"
 echo

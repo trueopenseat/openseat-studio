@@ -14,7 +14,7 @@ use std::path::Path;
 const NO_PAM_SESSION: &str = "no_pam_session";
 /// The slices above a session. An operator can take a controller from one.
 const SLICES: [&str; 3] = ["-.slice", "openseat.slice", names::SESSION_SLICE];
-const PACKAGES: &str = "/var/lib/dpkg/status";
+pub const PACKAGES: &str = "/var/lib/dpkg/status";
 /// Longer than the status of any host.
 const MAX_LINES: usize = 4_000_000;
 
@@ -71,7 +71,10 @@ fn of_files(disabled: Option<&[String]>) -> HostFacts {
             fact::PAM_SESSION_MODULES,
             json!(pam.ok().map(|text| session_modules(&text))),
         ),
-        (fact::AGENT_VERSION, json!(package_version(PACKAGES))),
+        (
+            fact::AGENT_VERSION,
+            json!(package_version(PACKAGES, names::PRODUCT)),
+        ),
         (fact::AGENT_FILE, json!(file_mark(agent))),
     ];
     HostFacts {
@@ -99,15 +102,15 @@ fn session_modules(text: &str) -> Vec<String> {
     modules.collect()
 }
 
-/// The version of the installed package. Root never runs the agent to learn
+/// The version of an installed package, as of our own. Root never runs the agent to learn
 /// it, so without a package it is not known.
-fn package_version(file: &str) -> Option<String> {
+pub fn package_version(file: &str, package: &str) -> Option<String> {
     let lines = BufReader::new(std::fs::File::open(file).ok()?).lines();
     let mut ours = false;
     for line in lines.take(MAX_LINES) {
         let line = line.ok()?;
         if let Some(name) = line.strip_prefix("Package: ") {
-            ours = name == names::PRODUCT;
+            ours = name == package;
         } else if line.is_empty() {
             ours = false;
         } else if let Some(version) = line.strip_prefix("Version: ").filter(|_| ours) {
@@ -152,11 +155,14 @@ mod tests {
                     Package: zsh\nVersion: 5\n";
         std::fs::write(&file, text).unwrap();
         assert_eq!(
-            package_version(file.to_str().unwrap()).as_deref(),
+            package_version(file.to_str().unwrap(), names::PRODUCT).as_deref(),
             Some("0.1.0-1")
         );
         std::fs::write(&file, "Package: zsh\nVersion: 5\n").unwrap();
-        assert_eq!(package_version(file.to_str().unwrap()), None);
+        assert_eq!(
+            package_version(file.to_str().unwrap(), names::PRODUCT),
+            None
+        );
         std::fs::remove_file(&file).unwrap();
     }
 }

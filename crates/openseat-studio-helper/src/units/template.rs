@@ -15,8 +15,8 @@ use std::path::Path;
 use zbus::zvariant::Value;
 
 /// What systemd and D-Bus say for "no limit".
-const INFINITY: u64 = u64::MAX;
-const SECOND: u64 = 1_000_000;
+pub const INFINITY: u64 = u64::MAX;
+pub const SECOND: u64 = 1_000_000;
 /// The largest page of memory that a kernel is built with.
 const LARGEST_PAGE: u64 = 64 * 1024;
 
@@ -27,7 +27,7 @@ const SESSION: &str = "OPENSEAT_STUDIO_SESSION_ID=";
 const START_MARK: &str = "OPENSEAT_STUDIO_START_MARK=";
 const BACKEND: &str = "OPENSEAT_STUDIO_BACKEND=";
 
-fn strings(items: impl IntoIterator<Item = String>) -> Value<'static> {
+pub fn strings(items: impl IntoIterator<Item = String>) -> Value<'static> {
     Value::from(items.into_iter().collect::<Vec<_>>())
 }
 
@@ -38,7 +38,7 @@ pub fn command(argv: &[String]) -> Value<'static> {
 
 /// The limits as systemd takes them, each of them stated, so that a limit
 /// that is not wanted differs from one that was forgotten.
-struct Limits {
+pub struct Limits {
     cpu_quota: u64,
     cpu_weight: u64,
     memory_max: u64,
@@ -62,7 +62,7 @@ impl From<&Resources> for Limits {
 
 impl Limits {
     /// The properties under the names by which they are read back.
-    fn properties(&self) -> Vec<(&'static str, &'static str, u64)> {
+    pub fn properties(&self) -> Vec<(&'static str, &'static str, u64)> {
         let mut all = vec![
             ("cpu", "CPUQuotaPerSecUSec", self.cpu_quota),
             ("memory", "MemoryMax", self.memory_max),
@@ -75,7 +75,7 @@ impl Limits {
 }
 
 /// `(family, address, prefix)`, as D-Bus takes the address lists.
-fn address(text: &str) -> Option<(i32, Vec<u8>, u32)> {
+pub fn address(text: &str) -> Option<(i32, Vec<u8>, u32)> {
     const AF_INET: i32 = 2;
     const AF_INET6: i32 = 10;
     let (address, prefix) = text.split_once('/')?;
@@ -165,19 +165,21 @@ pub fn session(spec: &UnitSpec) -> Vec<Property> {
         ("StandardOutput", "journal".into()),
         ("StandardError", "journal".into()),
         ("SyslogIdentifier", identifier(spec).into()),
-        (
-            "LogExtraFields",
-            Value::from(vec![
-                format!("{INSTALLATION}{}", spec.labels.installation_id).into_bytes(),
-                format!("{SESSION}{}", spec.labels.session_id).into_bytes(),
-                format!("{BACKEND}{}", spec.backend).into_bytes(),
-                format!("{START_MARK}{}", spec.start_mark.as_str()).into_bytes(),
-            ]),
-        ),
+        ("LogExtraFields", log_fields(spec)),
     ];
     let limits = Limits::from(&spec.resources).properties();
     properties.extend(limits.into_iter().map(|(_, name, n)| (name, n.into())));
     properties
+}
+
+/// The fields by which the unit of a session is known as ours.
+pub fn log_fields(spec: &UnitSpec) -> Value<'static> {
+    Value::from(vec![
+        format!("{INSTALLATION}{}", spec.labels.installation_id).into_bytes(),
+        format!("{SESSION}{}", spec.labels.session_id).into_bytes(),
+        format!("{BACKEND}{}", spec.backend).into_bytes(),
+        format!("{START_MARK}{}", spec.start_mark.as_str()).into_bytes(),
+    ])
 }
 
 /// Whose unit it is, and which start made it.
@@ -190,10 +192,26 @@ pub struct Marks {
     pub start: Option<StartMark>,
 }
 
+impl Marks {
+    /// Whether the start of a spec made the unit.
+    pub fn are_of(&self, spec: &UnitSpec) -> bool {
+        self.installation == spec.labels.installation_id
+            && self.session == spec.labels.session_id
+            && self.backend == spec.backend
+            // One without a mark was not made by this start either.
+            && self.start.as_ref() == Some(&spec.start_mark)
+    }
+}
+
 /// The marks of a unit that this helper made, and `None` for a foreign one,
 /// whatever its name is.
 pub fn marks(unit: &Unit) -> Option<Marks> {
-    if unit.program() != names::AGENT_PROGRAM || unit.text("Slice") != names::SESSION_SLICE {
+    marks_of(unit, names::AGENT_PROGRAM)
+}
+
+/// The same of a unit that runs this program.
+pub fn marks_of(unit: &Unit, program: &str) -> Option<Marks> {
+    if unit.program() != program || unit.text("Slice") != names::SESSION_SLICE {
         return None;
     }
     let fields = unit.byte_texts("LogExtraFields");
@@ -226,17 +244,23 @@ fn mismatch(resource: &str, what: &str) -> Error {
 
 /// Compares the properties of a started unit with the request.
 pub fn check_properties(unit: &Unit, spec: &UnitSpec) -> Result<()> {
-    for (resource, name, wanted) in Limits::from(&spec.resources).properties() {
-        if unit.number(name) != Some(wanted) {
-            return Err(mismatch(resource, name));
-        }
-    }
+    check_limits(unit, &spec.resources)?;
     if unit.flag("PrivateNetwork") != Some(spec.network == NetworkRule::DenyAll) {
         return Err(Error::new(
             ErrorCode::LauncherStartFailed,
             "The outbound rule is not enforced, so the session was not started.",
         )
         .with("readback", "PrivateNetwork"));
+    }
+    Ok(())
+}
+
+/// Compares the limits of a started unit with those of the request.
+pub fn check_limits(unit: &Unit, resources: &Resources) -> Result<()> {
+    for (resource, name, wanted) in Limits::from(resources).properties() {
+        if unit.number(name) != Some(wanted) {
+            return Err(mismatch(resource, name));
+        }
     }
     Ok(())
 }
@@ -370,6 +394,7 @@ pub mod tests {
             runtime_dir: names::session_runtime_dir(&object),
             start_mark: StartMark::random().unwrap(),
             object,
+            container: None,
         }
     }
 

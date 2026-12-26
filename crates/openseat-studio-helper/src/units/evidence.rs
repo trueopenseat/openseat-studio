@@ -19,9 +19,14 @@ use std::sync::{Mutex, PoisonError};
 static WRITING: Mutex<()> = Mutex::new(());
 
 /// Keeps the results of the attempts that were made.
-pub async fn keep(backend: &str, attempts: &[Attempted], facts: &HostFacts) -> Result<()> {
+pub async fn keep(
+    backend: &str,
+    kind: BackendKind,
+    attempts: &[Attempted],
+    facts: &HostFacts,
+) -> Result<()> {
     let at = SystemClock.now();
-    let judged: std::collections::BTreeMap<_, _> = fact::JUDGED
+    let judged: std::collections::BTreeMap<_, _> = fact::judged(kind)
         .iter()
         .map(|name| {
             let value = facts.facts.get(*name).cloned().unwrap_or_default();
@@ -43,7 +48,7 @@ pub async fn keep(backend: &str, attempts: &[Attempted], facts: &HostFacts) -> R
         .collect();
     let backend = backend.to_owned();
     blocking(move || {
-        write(Path::new(names::EVIDENCE_DIR), &backend, &entries).map_err(|e| {
+        write(Path::new(names::EVIDENCE_DIR), &backend, kind, &entries).map_err(|e| {
             tracing::error!(error = %e, "the evidence of the canary was not written");
             Error::new(
                 ErrorCode::LauncherUnavailable,
@@ -65,7 +70,12 @@ pub async fn keep(backend: &str, attempts: &[Attempted], facts: &HostFacts) -> R
 }
 
 /// Replaces the entries of the same attempts and leaves the others.
-fn write(dir: &Path, backend: &str, entries: &[EvidenceEntry]) -> std::io::Result<()> {
+fn write(
+    dir: &Path,
+    backend: &str,
+    kind: BackendKind,
+    entries: &[EvidenceEntry],
+) -> std::io::Result<()> {
     let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let found = std::fs::symlink_metadata(dir)?;
     let own = rustix::process::geteuid().as_raw();
@@ -76,10 +86,10 @@ fn write(dir: &Path, backend: &str, entries: &[EvidenceEntry]) -> std::io::Resul
     let known = std::fs::read(&file).ok();
     let mut evidence = known
         .and_then(|text| serde_json::from_slice::<Evidence>(&text).ok())
-        .filter(|e| e.backend == backend && e.kind == BackendKind::Systemd)
+        .filter(|e| e.backend == backend && e.kind == kind)
         .unwrap_or_else(|| Evidence {
             backend: backend.to_owned(),
-            kind: BackendKind::Systemd,
+            kind,
             entries: Vec::new(),
         });
     evidence
@@ -126,8 +136,14 @@ mod tests {
             serde_json::from_slice::<Evidence>(&text).unwrap()
         };
         let (peer, stop) = (Attempt::PeerIsolationAttempt, Attempt::StopEndsAll);
-        write(&dir, "host", &[entry(peer, true, 1), entry(stop, true, 1)]).unwrap();
-        write(&dir, "host", &[entry(peer, false, 2)]).unwrap();
+        write(
+            &dir,
+            "host",
+            BackendKind::Systemd,
+            &[entry(peer, true, 1), entry(stop, true, 1)],
+        )
+        .unwrap();
+        write(&dir, "host", BackendKind::Systemd, &[entry(peer, false, 2)]).unwrap();
         assert_eq!(
             read().entries,
             [entry(stop, true, 1), entry(peer, false, 2)]
@@ -137,12 +153,12 @@ mod tests {
 
         // A broken file is evidence of nothing.
         std::fs::write(dir.join("host.json"), "{").unwrap();
-        write(&dir, "host", &[entry(stop, true, 3)]).unwrap();
+        write(&dir, "host", BackendKind::Systemd, &[entry(stop, true, 3)]).unwrap();
         assert_eq!(read().entries, [entry(stop, true, 3)]);
 
         std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o777))
             .unwrap();
-        assert!(write(&dir, "host", &[]).is_err());
+        assert!(write(&dir, "host", BackendKind::Systemd, &[]).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

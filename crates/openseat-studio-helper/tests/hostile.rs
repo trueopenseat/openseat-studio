@@ -7,13 +7,17 @@
 //! 4689afc401cec0114899cb0c1bb891bb3dc08c6b.
 
 use openseat_studio_helper::accounts::{Accounts, HostAccount, State};
+use openseat_studio_helper::units::containers::{Containers, Root};
 use openseat_studio_helper::units::{UnitSpec, Units};
 use openseat_studio_helper::{Helper, server};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::{Handle, ObjectName};
-use openseat_studio_types::helper::{Attempts, Ended, HostFacts, Lines, Policy, Probe, Request};
+use openseat_studio_types::helper::{
+    Attempts, Ended, HostFacts, ImagePull, ImageState, Lines, Policy, Probe, Request,
+};
 use openseat_studio_types::id::{InstallationId, RequestId, SessionId};
 use openseat_studio_types::identity::PosixIdentity;
+use openseat_studio_types::image::ImageRef;
 use openseat_studio_types::launcher::{BoxFuture, Listing, LogQuery, ObjectRef, ObjectStatus};
 use openseat_studio_types::secret::AgentSecretKind;
 use serde_json::{Value, json};
@@ -33,6 +37,7 @@ type Change<T> = fn(&mut T);
 /// A uid that no account of the machine has.
 const ANA: u32 = 41_001;
 const BEN: u32 = 41_002;
+const IMAGE: &str = "registry.example/team/python:3.14";
 
 #[derive(Default)]
 struct People {
@@ -149,6 +154,32 @@ impl Units for Machine {
             facts: BTreeMap::new(),
         }))
     }
+    fn may_linger(&self, _: PosixIdentity, _: Instant) -> BoxFuture<'_, Result<bool>> {
+        ready(Ok(false))
+    }
+}
+
+impl Containers for Machine {
+    fn pull(
+        &self,
+        who: PosixIdentity,
+        image: ImageRef,
+        _: Option<(u32, u32)>,
+        _: Instant,
+    ) -> BoxFuture<'_, Result<ImagePull>> {
+        assert_eq!((who.uid, image.as_str()), (ANA, IMAGE));
+        self.call("pull");
+        ready(Ok(ImagePull {
+            state: ImageState::Pulling,
+            reason: None,
+        }))
+    }
+    fn details(&self, _: Vec<PosixIdentity>, _: Instant) -> BoxFuture<'_, Result<HostFacts>> {
+        self.call("details");
+        ready(Ok(HostFacts {
+            facts: Default::default(),
+        }))
+    }
 }
 
 /// A running helper with its doubles, and a directory of its own.
@@ -156,6 +187,8 @@ struct World {
     dir: PathBuf,
     people: Arc<People>,
     machine: Arc<Machine>,
+    /// The machine of the containers.
+    podman: Arc<Machine>,
     /// The uid that may ask.
     server: u32,
     task: tokio::task::JoinHandle<Result<()>>,
@@ -223,8 +256,10 @@ impl World {
             uid => uid,
         };
         let (people, machine) = (Arc::new(People::default()), Arc::new(Machine::default()));
-        let helper =
-            Helper::new(policy, people.clone(), machine.clone()).with_runtime_root(dir.join("s"));
+        let podman = Arc::new(Machine::default());
+        let helper = Helper::new(policy, people.clone(), machine.clone())
+            .with_containers(podman.clone())
+            .with_runtime_root(dir.join("s"));
         let socket = dir.join("helper.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         mode(&socket, 0o666);
@@ -233,6 +268,7 @@ impl World {
             dir,
             people,
             machine,
+            podman,
             server,
             task,
         }
@@ -301,7 +337,9 @@ impl World {
 
     /// Whether nothing was made or asked for.
     fn untouched(&self) -> bool {
-        self.machine.calls.lock().unwrap().is_empty() && names(&self.dir.join("s")).is_empty()
+        self.machine.calls.lock().unwrap().is_empty()
+            && self.podman.calls.lock().unwrap().is_empty()
+            && names(&self.dir.join("s")).is_empty()
     }
 
     fn runtime_dir(&self, request: &Value) -> PathBuf {
@@ -396,6 +434,27 @@ fn start(user: &str) -> Value {
                 "trust_anchor": "",
                 "handle": letters,
             },
+        }),
+    )
+}
+
+/// The same start in a container.
+fn start_container(user: &str) -> Value {
+    let mut body = start(user);
+    body["op"] = "start_container".into();
+    body["container_mode"] = "rootless".into();
+    body["image"] = IMAGE.into();
+    body
+}
+
+fn pull(user: &str) -> Value {
+    request(
+        "pull_image",
+        json!({
+            "backend": "host",
+            "container_mode": "rootless",
+            "user_name": user,
+            "image": IMAGE,
         }),
     )
 }
@@ -509,6 +568,147 @@ async fn a_request_with_a_field_too_many_or_too_few_is_refused() {
     }
     assert_eq!(world.people.asked.load(Ordering::SeqCst), 0);
     assert!(world.untouched());
+}
+
+/// A caller chooses an image, and nothing of how Podman runs it.
+#[tokio::test]
+async fn a_request_for_a_container_with_more_than_its_fields_is_refused() {
+    if left_out() {
+        return;
+    }
+    let world = World::new(|_| {}).await;
+    world.person("ana", ANA);
+    let changes: [(&str, Change<Value>); 14] = [
+        ("args", |r| r["args"] = json!(["--privileged"])),
+        ("mounts", |r| r["mounts"] = json!(["/:/host"])),
+        ("root directory", |r| r["rootfs"] = "/".into()),
+        ("entrypoint", |r| r["entrypoint"] = "/bin/sh".into()),
+        ("user namespace", |r| r["userns"] = "host".into()),
+        ("host uid", |r| r["uid"] = 0.into()),
+        ("an option", |r| r["image"] = "--privileged".into()),
+        ("two words", |r| {
+            r["image"] = "registry.example/a:1 --privileged".into();
+        }),
+        ("no registry", |r| r["image"] = "python:3.14".into()),
+        ("a transport", |r| r["image"] = "dir:/etc".into()),
+        ("half a pair", |r| r["container_uid"] = 33.into()),
+        ("root inside", |r| {
+            r["container_uid"] = 0.into();
+            r["container_gid"] = 0.into();
+        }),
+        ("an unknown mode", |r| r["container_mode"] = "root".into()),
+        ("no mode", |r| {
+            r.as_object_mut().unwrap().remove("container_mode");
+        }),
+    ];
+    for (what, change) in changes {
+        for mut body in [start_container("ana"), pull("ana")] {
+            change(&mut body);
+            let answer = world.send(&body).await;
+            assert_eq!(code(&answer), "helper.bad_request", "{what}: {answer}");
+        }
+    }
+    // The nonce of a container becomes a part of a path.
+    for nonce in ["../../x", "abc", &"A".repeat(64), &"g".repeat(64)] {
+        for op in ["container_status", "delete_container"] {
+            let mut body = delete(&start("ana"), nonce);
+            body["op"] = op.into();
+            body["container_mode"] = "rootless".into();
+            if op == "container_status" {
+                body.as_object_mut().unwrap().remove("generation");
+            }
+            let answer = world.send(&body).await;
+            assert_eq!(code(&answer), "helper.bad_request", "{op} {nonce}");
+        }
+    }
+    assert!(world.untouched());
+}
+
+/// AT-LNCH-04-5: containers of root do not exist, for no request and by no
+/// file.
+#[tokio::test]
+async fn containers_of_root_cannot_be_asked_for() {
+    if left_out() {
+        return;
+    }
+    let world = World::new(|_| {}).await;
+    world.person("ana", ANA);
+    for mut body in [start_container("ana"), pull("ana")] {
+        body["container_mode"] = "rootful_uid".into();
+        let answer = world.send(&body).await;
+        assert_eq!(code(&answer), "helper.bad_request", "{answer}");
+    }
+    assert!(world.untouched());
+}
+
+/// An image is brought for an account that could start, and for no other.
+#[tokio::test]
+async fn an_image_is_brought_for_a_person_who_may_have_sessions() {
+    if left_out() {
+        return;
+    }
+    let world = World::new(|_| {}).await;
+    world.person("ana", ANA);
+    let mut locked = world.person("ben", BEN);
+    locked.state = State::Locked;
+    world.know(locked);
+    assert_eq!(world.send(&pull("ana")).await["state"], "pulling");
+    assert_eq!(*world.podman.calls.lock().unwrap(), ["pull"]);
+    let refused = world.send(&pull("ben")).await;
+    assert_eq!(code(&refused), "identity.account_locked");
+    let unknown = world.send(&pull("eve")).await;
+    assert_eq!(code(&unknown), "access.denied");
+    assert_eq!(*world.podman.calls.lock().unwrap(), ["pull"]);
+}
+
+/// A container has what a session of the host has, and a directory more.
+#[tokio::test]
+#[ignore = "needs root on a machine that is thrown away"]
+async fn a_container_is_started_replaced_and_deleted_as_a_session_is() {
+    let world = World::new(|_| {}).await;
+    world.person("ana", ANA);
+    let first = start_container("ana");
+    let dir = world.runtime_dir(&first);
+    let answer = world.send(&first).await;
+    assert_eq!(code(&answer), "no error", "{answer}");
+    {
+        let units = world.podman.units.lock().unwrap();
+        let (_, spec) = units.values().next().unwrap();
+        let container = spec.container.as_ref().unwrap();
+        assert!(matches!(&container.root, Root::Image(i) if i.as_str() == IMAGE));
+        assert!(world.machine.units.lock().unwrap().is_empty());
+    }
+    let facts = |name: &str| {
+        let m = dir.join(name).symlink_metadata().unwrap();
+        (m.uid(), m.mode() & 0o7777)
+    };
+    assert_eq!(facts("bootstrap.json"), (ANA, 0o600));
+    assert_eq!(facts("xdg"), (ANA, 0o700));
+    // The request for new material does not say of which kind it is.
+    let place = request(
+        "place_bootstrap",
+        json!({
+            "backend": "host",
+            "session_id": first["session_id"],
+            "generation": 1,
+            "object_name": first["object_name"],
+            "bootstrap": first["bootstrap"],
+        }),
+    );
+    assert_eq!(world.send(&place).await["placement"], "placed");
+    let stands = world.podman.units.lock().unwrap().values().count();
+    assert_eq!(stands, 1);
+    *world.podman.start_fails.lock().unwrap() = true;
+    let second = start_container("ana");
+    assert_eq!(code(&world.send(&second).await), "launcher.start_failed");
+    assert!(!world.runtime_dir(&second).exists());
+    // A home below a directory that lets nobody through is not reached.
+    let homes = world.dir.join("homes");
+    mode(&homes, 0o700);
+    let answer = world.send(&start_container("ana")).await;
+    assert_eq!(code(&answer), "launcher.start_failed");
+    let text = answer.to_string();
+    assert!(text.contains(&homes.display().to_string()), "{text}");
 }
 
 /// AT-IDEN-02-2, AT-OPER-05: bytes that are no request.

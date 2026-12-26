@@ -190,10 +190,6 @@ fn a_part_of_a_later_stage_is_refused_by_name() {
         ("[repositories]\nenabled = true", 5),
         ("[agent]\nurl = \"https://studio.example.com\"", 4),
         (
-            "[[backends]]\nname = \"c\"\nkind = \"container\"\ndefault = true",
-            3,
-        ),
-        (
             "[[backends]]\nname = \"c\"\nkind = \"kubernetes\"\ndefault = true",
             4,
         ),
@@ -244,6 +240,25 @@ fn a_key_of_another_kind_of_backend_is_unknown() {
         text,
         "line 9: backends[1].runtime is not a key of a backend of the kind systemd"
     );
+}
+
+#[test]
+fn a_backend_with_containers_has_the_one_runtime_and_mode() {
+    const ENTRY: &str = "[[backends]]\nname = \"c\"\nkind = \"container\"\ndefault = true\n";
+    for more in ["", "runtime = \"podman\"\ncontainer_mode = \"rootless\"\n"] {
+        let config = Config::parse(&format!("{SMALL}{ENTRY}{more}")).unwrap();
+        assert_eq!(config.backends[0].kind, BackendKind::Container);
+    }
+    for more in [
+        "runtime = \"docker\"",
+        "container_mode = \"rootful\"",
+        "container_mode = \"rootful_uid\"",
+    ] {
+        let (code, text) = only(&format!("{ENTRY}{more}"));
+        assert_eq!(code, ErrorCode::ConfigBadValue, "{more}: {text}");
+    }
+    let (code, _) = only(&format!("{ENTRY}storage_class = \"x\""));
+    assert_eq!(code, ErrorCode::ConfigUnknownKey);
 }
 
 #[test]

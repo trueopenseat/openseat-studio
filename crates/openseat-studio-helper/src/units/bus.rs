@@ -162,6 +162,40 @@ impl Bus {
         self.call("ResetFailedUnit", &(unit,)).await.map(drop)
     }
 
+    /// Whether polkit lets a process of an account do something without a
+    /// question.
+    pub async fn is_allowed(&self, action: &str, pid: u32, uid: u32) -> Answer<bool> {
+        const POLKIT: &str = "org.freedesktop.PolicyKit1";
+        let subject: HashMap<&str, Value<'_>> = HashMap::from([
+            ("pid", pid.into()),
+            // Zero has polkit read it.
+            ("start-time", 0_u64.into()),
+            ("uid", uid.cast_signed().into()),
+        ]);
+        let details: HashMap<&str, &str> = HashMap::new();
+        // Without the flag nobody is asked for a password.
+        let body = (("unix-process", subject), action, details, 0_u32, "");
+        let sent = self
+            .connection()
+            .await?
+            .call_method(
+                Some(POLKIT),
+                "/org/freedesktop/PolicyKit1/Authority",
+                Some("org.freedesktop.PolicyKit1.Authority"),
+                "CheckAuthorization",
+                &body,
+            )
+            .await;
+        match sent {
+            Ok(message) => {
+                type Said = (bool, bool, HashMap<String, String>);
+                let said: Said = message.body().deserialize().map_err(unreadable)?;
+                Ok(said.0)
+            }
+            Err(e) => Err(Refusal::Refused(e.to_string())),
+        }
+    }
+
     /// One unit, or `None` where systemd does not know it.
     pub async fn unit(&self, unit: &str) -> Answer<Option<Unit>> {
         let reply = match self.call("GetUnit", &(unit,)).await {

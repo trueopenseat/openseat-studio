@@ -75,6 +75,7 @@ mv "$server/usr/lib/systemd/system/openseat-studio-run.mount" \
     "$server/usr/lib/systemd/system/$(systemd-escape --path --suffix=mount /run/openseat-studio)"
 cp packaging/etc/*.toml "$server/etc/openseat-studio/"
 cp -r packaging/etc/pam.d "$server/etc/"
+install -D -m 644 -t "$server/usr/share/polkit-1/rules.d" packaging/polkit/*
 cp -r packaging/debian "$src/debian"
 cp NOTICE "$src/"
 echo NOTICE >"$src/debian/docs"

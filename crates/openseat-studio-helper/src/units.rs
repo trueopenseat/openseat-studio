@@ -8,14 +8,17 @@
 
 mod bus;
 mod canary;
+pub mod containers;
 mod evidence;
 mod facts;
 mod host;
 mod journal;
+pub(crate) mod linger;
 mod remove;
 mod template;
 
 pub use canary::{QUERY, query};
+use containers::ContainerSpec;
 
 use host::Host;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
@@ -60,6 +63,8 @@ pub struct UnitSpec {
     pub runtime_dir: PathBuf,
     /// The mark of the start: an object with another one is another object.
     pub start_mark: StartMark,
+    /// What it runs from, where it is a container.
+    pub container: Option<ContainerSpec>,
 }
 
 /// The systemd of a host.
@@ -104,6 +109,9 @@ pub trait Units: Send + Sync {
     ) -> BoxFuture<'_, Result<Attempts>>;
     /// What the host has.
     fn facts(&self) -> BoxFuture<'_, Result<HostFacts>>;
+    /// Whether a process of an account can start its user manager for good
+    /// without a password.
+    fn may_linger(&self, who: PosixIdentity, deadline: Instant) -> BoxFuture<'_, Result<bool>>;
 }
 
 /// The systemd that runs this host.
@@ -160,10 +168,16 @@ impl Units for Systemd {
         deadline: Instant,
     ) -> BoxFuture<'_, Result<Attempts>> {
         let host = self.0.clone();
-        whole(async move { canary::attempt(&host, &probe, &a, &b, deadline).await })
+        whole(async move {
+            canary::attempt(&canary::Place::Units(host), &probe, &a, &b, deadline).await
+        })
     }
     fn facts(&self) -> BoxFuture<'_, Result<HostFacts>> {
         Box::pin(self.0.facts())
+    }
+    fn may_linger(&self, who: PosixIdentity, deadline: Instant) -> BoxFuture<'_, Result<bool>> {
+        let host = self.0.clone();
+        whole(async move { host.may_linger(&who, deadline).await })
     }
 }
 

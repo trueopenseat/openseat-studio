@@ -1,10 +1,14 @@
 //! The client of the root helper: one connection, one request, one reply.
 
+use super::soon;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::frame;
-use openseat_studio_types::helper::{Call, Operation, Request, decode_reply};
+use openseat_studio_types::helper::{
+    Call, ContainerLogs, ContainerStatus, Lines, Operation, Request, SessionLogs, SessionStatus,
+    decode_reply,
+};
 use openseat_studio_types::id::RequestId;
-use openseat_studio_types::launcher::deadline_passed;
+use openseat_studio_types::launcher::{ContainerMode, ObjectRef, ObjectStatus, deadline_passed};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -54,6 +58,58 @@ impl HelperClient {
                 Error::new(ErrorCode::LauncherUnavailable, "The launch helper cannot be reached.")
             })
             .and_then(|body| decode_reply::<C>(request.id, &body))
+    }
+
+    /// The status of one incarnation, of a unit or of a container.
+    pub(crate) async fn status(
+        &self,
+        mode: Option<ContainerMode>,
+        object: ObjectRef,
+    ) -> Result<ObjectStatus> {
+        let code = ErrorCode::LauncherUnavailable;
+        let (backend, object_name, nonce) = (object.backend, object.name, object.nonce);
+        let answer = match mode {
+            None => {
+                let ask = SessionStatus {
+                    backend,
+                    object_name,
+                    nonce,
+                };
+                self.call(ask, soon(), code).await
+            }
+            Some(container_mode) => {
+                let ask = ContainerStatus {
+                    backend,
+                    container_mode,
+                    object_name,
+                    nonce,
+                };
+                self.call(ask, soon(), code).await
+            }
+        };
+        Ok(answer?.status)
+    }
+
+    /// A page of the output of one incarnation.
+    pub(crate) async fn lines(
+        &self,
+        mode: Option<ContainerMode>,
+        ask: SessionLogs,
+    ) -> Result<Lines> {
+        let code = ErrorCode::LauncherUnavailable;
+        let Some(container_mode) = mode else {
+            return self.call(ask, soon(), code).await;
+        };
+        let ask = ContainerLogs {
+            backend: ask.backend,
+            container_mode,
+            object_name: ask.object_name,
+            nonce: ask.nonce,
+            since: ask.since,
+            tail: ask.tail,
+            cursor: ask.cursor,
+        };
+        self.call(ask, soon(), code).await
     }
 
     async fn exchange(&self, request: &[u8]) -> std::io::Result<Vec<u8>> {
