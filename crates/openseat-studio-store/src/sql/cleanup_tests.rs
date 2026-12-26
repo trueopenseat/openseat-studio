@@ -1,6 +1,7 @@
 use super::super::tests::{Dir, TTL};
 use super::*;
-use crate::repo::{Audit, Installation};
+use crate::model::Page;
+use crate::repo::{Audit, Installation, Users};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::ErrorCode;
 use openseat_studio_types::id::InstanceId;
@@ -263,7 +264,7 @@ async fn no_session_is_deleted_without_the_lease() {
     store.close().await;
 }
 
-/// Row 308: the holder writes the fingerprint of the keys, in the place of
+/// DL-399: the holder writes the fingerprint of the keys, in the place of
 /// the one that it read. A store from before has no place for it.
 #[tokio::test]
 async fn the_fingerprint_of_the_keys_is_written_by_the_holder() {
@@ -296,5 +297,40 @@ async fn the_fingerprint_of_the_keys_is_written_by_the_holder() {
         .await
         .unwrap();
     assert_eq!(read().await, None);
+    store.close().await;
+}
+
+/// AT-DEPL-03-1: a list has one order whatever the language of the database
+/// is, that of the bytes, and page by page no name is left out.
+#[tokio::test]
+async fn at_depl_03_1_names_have_the_order_of_their_bytes() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = dir.open().await.unwrap();
+    let names = ["B", "Z", "a", "a-b", "ab", "b", "e", "z", "Ä", "É", "é"];
+    let seed: String = names
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(n, name)| {
+            format!(
+                "INSERT INTO users (id, name, created_at, row_version)
+                 VALUES ('01890a5d-ac96-774b-bcce-b302099a80{n:02}', '{name}', 0, 1);"
+            )
+        })
+        .collect();
+    store.seed(Box::leak(seed.into())).await.unwrap();
+    let mut seen = Vec::new();
+    loop {
+        let page = Page {
+            after: seen.last().cloned(),
+            limit: 2,
+        };
+        let users = Users::users(&store, None, None, page).await.unwrap();
+        if users.is_empty() {
+            break;
+        }
+        seen.extend(users.into_iter().map(|user| user.name));
+    }
+    assert_eq!(seen, names);
     store.close().await;
 }

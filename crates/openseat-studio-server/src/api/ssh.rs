@@ -33,6 +33,7 @@ use openseat_studio_types::ssh::{HostKey, STREAM_HEADER, SUBPROTOCOL, SshAnswer}
 use serde_json::json as object;
 use std::collections::HashMap;
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::Role;
@@ -264,6 +265,8 @@ async fn open(app: &App, mut call: Call) -> Result<Response> {
         return Err(refused(app, &call, None, error).await);
     }
     let response = no_browser(&call)?;
+    // From before the checks, so that no loss of the lease is missed.
+    let lost = app.lost.subscribe();
     let browser = call.head.extensions.remove::<OnUpgrade>();
     let browser = browser.ok_or_else(|| invalid("This connection cannot become a WebSocket."))?;
     let mut generation = None;
@@ -297,26 +300,41 @@ async fn open(app: &App, mut call: Call) -> Result<Response> {
         let Ok(Ok(io)) = timeout(UPGRADE, browser).await else {
             return;
         };
-        run(app, standing, session, TokioIo::new(io), stream).await;
+        let ends = Ends {
+            standing,
+            session,
+            lost,
+        };
+        run(app, ends, TokioIo::new(io), stream).await;
     });
     Ok(response)
 }
 
-async fn run(
-    app: App,
+/// What an open connection stands on.
+struct Ends {
     standing: Standing,
     session: Session,
-    io: TokioIo<hyper::upgrade::Upgraded>,
-    stream: SshStream,
-) {
+    /// Changes when the lease is lost.
+    lost: watch::Receiver<()>,
+}
+
+async fn run(app: App, ends: Ends, io: TokioIo<hyper::upgrade::Upgraded>, stream: SshStream) {
     let socket = WebSocketStream::from_raw_socket(io, Role::Server, Some(websocket_config())).await;
     let (from, to) = tokio::io::split(stream);
     let ping = app.config.content.websocket_ping_interval.std();
+    let Ends {
+        standing,
+        session,
+        mut lost,
+    } = ends;
     let stop = async {
         let mut stopping = app.stopping.subscribe();
         tokio::select! {
-            () = over(&app, standing, &session) => End::REVOKED,
+            // A server that may not serve any more cannot judge either.
+            biased;
+            _ = lost.changed() => End::RESTART,
             _ = stopping.wait_for(|stopping| *stopping) => End::RESTART,
+            () = over(&app, standing, &session) => End::REVOKED,
         }
     };
     let end = carry(socket, from, to, ping, stop).await;

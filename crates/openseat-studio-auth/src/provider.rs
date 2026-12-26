@@ -363,9 +363,10 @@ impl Provider {
     }
 }
 
-/// A proposed account name as it is kept, and none where there is none.
+/// A proposed account name as it is kept, and none where there is none or it
+/// has a zero character, which can be in no name and in no store.
 pub(crate) fn kept(from: &str, value: Option<&str>) -> Option<KeptName> {
-    let value = value.filter(|v| !v.is_empty())?;
+    let value = value.filter(|v| !v.is_empty() && !v.contains('\0'))?;
     let mut end = value.len().min(MAX_NAME);
     while !value.is_char_boundary(end) {
         end -= 1;

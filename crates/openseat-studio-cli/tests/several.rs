@@ -24,6 +24,8 @@ use openseat_studio_launch::Backends;
 use openseat_studio_proxy::ladder::SuffixList;
 use openseat_studio_server::{App, serve};
 use openseat_studio_store::AnyStore;
+use openseat_studio_store::model::{AuditFilter, Page};
+use openseat_studio_types::authz::Scope;
 use openseat_studio_types::config::Config;
 use openseat_studio_types::handle::Handle;
 use openseat_studio_types::identity::{LookupAnswer, PosixIdentity, Resolution};
@@ -31,7 +33,8 @@ use openseat_studio_types::names::{
     BOOTSTRAP_ENV, BOOTSTRAP_FILE, RUNTIME_DIR_ENV, TEST_RUNTIME_ROOT,
 };
 use openseat_studio_types::secret::Secret;
-use openseat_studio_types::time::SystemClock;
+use openseat_studio_types::ssh::{STREAM_HEADER, SUBPROTOCOL};
+use openseat_studio_types::time::{Clock, SystemClock};
 use rustix::process::Signal;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -52,6 +55,7 @@ use tokio_tungstenite::tungstenite::{self, Message, protocol::Role};
 const PERSON: u32 = 1000;
 const STUDIO: &str = "studio.example.org";
 const SESSIONS: &str = "/api/v1/sessions";
+const PASSWORD: &str = "a good password";
 /// The shortest life of a lease.
 const TTL: Duration = Duration::from_secs(6);
 /// The longest pause of an agent between two dials that failed, and what the
@@ -435,6 +439,8 @@ struct World {
     root: PathBuf,
     client: reqwest::Client,
     cookie: String,
+    /// An API token for SSH.
+    token: String,
     witness: Witness,
 }
 
@@ -476,6 +482,35 @@ async fn repeats(socket: &mut Socket, text: &str) {
     socket.send(Message::text(text)).await.unwrap();
     let answer = message(socket, Duration::from_secs(10)).await;
     assert_eq!(answer, Some(Message::text(text)));
+}
+
+/// Asks for a WebSocket with the first lines of its request.
+async fn upgrade(address: SocketAddr, request: &str) -> Socket {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!(
+        "{request}Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.unwrap());
+    }
+    let head = String::from_utf8(head).unwrap();
+    assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
+    WebSocketStream::from_raw_socket(stream, Role::Client, None).await
+}
+
+/// The code with which a server ends a WebSocket, and when it came. What an
+/// SSH server still says before is passed over.
+async fn closed(mut socket: Socket, limit: Duration) -> (u16, Instant) {
+    loop {
+        match message(&mut socket, limit).await {
+            Some(Message::Binary(_)) => {}
+            Some(Message::Close(Some(close))) => return (close.code.into(), Instant::now()),
+            other => panic!("the socket ended with {other:?}"),
+        }
+    }
 }
 
 impl World {
@@ -533,6 +568,7 @@ impl World {
             let text = format!(
                 "[server]\nhost = \"{STUDIO}\"\nlisten = \"127.0.0.1:0\"\n\
                  health_listen = \"127.0.0.1:0\"\npublic_port = 443\n\
+                 trusted_proxies = [\"127.0.0.1\"]\n\
                  data_dir = \"{0}/data\"\nkeys_dir = \"{0}/keys\"\n\
                  [store]\nkind = \"postgres\"\nurl_file = \"{0}/url\"\n\
                  [agent]\nunix_socket = \"{1}/agent.sock\"\n\
@@ -560,6 +596,7 @@ impl World {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             // It speaks plain HTTP alone.
             .tls_certs_only([])
             .build()
@@ -572,10 +609,11 @@ impl World {
             root,
             client,
             cookie: String::new(),
+            token: String::new(),
         };
         world.servers[0].begin();
         world.until_ready(0, Duration::from_secs(30)).await;
-        world.cookie = world.sign_in().await;
+        (world.cookie, world.token) = world.sign_in().await;
         // The operator gives every server the same keys.
         let keys = world.servers[0].dir.join("keys");
         for server in &mut world.servers[1..] {
@@ -619,8 +657,9 @@ impl World {
         (found, took)
     }
 
-    /// Makes the person as the commands do, and signs them in.
-    async fn sign_in(&self) -> String {
+    /// Makes the person as the commands do, and signs them in. Gives the
+    /// cookie and an API token.
+    async fn sign_in(&self) -> (String, String) {
         let config = Config::load(&self.servers[0].file()).unwrap();
         let store = AnyStore::open_beside(&config.store).await.unwrap();
         let auth = Auth::new(Arc::new(config), store.shared(), Arc::new(SystemClock));
@@ -634,15 +673,109 @@ impl World {
         let SignIn::ChangePassword { step } = step.await.unwrap() else {
             panic!("a one-time password signs in");
         };
-        let password = Secret::new("a good password");
+        let password = Secret::new(PASSWORD);
         let done = auth.finish_password_change(&step, password, None, common::origin());
         let cookie = done.await.unwrap().cookie;
+        let who = auth.admit_cookie(&cookie).await.unwrap();
+        let scopes = [Scope::Session].into();
+        let made = auth.create_token(&who, "ssh".into(), scopes, None, common::origin());
+        let token = made.await.unwrap().1.expose().to_owned();
         store.close().await;
-        format!(
-            "{}={}",
-            openseat_studio_types::names::SESSION_COOKIE,
-            cookie.expose()
+        let name = openseat_studio_types::names::SESSION_COOKIE;
+        (format!("{name}={}", cookie.expose()), token)
+    }
+
+    /// The store as a command on the host of a server opens it.
+    async fn beside<T>(&self, n: usize, with: impl AsyncFnOnce(&AnyStore, Arc<Config>) -> T) -> T {
+        let config = Arc::new(Config::load(&self.servers[n].file()).unwrap());
+        let store = AnyStore::open_beside(&config.store).await.unwrap();
+        let done = with(&store, config).await;
+        store.close().await;
+        done
+    }
+
+    /// The sign-ins, the tokens and the last audit events of the person.
+    async fn written(&self, n: usize) -> (usize, usize, Vec<String>) {
+        self.beside(n, async |store, _| {
+            fn all<C>() -> Page<C> {
+                Page {
+                    after: None,
+                    limit: 200,
+                }
+            }
+            let store = store.shared();
+            let found = store.users(Some("ana".into()), None, all()).await.unwrap();
+            let ana = found[0].id;
+            let sign_ins = store.sign_ins(ana, SystemClock.now(), all()).await.unwrap();
+            let tokens = store.tokens(ana, all()).await.unwrap();
+            let events = store.audit_events(AuditFilter::default(), all()).await;
+            // Those of the sessions and the lease come from the holder.
+            let of_people = |kind: &String| {
+                ["auth.", "token.", "user."]
+                    .iter()
+                    .any(|part| kind.starts_with(part))
+            };
+            let events = events.unwrap().into_iter();
+            let events = events.map(|e| e.kind.as_str().to_owned()).filter(of_people);
+            (sign_ins.len(), tokens.len(), events.collect())
+        })
+        .await
+    }
+
+    /// A sign-in with the right password, one with a wrong one, and a new API
+    /// token, as a browser asks a server for them.
+    fn writes(&self, server: SocketAddr) -> [reqwest::RequestBuilder; 3] {
+        let sign_in = |password: &str| {
+            self.client
+                .post(format!("http://{server}/auth/sign-in"))
+                .header("host", STUDIO)
+                .header("origin", format!("https://{STUDIO}"))
+                // As the proxy in front of the servers says it.
+                .header("x-forwarded-proto", "https")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(format!(
+                    "method=local&name=ana&password={}",
+                    password.replace(' ', "+")
+                ))
+        };
+        let token = self
+            .request(server, "POST", "/api/v1/tokens")
+            .header("content-type", "application/json")
+            .body(json!({ "label": "more", "scopes": ["read"] }).to_string());
+        [sign_in(PASSWORD), sign_in("a wrong password"), token]
+    }
+
+    /// The bytes of an SSH connection, as `openseat-studio ssh` carries them.
+    async fn ssh(&self, n: usize, session: &Session) -> Socket {
+        let address = self.servers[n].address().unwrap();
+        let path = format!("{SESSIONS}/{}/ssh", session.id);
+        let answer = self
+            .client
+            .post(format!("http://{address}{path}"))
+            .header("host", STUDIO)
+            .bearer_auth(&self.token)
+            .send();
+        let answer = answer.await.unwrap().bytes().await.unwrap();
+        let answer: Value = serde_json::from_slice(&answer).unwrap();
+        let stream = answer["stream_token"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{answer}"));
+        let mut socket = upgrade(
+            address,
+            &format!(
+                "GET {path}/stream HTTP/1.1\r\nHost: {STUDIO}\r\n\
+                 Authorization: Bearer {}\r\n{STREAM_HEADER}: {stream}\r\n\
+                 Sec-WebSocket-Protocol: {SUBPROTOCOL}\r\n",
+                self.token
+            ),
         )
+        .await;
+        let first = message(&mut socket, Duration::from_secs(10)).await;
+        let Some(Message::Binary(first)) = first else {
+            panic!("no SSH server answers: {first:?}");
+        };
+        assert!(first.starts_with(b"SSH-2.0-"), "{first:?}");
+        socket
     }
 
     fn request(&self, server: SocketAddr, method: &str, path: &str) -> reqwest::RequestBuilder {
@@ -763,21 +896,11 @@ impl World {
         let (jar, _) = self.visit(n, session).await;
         let host = format!("{}.sessions.example.net", session.handle);
         let address = self.servers[n].address().unwrap();
-        let mut stream = TcpStream::connect(address).await.unwrap();
         let request = format!(
-            "GET /ws HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\n\
-             Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
-             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{}\r\n",
+            "GET /ws HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\n{}",
             jar.header(&host)
         );
-        stream.write_all(request.as_bytes()).await.unwrap();
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            head.push(stream.read_u8().await.unwrap());
-        }
-        let head = String::from_utf8(head).unwrap();
-        assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
-        let mut socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
+        let mut socket = upgrade(address, &request).await;
         repeats(&mut socket, "hello").await;
         socket
     }
@@ -836,15 +959,14 @@ async fn at_depl_05_3_the_servers_are_replaced_one_by_one() {
         world.until_waiting(n).await;
         assert!(world.servers[0].is_ready().await);
     }
-    let mut socket = world.socket(0, &sessions[0]).await;
+    let socket = world.socket(0, &sessions[0]).await;
+    let ssh = world.ssh(0, &sessions[0]).await;
     let asked = Instant::now();
     world.servers[0].signal(Signal::TERM);
-    // The browser is told to come again, and the server wants no more work.
-    let last = message(&mut socket, Duration::from_secs(10)).await;
-    let Some(Message::Close(Some(close))) = last else {
-        panic!("the socket ended with {last:?}");
-    };
-    assert_eq!(u16::from(close.code), 1012);
+    // The clients are told to come again, and the server wants no more work.
+    let limit = Duration::from_secs(10);
+    let (browser, ssh) = tokio::join!(closed(socket, limit), closed(ssh, limit));
+    assert_eq!((browser.0, ssh.0), (1012, 1012));
     assert!(!world.servers[0].is_ready().await);
     assert_eq!(world.servers[0].end().await, Some(0));
     assert!(asked.elapsed() < Duration::from_secs(30));
@@ -890,21 +1012,22 @@ async fn at_depl_05_4_a_holder_that_is_cut_off_serves_and_writes_no_more() {
     let mut sessions = [world.session(0).await];
     let product = world.reaches(0, &sessions[0]).await;
     let mut socket = world.socket(0, &sessions[0]).await;
+    let ssh = world.ssh(0, &sessions[0]).await;
     let address = world.servers[0].address().unwrap();
     let done = world.done();
+    let written = world.written(1).await;
 
     world.servers[0].cable.is_whole(false);
     let cut = Instant::now();
     // The browser goes on for now, and so does the server with a start that
     // it cannot write down.
     repeats(&mut socket, "before the end").await;
-    let start = tokio::spawn(world.start(address).send());
-    let end = message(&mut socket, TTL).await;
-    let ended = cut.elapsed();
-    let Some(Message::Close(Some(close))) = end else {
-        panic!("the socket ended with {end:?}");
-    };
-    assert_eq!(u16::from(close.code), 1012);
+    let mut asked = send(world.writes(address));
+    asked.extend(send([world.start(address)]));
+    let limit = Duration::from_secs(40);
+    let (browser, ssh) = tokio::join!(closed(socket, limit), closed(ssh, limit));
+    assert_eq!((browser.0, ssh.0), (1012, 1012));
+    let ended = browser.1.max(ssh.1) - cut;
     // Two thirds of the life of the lease, after its last renewal.
     assert!(ended < TTL * 2 / 3 + Duration::from_secs(1), "{ended:?}");
     for server in &world.servers {
@@ -914,9 +1037,7 @@ async fn at_depl_05_4_a_holder_that_is_cut_off_serves_and_writes_no_more() {
         world.servers[0].address().is_none()
     })
     .await;
-    if let Ok(answer) = start.await.unwrap() {
-        assert!(!answer.status().is_success(), "{}", answer.status());
-    }
+    refused(asked).await;
 
     let (second, _) = world.holder(TTL * 2).await;
     assert_ne!(second, 0);
@@ -937,5 +1058,104 @@ async fn at_depl_05_4_a_holder_that_is_cut_off_serves_and_writes_no_more() {
     assert!(world.servers[second].is_ready().await);
     world.untouched(second, &mut sessions).await;
     assert_eq!(world.done(), done);
+    assert_eq!(world.written(second).await, written);
     assert_eq!(world.reaches(second, &sessions[0]).await, product);
+}
+
+type Asked = Vec<JoinHandle<reqwest::Result<reqwest::Response>>>;
+
+fn send<const N: usize>(requests: [reqwest::RequestBuilder; N]) -> Asked {
+    requests.map(|r| tokio::spawn(r.send())).into()
+}
+
+/// None of the requests was answered with a success, and a sign-in is one
+/// that goes on to a page.
+async fn refused(asked: Asked) {
+    for asked in asked {
+        if let Ok(answer) = asked.await.unwrap() {
+            let status = answer.status();
+            assert!(
+                status.is_client_error() || status.is_server_error(),
+                "{status}"
+            );
+            assert!(!answer.headers().contains_key("set-cookie"));
+        }
+    }
+}
+
+/// AT-DEPL-05-4, a write under the old epoch: the lease went to somebody else
+/// and the former holder still serves, until its next renewal. A sign-in and
+/// a new token are refused, and it stops at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_depl_05_4_a_write_under_an_old_epoch_changes_nothing() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let session = world.session(0).await;
+    let socket = world.socket(0, &session).await;
+    let address = world.servers[0].address().unwrap();
+    let written = world.written(1).await;
+    // It ends at once, so that the next question of another server gets it.
+    let taken = format!(
+        "UPDATE openseat_studio.leases SET holder = '{}', epoch = epoch + 1, expires_at = 0",
+        uuid::Uuid::now_v7()
+    );
+    world.database.inside(&taken).await;
+    let began = Instant::now();
+    refused(send(world.writes(address))).await;
+    let (code, ended) = closed(socket, TTL).await;
+    assert_eq!(code, 1012);
+    // Before the next renewal would have said so.
+    assert!(
+        ended - began < Duration::from_secs(1),
+        "{:?}",
+        ended - began
+    );
+    let (holder, _) = world.holder(TTL * 2).await;
+    assert_eq!(world.written(holder).await, written);
+}
+
+/// AT-DEPL-05-4, the holder that does not know that it is none any more: its
+/// process stands still while another takes the lease, and requests wait at
+/// its port. When it goes on, a sign-in and a new token change nothing, and
+/// the command on its host still writes.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_depl_05_4_a_former_holder_signs_nobody_in() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let address = world.servers[0].address().unwrap();
+    world.servers[0].signal(Signal::STOP);
+    until("the standstill", TTL, async || {
+        !world.servers[0].is_ready().await
+    })
+    .await;
+    let asked = send(world.writes(address));
+    let (second, _) = world.holder(TTL * 4).await;
+    assert_ne!(second, 0);
+    let written = world.written(second).await;
+    world.servers[0].signal(Signal::CONT);
+    refused(asked).await;
+    world.until_waiting(0).await;
+    tokio::time::sleep(TTL / 2).await;
+    assert_eq!(world.written(second).await, written);
+
+    let command = world.beside(0, async |store, config| {
+        let auth = Auth::new(config, store.shared(), Arc::new(SystemClock));
+        auth.create_user(NewUser::local("bob"), By::command())
+            .await
+            .map(drop)
+    });
+    command.await.unwrap();
+    // The same requests are good where the lease is.
+    let address = world.servers[second].address().unwrap();
+    let mut answers = Vec::new();
+    for request in world.writes(address) {
+        answers.push(request.send().await.unwrap().status().as_u16());
+    }
+    assert_eq!(answers, [303, 401, 201]);
+    let (sign_ins, tokens, _) = world.written(second).await;
+    assert_eq!((sign_ins, tokens), (written.0 + 1, written.1 + 1));
+    let two = world.witness.two.load(Ordering::SeqCst);
+    assert!(!two, "two servers were ready at once");
 }

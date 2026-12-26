@@ -47,6 +47,7 @@ use std::collections::HashSet;
 use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 // The names that the files of `src/sql` use for this engine.
 use PostgresStore as Engine;
@@ -153,6 +154,8 @@ pub struct PostgresStore {
     pools: Arc<RwLock<Pools>>,
     /// The epoch of the lease that this store took, and 0 for none.
     epoch: Arc<AtomicI64>,
+    /// Rung when a change found another epoch.
+    refused: Arc<Notify>,
     /// The rows of sessions that could not be read, by column and id.
     unreadable: Arc<Mutex<HashSet<String>>>,
     /// The version of the schema that this store was last seen to have, and
@@ -254,6 +257,7 @@ impl PostgresStore {
             max_connections,
             pools: Arc::new(RwLock::new(pools)),
             epoch: Arc::new(AtomicI64::new(0)),
+            refused: Arc::default(),
             unreadable: Arc::default(),
             seen: Arc::new(AtomicI64::new(0)),
             since,

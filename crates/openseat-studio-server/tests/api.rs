@@ -663,6 +663,38 @@ async fn at_intf_04_4_and_admn_05_3_the_entries_are_public() {
 }
 
 /// AT-INTF-04-4: what is sent as a credential comes back nowhere.
+/// AT-DEPL-03-1: a zero character is in no request, whichever the database
+/// is. The refusal comes before the store and is that of the request.
+#[tokio::test]
+async fn at_depl_03_1_a_zero_character_is_refused() {
+    let studio = Studio::prepare(|_| {}).await;
+    let bea = studio.person("bea", true).await;
+    let said = "The request holds a character that cannot be stored.";
+    let session = |name: &str| {
+        json!({
+            "session_type": "terminal", "resource_profile": "small",
+            "environment": { "kind": "preset", "name": name },
+        })
+    };
+    for ask in [
+        browser(&bea, "GET", "/api/v1/users?name=a%00b"),
+        browser(&bea, "GET", "/api/v1/audit-events?reason=a%00b"),
+        browser(&bea, "POST", SESSIONS).with(session("a\0b")),
+        browser(&bea, "POST", SESSIONS).with(json!({ "a\0b": 1 })),
+        browser(&bea, "POST", "/api/v1/tokens")
+            .with(json!({ "label": "x", "scopes": ["read", "\0"] })),
+    ] {
+        let path = ask.path.to_owned();
+        let reply = studio.ask(ask).await;
+        assert_eq!(reply.code(), "request.invalid", "{path}");
+        assert_eq!(reply.json()["detail"], said, "{path}");
+    }
+    // The six characters of the escape themselves are a text like another.
+    let ask = browser(&bea, "POST", "/api/v1/tokens")
+        .with(json!({ "label": "a\\u0000b", "scopes": ["read"] }));
+    assert_eq!(studio.ask(ask).await.json()["label"], "a\\u0000b");
+}
+
 #[tokio::test]
 async fn at_intf_04_4_a_refused_secret_is_not_repeated() {
     let studio = Studio::prepare(|_| {}).await;

@@ -27,6 +27,7 @@ pub(super) fn is_final(error: &Error) -> bool {
         error.code,
         ErrorCode::StoreSchemaNewer
             | ErrorCode::StoreMigrationFailed
+            | ErrorCode::StoreKeysDiffer
             | ErrorCode::ConfigBadValue
             | ErrorCode::ConfigSecretFileMissing
     )
@@ -119,12 +120,12 @@ impl Keeper {
     /// Asks once for the lease. `still` is the lease of somebody else as it was
     /// read, and since when it has not changed.
     async fn ask_or_wait(&self, still: &mut Option<(Lease, Instant)>) -> Result<Option<Lease>> {
+        // Each time: two first starts at one moment make two sets of keys,
+        // and the one that waits finds out once the other has served.
+        self.agree().await?;
         if let Some(lease) = self.ask().await? {
             return Ok(Some(lease));
         }
-        // Two first starts at one moment make two sets of keys. The one that
-        // waits finds out as soon as the other has served.
-        self.agree().await?;
         // The time of a reading is from before it when it ends the wait, and
         // from after it when it begins one: the wait is never too short.
         let asked = Instant::now();
@@ -161,6 +162,8 @@ impl Keeper {
                 () = tokio::time::sleep(ttl / 3) => {}
                 // The renewal says whether it is so. The word may be old.
                 () = doubt.notified() => {}
+                // Whatever part of the server wanted the change.
+                _ = self.store.lease_refused() => {}
             }
             let began = Instant::now();
             let renewal = self.store.renew_lease(lease.clone(), ttl, self.clock.now());

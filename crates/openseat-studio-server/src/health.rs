@@ -188,6 +188,25 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// AT-ADMN-03-4: many probes at once are one question to the store.
+    #[tokio::test]
+    async fn at_admn_03_4_a_hundred_probes_ask_the_store_once() {
+        let id = openseat_studio_types::id::RequestId::new();
+        let dir = std::env::temp_dir().join(format!("studio-health-{id}"));
+        let store = store(&dir).await;
+        let health = Health::default();
+        let _serving = health.serving(Arc::new(store.clone()));
+        let began = Instant::now();
+        assert!(health.is_ready().await);
+        // A second question would be answered with a no.
+        store.close().await;
+        for _ in 0..100 {
+            let ready = health.is_ready().await;
+            assert!(ready || began.elapsed() >= FRESH);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Clients that say nothing do not keep a probe from its answer for
     /// longer than a connection may last.
     #[tokio::test]

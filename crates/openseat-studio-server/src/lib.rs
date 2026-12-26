@@ -69,6 +69,9 @@ pub struct App {
     pub rights: tokio::sync::watch::Sender<()>,
     /// True from when the server was asked to stop.
     pub stopping: tokio::sync::watch::Sender<bool>,
+    /// Rung when this instance is not the active one any more. Whoever began
+    /// before that ends, however soon the lease is back.
+    pub lost: tokio::sync::watch::Sender<()>,
 }
 
 impl App {
@@ -159,6 +162,7 @@ impl App {
             running: api::request::Running::default(),
             rights: tokio::sync::watch::Sender::new(()),
             stopping: tokio::sync::watch::Sender::new(false),
+            lost: tokio::sync::watch::Sender::new(()),
         }
     }
 

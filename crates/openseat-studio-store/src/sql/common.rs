@@ -56,8 +56,11 @@ impl Engine {
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
-        held.map(|_| tx)
-            .ok_or_else(|| Error::of(ErrorCode::StoreLeaseHeld))
+        if held.is_none() {
+            self.refused.notify_one();
+            return Err(Error::of(ErrorCode::StoreLeaseHeld));
+        }
+        Ok(tx)
     }
 
     /// A change of one statement that has no event.

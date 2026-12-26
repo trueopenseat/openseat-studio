@@ -209,6 +209,9 @@ async fn assemble(
     let config = Arc::new(config);
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let ttl = config.lifecycle.lease_ttl.std();
+    if made && database.is_none() {
+        agree_before(&own, &config.store.path).await.map_err(one)?;
+    }
     let keeper = |store: &AnyStore| Keeper::new(store.shared(), clock.clone(), ttl).with_keys(own);
     let (store, begun) = match database {
         None => {
@@ -250,6 +253,21 @@ async fn assemble(
     let (keeper, lease) = begun;
     app.lifecycle.go_on_with(keeper, lease);
     Ok(Some((app, store)))
+}
+
+/// Compares the keys with those of a file before it is opened, which would
+/// already bring it to the version of this program. Whatever else is wrong
+/// with the file is said when it is opened.
+async fn agree_before(own: &keys::Own, path: &Path) -> Result<()> {
+    let Ok(store) = SqliteStore::open_for_check(path).await else {
+        return Ok(());
+    };
+    let agreed = own.agree(&store).await;
+    store.close().await;
+    match agreed {
+        Err(error) if error.code == ErrorCode::StoreKeysDiffer => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Reaches the database that `store.url_file` names. Nothing is made yet.
@@ -380,9 +398,10 @@ async fn serve(
         ended = &mut agents => return Err(ended.err().unwrap_or_else(|| ended_early(None))),
         () = until(active, false) => {
             drop(serving);
-            // The sockets are tasks of their own, and would hear of the end
-            // of their agent only with their next ping.
+            // The sockets and the SSH connections are tasks of their own,
+            // and would hear of the end of their agent late or as a fault.
             app.proxy.restart_sockets();
+            app.lost.send_replace(());
             return Ok(End::Lost);
         }
         () = stop => {}

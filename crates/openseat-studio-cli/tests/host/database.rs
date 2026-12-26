@@ -54,6 +54,13 @@ impl Database {
         admin.close().await.unwrap();
     }
 
+    /// Runs a statement in the database itself.
+    pub async fn inside(&self, sql: &str) {
+        let mut own = PgConnection::connect(&self.url()).await.unwrap();
+        own.execute(AssertSqlSafe(sql.to_owned())).await.unwrap();
+        own.close().await.unwrap();
+    }
+
     pub fn url(&self) -> String {
         let query = self.admin.split_once('?').map_or("", |(_, query)| query);
         let Self { name, password, .. } = self;

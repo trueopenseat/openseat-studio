@@ -110,6 +110,28 @@ impl Query {
     }
 }
 
+/// A zero character is in no text of a request. One of the two databases has
+/// none in a text, and the other could not become it any more (DATA-01).
+fn zero() -> Error {
+    invalid("The request holds a character that cannot be stored.")
+}
+
+/// Whether a text in a body of JSON has one. It can only be written as an
+/// escape there, and most bodies have none that looks like it.
+fn has_zero(body: &[u8]) -> bool {
+    fn is_in(value: &Value) -> bool {
+        match value {
+            Value::String(text) => text.contains('\0'),
+            Value::Array(all) => all.iter().any(is_in),
+            Value::Object(all) => all.iter().any(|(k, v)| k.contains('\0') || is_in(v)),
+            _ => false,
+        }
+    }
+    const ESCAPE: &[u8] = br"\u0000";
+    body.windows(ESCAPE.len()).any(|part| part == ESCAPE)
+        && serde_json::from_slice(body).is_ok_and(|value| is_in(&value))
+}
+
 fn parsed<T: FromStr>(name: &str, value: &str) -> Result<T> {
     // The value is not repeated: a sender could have put a secret there.
     value
@@ -223,6 +245,9 @@ impl Call {
         let pairs = axum::extract::Query::<Vec<(String, String)>>::try_from_uri(&self.head.uri)
             .map_err(|_| invalid("The query is not valid."))?
             .0;
+        if pairs.iter().any(|(n, v)| (n.clone() + v).contains('\0')) {
+            return Err(zero());
+        }
         for (i, (name, _)) in pairs.iter().enumerate() {
             if often.contains(&name.as_str()) {
                 continue;
@@ -296,6 +321,9 @@ impl Call {
             return Err(invalid("The body has to be application/json."));
         }
         let bytes = self.body.clone()?;
+        if has_zero(&bytes) {
+            return Err(zero());
+        }
         // The text of the parser can repeat a value of the body, so only the
         // place is told.
         serde_json::from_slice(&bytes).map_err(|e| {

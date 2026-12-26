@@ -66,8 +66,10 @@ impl Dir {
     pub(super) async fn address(&self) -> Address {
         self.made
             .get_or_init(|| {
+                // With the order of a language, which the store must not take.
                 self.run(format!(
-                    "CREATE DATABASE {} TEMPLATE template0 ENCODING 'UTF8'",
+                    "CREATE DATABASE {} TEMPLATE template0 ENCODING 'UTF8'
+                         LOCALE_PROVIDER icu ICU_LOCALE 'en' LOCALE 'C'",
                     self.name
                 ))
             })
@@ -646,6 +648,56 @@ async fn a_writer_that_hangs_is_replaced() {
     store.record(vec![event()], NOW).await.unwrap();
     drop(hangs);
     store.close().await;
+}
+
+/// AT-DEPL-03-1: a lock that somebody else holds is waited for 5 seconds, and
+/// then the change has not happened. The lock ends with its connection.
+#[tokio::test]
+async fn at_depl_03_1_a_change_waits_for_a_lock_only_so_long() {
+    let Some(dir) = Dir::ready() else { return };
+    let (store, _) = leased(&dir).await;
+    let other = dir.connect().await;
+    let held = other.begin_change().await.unwrap();
+    let began = Instant::now();
+    let error = store.record(vec![event()], NOW).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::StoreUnavailable);
+    let took = began.elapsed().as_millis();
+    assert!((4_900..9_000).contains(&took), "{took} ms");
+    let waits = tokio::spawn({
+        let store = store.clone();
+        async move { store.record(vec![event()], NOW).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    dir.run(format!(
+        "SELECT pg_terminate_backend(l.pid) FROM pg_locks l
+             JOIN pg_database d ON d.oid = l.database
+             WHERE d.datname = '{}' AND l.locktype = 'advisory' AND l.granted",
+        dir.name
+    ))
+    .await;
+    waits.await.unwrap().unwrap();
+    drop(held);
+    assert_eq!(count(&store, "SELECT count(*) FROM audit_events").await, 1);
+    other.close().await;
+    store.close().await;
+}
+
+/// AT-DEPL-03-1: another encoding is refused with its name.
+#[tokio::test]
+async fn at_depl_03_1_a_database_of_another_encoding_is_refused() {
+    let Some(dir) = Dir::ready() else { return };
+    dir.made
+        .get_or_init(|| {
+            dir.run(format!(
+                "CREATE DATABASE {} TEMPLATE template0 ENCODING 'LATIN1' LOCALE 'C'",
+                dir.name
+            ))
+        })
+        .await;
+    let error = PostgresStore::connect(&dir.address().await, 2).await;
+    let error = error.err().unwrap();
+    assert_eq!(error.code, ErrorCode::StoreUnavailable);
+    assert!(error.message.contains("LATIN1"), "{error}");
 }
 
 /// `store.max_connections = 1` is allowed, and works.

@@ -517,10 +517,13 @@ impl Connection<'_> {
     }
 }
 
-/// Cuts a report to the lengths that the protocol gives it.
+/// Cuts a report to the lengths that the protocol gives it, and to what can be
+/// stored.
 fn bounded(mut frame: AgentFrame) -> AgentFrame {
     match &mut frame {
         AgentFrame::Ready(report) | AgentFrame::NotReady(report) => {
+            // The store has no such text (DATA-01).
+            report.detail.retain(|c| c != '\0');
             if let Some((end, _)) = report.detail.char_indices().nth(MAX_DETAIL) {
                 report.detail.truncate(end);
             }

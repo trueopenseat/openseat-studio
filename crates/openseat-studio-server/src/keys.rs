@@ -121,25 +121,22 @@ impl Own {
             return Ok(());
         }
         let dir = self.dir.display();
-        let (code, what) = if other.is_empty() {
-            (
-                ErrorCode::ConfigSecretFileMissing,
-                format!(
-                    "{dir} has no {}, with which this store was served.",
-                    missing.join(" and ")
-                ),
-            )
-        } else {
-            (
-                ErrorCode::ConfigBadValue,
-                format!(
-                    "This store was served with another {} than {dir} has.",
-                    other.join(" and ")
-                ),
-            )
-        };
+        let mut what = Vec::new();
+        if !other.is_empty() {
+            let other = other.join(" and ");
+            what.push(format!(
+                "This store was served with another {other} than {dir} has."
+            ));
+        }
+        if !missing.is_empty() {
+            let missing = missing.join(" and ");
+            what.push(format!(
+                "{dir} has no {missing}, with which this store was served."
+            ));
+        }
+        let what = what.join(" ");
         Err(refused(
-            code,
+            ErrorCode::StoreKeysDiffer,
             format!(
                 "{what} Copy the key files of the server that made the store. If those keys are \
                  lost for good, write the word {known} into the file {REPLACED} beside the new \
@@ -516,7 +513,7 @@ mod tests {
             }
         }
         let error = own(&other).judge(&line).unwrap_err();
-        assert_eq!(error.code, ErrorCode::ConfigBadValue);
+        assert_eq!(error.code, ErrorCode::StoreKeysDiffer);
         assert!(error.message.contains("secret-1.key and signing.key"));
         let broken = own(&place).judge("no line").unwrap_err();
         assert_eq!(broken.code, ErrorCode::StoreUnavailable);
@@ -537,8 +534,14 @@ mod tests {
         assert_ne!(codes["signing.key"], codes["secret-2.key"]);
         std::fs::remove_file(place.key("secret-2.key")).unwrap();
         let error = own(&place).judge(&after).unwrap_err();
-        assert_eq!(error.code, ErrorCode::ConfigSecretFileMissing);
+        assert_eq!(error.code, ErrorCode::StoreKeysDiffer);
         assert!(error.message.contains("secret-2.key"), "{}", error.message);
+        // One is another and one is missing: the message names both.
+        std::fs::copy(place.key("signing.key"), place.key("secret-1.key")).unwrap();
+        let both = own(&place).judge(&after).unwrap_err();
+        for name in ["another secret-1.key", "no secret-2.key"] {
+            assert!(both.message.contains(name), "{}", both.message);
+        }
         std::fs::write(place.key(REPLACED), short(&before)).unwrap();
         own(&place).judge(&after).unwrap_err();
         std::fs::write(place.key(REPLACED), short(&after)).unwrap();

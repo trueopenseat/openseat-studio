@@ -230,7 +230,8 @@ pub fn encode(text: &str) -> String {
 }
 
 /// Reads `application/x-www-form-urlencoded` text: a body or a query. `None`
-/// where an escape is broken or the result is not UTF-8.
+/// where an escape is broken, or the result is not UTF-8 or has a zero
+/// character, which no text of a request has (DATA-01).
 pub fn decode_pairs(text: &str) -> Option<Vec<(String, String)>> {
     text.split('&')
         .filter(|pair| !pair.is_empty())
@@ -255,7 +256,9 @@ fn decode(text: &str) -> Option<String> {
             other => other,
         });
     }
-    String::from_utf8(out).ok()
+    String::from_utf8(out)
+        .ok()
+        .filter(|text| !text.contains('\0'))
 }
 
 #[cfg(test)]
@@ -305,6 +308,8 @@ mod tests {
         assert_eq!(pairs, [("a", "1"), ("b", "x y&"), ("a", "é"), ("c", "")]);
         assert_eq!(decode_pairs("a=%FF"), None);
         assert_eq!(decode_pairs("a=%2"), None);
+        assert_eq!(decode_pairs("a=b%00c"), None);
+        assert_eq!(decode_pairs("a=b\0c"), None);
         let odd = "/a b?c=ä&d=/";
         assert_eq!(decode(&encode(odd)).unwrap(), odd);
     }

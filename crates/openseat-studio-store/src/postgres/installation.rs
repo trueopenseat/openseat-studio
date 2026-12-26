@@ -152,6 +152,13 @@ impl Installation for PostgresStore {
         self.set_lease_end(lease, millis(ttl))
     }
 
+    fn lease_refused(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            self.refused.notified().await;
+            Ok(())
+        })
+    }
+
     fn release_lease(&self, lease: Lease, _now: Timestamp) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move { self.set_lease_end(lease, 0).await.map(|_| ()) })
     }

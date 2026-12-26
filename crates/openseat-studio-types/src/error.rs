@@ -204,6 +204,7 @@ codes! {
     SshSessionNotRunning => "ssh.session_not_running", Some(409), Caller, "The session is not running.";
     StorageCleanupFailed => "storage.cleanup_failed", None, Operator, "The storage of a deleted user could not be removed.";
     StorageCleanupRefused => "storage.cleanup_refused", Some(409), Operator, "The storage of the deleted user may not be removed now.";
+    StoreKeysDiffer => "store.keys_differ", None, Operator, "This server has other keys than those with which the store was served.";
     StoreLeaseHeld => "store.lease_held", None, Operator, "Another instance of the Studio is active.";
     StoreMigrationFailed => "store.migration_failed", None, Operator, "The database could not be migrated.";
     StoreSchemaNewer => "store.schema_newer", None, Operator, "The database belongs to a newer version of the Studio.";
@@ -379,7 +380,7 @@ mod tests {
 
     #[test]
     fn the_register_is_complete_and_well_formed() {
-        assert_eq!(ErrorCode::ALL.len(), 144);
+        assert_eq!(ErrorCode::ALL.len(), 145);
         let mut seen = HashSet::new();
         for code in ErrorCode::ALL {
             let text = code.as_str();

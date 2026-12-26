@@ -726,6 +726,11 @@ const fn text(code: ErrorCode) -> Text {
             NOTHING_FOR_USERS,
             "Make a new report and look at the reason that it gives. Do not remove the files by hand.",
             "No. The reason has to go first."),
+        C::StoreKeysDiffer => Text(
+            "Check whether `server.keys_dir` names the right directory, and whether another server or another installation made the store.",
+            NOTHING_FOR_USERS,
+            "Copy the key files of the server that made the store, each with the mode 0600. Only where they are lost for good, write the word of the message into the file `replaced-keys` beside the new keys. What the old keys sealed is lost then.",
+            "No. The keys have to agree first, or the loss has to be confirmed."),
         C::StoreLeaseHeld => Text(
             "Check whether another server uses the same store. After a crash the claim ends by itself.",
             NOTHING_FOR_USERS,

@@ -48,6 +48,12 @@ fn bad(what: &str) -> Error {
     .with("key", KEY)
 }
 
+/// The library asks the authorities that the host knows besides the one that
+/// the address names, and compares no name in these modes.
+const ANY_HOST: &str = "the certificate of the database is checked, but not whether it is that \
+     of this host: one that a known authority gave to another host is accepted too (sslmode \
+     verify-ca, or require with sslrootcert); use verify-full";
+
 impl Address {
     /// Reads the file that `store.url_file` names. The caller has judged who
     /// can read it.
@@ -110,7 +116,8 @@ impl Address {
             ),
             // As the library of Postgres has it: an authority that is named
             // is also asked.
-            PgSslMode::Require if root => (PgSslMode::VerifyCa, None),
+            PgSslMode::VerifyCa if !local => (PgSslMode::VerifyCa, Some(ANY_HOST)),
+            PgSslMode::Require if root => (PgSslMode::VerifyCa, (!local).then_some(ANY_HOST)),
             PgSslMode::Require if !local => (
                 PgSslMode::Require,
                 Some(
@@ -173,7 +180,10 @@ mod tests {
         assert!(Address::parse(far).unwrap().warning().is_none());
         for (given, weak) in [
             ("verify-full", false),
-            ("verify-ca", false),
+            ("verify-ca", true),
+            ("verify-ca&sslrootcert=/etc/ca.pem", true),
+            ("verify-full&sslrootcert=/etc/ca.pem", false),
+            ("require&sslrootcert=/etc/ca.pem", true),
             ("require", true),
             ("disable", true),
         ] {
@@ -195,6 +205,11 @@ mod tests {
             "postgres://studio@localhost/studio?host=/run/postgresql",
         ] {
             assert!(matches!(mode(near), PgSslMode::Prefer), "{near}");
+            let and = if near.contains('?') { '&' } else { '?' };
+            for given in ["disable", "verify-ca", "require&sslrootcert=/etc/ca.pem"] {
+                let address = Address::parse(&format!("{near}{and}sslmode={given}")).unwrap();
+                assert!(address.warning().is_none(), "{near}: {given}");
+            }
         }
     }
 

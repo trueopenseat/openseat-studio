@@ -1118,6 +1118,78 @@ async fn the_socket_belongs_to_one_live_server() {
     host.end().await;
 }
 
+/// AT-DEPL-05-4: where the lease is lost, the end of the WebSocket says 1001,
+/// also while streams are open.
+#[tokio::test]
+async fn at_depl_05_4_an_agent_is_told_that_the_server_goes_away() {
+    let mut host = Host::new().await;
+    let session = host.session().await;
+    // Between the two, because the channel shows no code of its end.
+    let between = host.dir.join("between.sock");
+    let listener = tokio::net::UnixListener::bind(&between).unwrap();
+    let to = host.socket();
+    let seen = tokio::spawn(async move {
+        let (mut agent, _) = listener.accept().await.unwrap();
+        let mut server = UnixStream::connect(to).await.unwrap();
+        let (mut from_agent, mut to_agent) = agent.split();
+        let (mut from_server, mut to_server) = server.split();
+        let mut seen = Vec::new();
+        let down = async {
+            let mut part = [0; 4096];
+            while let Ok(length @ 1..) = from_server.read(&mut part).await {
+                seen.extend_from_slice(&part[..length]);
+                if to_agent.write_all(&part[..length]).await.is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            () = down => {}
+            () = async {
+                let _ = tokio::io::copy(&mut from_agent, &mut to_server).await;
+                std::future::pending().await
+            } => {}
+        }
+        seen
+    });
+    let token = host.token(&session).await;
+    let mut agent = dial(&between, &token).await.unwrap();
+    agent.hello(&session, false).await;
+    agent.welcome().await;
+    assert!(matches!(agent.next().await, ServerFrame::Plan(_)));
+    agent.beat(1).await;
+    let open = StreamOpen {
+        target: StreamTarget::Tcp {
+            host: "127.0.0.1".into(),
+            port: 1,
+        },
+        request_id: RequestId::new(),
+    };
+    let accept = async {
+        let mut stream = agent.inbound.recv().await.unwrap();
+        read_body(&mut stream).await.unwrap();
+        let ok = StreamResult::OPEN.encode(VERSION).unwrap();
+        write_all(&mut stream, &ok).await.unwrap();
+        stream
+    };
+    let (held, _stream) = tokio::join!(host.agents.open(session.id, open), accept);
+    let _held = held.unwrap();
+
+    host.serving.abort();
+    assert!((&mut host.serving).await.unwrap_err().is_cancelled());
+    let seen = tokio::time::timeout(Duration::from_secs(5), seen).await;
+    let seen = seen.expect("the connection ends").unwrap();
+    let end = seen
+        .windows(2)
+        .rposition(|two| two == 1001_u16.to_be_bytes());
+    let end = end.expect("a code");
+    // The head of a close frame without a mask, and the code is its payload.
+    assert_eq!(seen[end - 2], 0x88, "{:?}", &seen[end - 2..]);
+    assert_eq!(usize::from(seen[end - 1]), seen.len() - end);
+    host.serving = tokio::spawn(async { Ok(()) });
+    host.end().await;
+}
+
 /// AT-SESS-11-1 and the reconnect of AT-SESS-11-6 with the real agent, which
 /// starts a real product. `OPENSEAT_STUDIO_TEST_AGENT` names the program of
 /// the agent, and `python3` has to be installed.

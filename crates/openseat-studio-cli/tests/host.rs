@@ -391,65 +391,134 @@ fn at_admn_03_4_the_health_listener_answers_two_questions() {
     assert!(said.contains("server.health_listen"), "{said}");
 }
 
-/// Other keys than those of the store are found with one server too, and an
-/// operator who has lost them for good can say so.
-#[test]
-fn keys_of_another_store_are_refused_until_the_operator_gives_the_old_up() {
-    let mut host = Host::new();
-    host.serve();
-    let stop = |host: &mut Host| {
+/// AT-DEPL-05-7 on SQLite.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_depl_05_7_a_server_with_other_keys_never_serves_sqlite() {
+    let holder = Host::new();
+    let mut beside = Host::new();
+    beside.store.clone_from(&holder.store);
+    beside.configure("");
+    keys_belong_to_the_store(holder, beside).await;
+}
+
+/// Both hosts have one store.
+async fn keys_belong_to_the_store(mut holder: Host, mut beside: Host) {
+    const NAMES: [&str; 3] = ["signing.key", "secret-1.key", "secret-2.key"];
+    let end = |host: &mut Host| {
         let mut server = host.server.take().unwrap();
         let pid = rustix::process::Pid::from_child(&server);
         rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
-        server.wait().unwrap();
+        assert!(server.wait().unwrap().success());
     };
-    stop(&mut host);
-    let mut another = Host::new();
-    another.serve();
-    stop(&mut another);
-    let key = "keys/signing.key";
-    let old = std::fs::read(host.dir.join(key)).unwrap();
-    let new = std::fs::read(another.dir.join(key)).unwrap();
-    let place = |host: &Host, key_bytes: &[u8]| {
-        std::fs::write(host.dir.join(key), key_bytes).unwrap();
+    let new_key = || {
+        use base64::Engine;
+        let bytes = [*uuid::Uuid::new_v4().as_bytes(); 2].concat();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
     };
-
-    place(&host, &new);
-    let output = host.run(&["serve"]);
-    let said = text(&output.stderr);
-    assert_eq!(status(&output), 1, "{said}");
-    assert!(said.contains("config.bad_value"), "{said}");
-    assert!(said.contains("signing.key"), "{said}");
-    for key in [&old, &new] {
-        assert!(!said.contains(text(key).trim()), "a key is shown");
+    let place = |host: &Host, name: &str, key: &str| {
+        let file = host.dir.join("keys").join(name);
+        std::fs::write(&file, key).unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+    };
+    // Served once with the keys that it made, and then with one more.
+    holder.serve();
+    end(&mut holder);
+    place(&holder, NAMES[2], &new_key());
+    holder.serve();
+    let keys = NAMES.map(|n| std::fs::read_to_string(holder.dir.join("keys").join(n)).unwrap());
+    for dir in ["keys", "data"] {
+        let dir = beside.dir.join(dir);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o700)).unwrap();
     }
-    let report = host.run(&["check", "--json"]);
-    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
-    let probe = probe(&report, "CHK-CFG-06");
-    assert_eq!(probe["outcome"], "problem", "{probe}");
-    let message = probe["message"].as_str().unwrap();
-    assert!(message.contains("signing.key"), "{probe}");
+    let give = |host: &Host| {
+        for (name, key) in NAMES.iter().zip(&keys) {
+            place(host, name, key);
+        }
+    };
+    let config = Config::load(&holder.file()).unwrap();
+    // The fingerprint, and who had the lease and how often it was taken.
+    let stored = async || {
+        let store = AnyStore::open_beside(&config.store).await.unwrap();
+        let shared = store.shared();
+        let lease = shared.facts().await.unwrap().lease.unwrap();
+        let line = shared.key_fingerprint().await.unwrap().unwrap();
+        store.close().await;
+        (line, lease.holder, lease.epoch)
+    };
+    let agrees = |host: &Host| {
+        let output = host.run(&["check", "--json"]);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let probe = probe(&report, "CHK-CFG-06");
+        assert_eq!(probe["outcome"], "ok", "{probe}");
+    };
+    // Gives the word of the refusal.
+    let refused = |host: &Host, says: &str| {
+        let output = host.run(&["check", "--json"]);
+        assert_eq!(status(&output), 1);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let probe = probe(&report, "CHK-CFG-06");
+        assert_eq!(probe["outcome"], "problem", "{probe}");
+        let mut said = vec![probe["message"].as_str().unwrap().to_owned()];
+        let output = host.run(&["serve"]);
+        assert_eq!(status(&output), 1);
+        said.push(text(&output.stderr));
+        for said in &said {
+            assert!(said.contains("store.keys_differ"), "{said}");
+            assert!(said.contains(says), "{says}: {said}");
+            for file in std::fs::read_dir(host.dir.join("keys")).unwrap() {
+                let held = std::fs::read_to_string(file.unwrap().path()).unwrap();
+                assert!(held.len() < 40 || !said.contains(held.trim()), "a key");
+            }
+            for key in &keys {
+                assert!(!said.contains(key.trim()), "a key is shown");
+            }
+        }
+        let word = said[0].split("write the word ").nth(1).unwrap();
+        word.split(' ').next().unwrap().to_owned()
+    };
+    for serving in [true, false] {
+        if !serving {
+            end(&mut holder);
+        }
+        let before = stored().await;
+        for (name, says) in [
+            ("signing.key", "another signing.key than"),
+            ("secret-1.key", "another secret-1.key than"),
+            ("secret-2.key", "has no secret-2.key"),
+        ] {
+            give(&beside);
+            if name == "secret-2.key" {
+                std::fs::remove_file(beside.dir.join("keys").join(name)).unwrap();
+            } else {
+                place(&beside, name, &new_key());
+            }
+            refused(&beside, says);
+        }
+        assert_eq!(stored().await, before, "a refusal changes nothing");
+    }
 
-    // The refusal changed nothing: the old key still fits.
-    place(&host, &old);
-    host.serve();
-    stop(&mut host);
-
-    // Now for good. A wrong word opens nothing.
-    place(&host, &new);
-    let word = said.split("write the word ").nth(1).unwrap();
-    let word = word.split(' ').next().unwrap();
-    let file = host.dir.join("keys/replaced-keys");
+    // The operator gives the old signing key up. A wrong word opens nothing.
+    give(&beside);
+    place(&beside, "signing.key", &new_key());
+    let word = refused(&beside, "another signing.key");
+    let file = beside.dir.join("keys/replaced-keys");
     std::fs::write(&file, "0123456789abcdef\n").unwrap();
-    assert_eq!(status(&host.run(&["serve"])), 1);
+    refused(&beside, "another signing.key");
     std::fs::write(&file, format!("{word}\n")).unwrap();
-    host.serve();
-    stop(&mut host);
-    // From here on the new key is the one, and the word fits no more.
-    host.serve();
-    stop(&mut host);
-    place(&host, &old);
-    assert_eq!(status(&host.run(&["serve"])), 1);
+    agrees(&beside);
+    beside.serve();
+    end(&mut beside);
+    // One sealing key more needs no word.
+    place(&beside, "secret-3.key", &new_key());
+    agrees(&beside);
+    beside.serve();
+    end(&mut beside);
+    // The word was for the first keys alone.
+    place(&beside, "signing.key", &new_key());
+    let next = refused(&beside, "another signing.key");
+    assert_ne!(next, word);
+    refused(&holder, "another signing.key");
 }
 
 /// AT-ADMN-04-4: two of them beside a running server, which goes on.

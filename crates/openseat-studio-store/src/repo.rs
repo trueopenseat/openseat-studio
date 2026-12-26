@@ -54,6 +54,9 @@ repository! {
         fn take_still_lease(seen: Lease, holder: InstanceId, ttl: std::time::Duration, now: Timestamp) -> Option<Lease>;
         /// Renews the lease. `false` means that it is lost.
         fn renew_lease(lease: Lease, ttl: std::time::Duration, now: Timestamp) -> bool;
+        /// Waits until a change is refused, or was since the last wait,
+        /// because another instance has the lease.
+        fn lease_refused() -> ();
         /// Ends the lease at an orderly stop.
         fn release_lease(lease: Lease, now: Timestamp) -> ();
         /// Ends the sign-in sessions past their limit and deletes what its

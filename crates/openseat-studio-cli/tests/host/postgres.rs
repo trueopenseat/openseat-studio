@@ -140,10 +140,112 @@ async fn at_depl_05_2_of_two_servers_one_serves_and_the_other_takes_over() {
     database.is_not_in(&(log(&one) + &log(&two)));
 }
 
-/// Two first starts at one moment make a set of keys each. One of them serves,
+/// Passes connections to an address of this machine on to the database, so
+/// that it is reached over a network. `None` where the machine has none.
+fn over_a_network(database: &str) -> Option<std::net::SocketAddr> {
+    // Nothing is sent: the system only says which address it would send from.
+    let from = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    from.connect("192.0.2.1:9").ok()?;
+    let own = from.local_addr().ok().filter(|a| !a.ip().is_loopback())?;
+    let listener = std::net::TcpListener::bind((own.ip(), 0)).ok()?;
+    let address = listener.local_addr().ok()?;
+    let database = database.to_owned();
+    std::thread::spawn(move || {
+        for near in listener.incoming() {
+            let near = near.unwrap();
+            let far = std::net::TcpStream::connect(&database).unwrap();
+            let ways = [
+                (near.try_clone().unwrap(), far.try_clone().unwrap()),
+                (far, near),
+            ];
+            for (mut from, mut to) in ways {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        }
+    });
+    Some(address)
+}
+
+/// AT-DEPL-03-1: a connection over a network that is not checked in full
+/// works, and the start and `check` say what is not proved.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_depl_03_1_a_weak_connection_is_told() {
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let Some(address) = over_a_network(database.address()) else {
+        eprintln!("SKIPPED, this machine has no address of a network");
+        return;
+    };
+    let mut host = database.host("");
+    let file = host.dir.join("store-url");
+    let give = |mode: &str| {
+        let Database { name, password, .. } = &database;
+        let url = format!("postgres://{name}:{password}@{address}/{name}{mode}");
+        write_secret(&file, &url);
+    };
+    let ca = std::env::var("OPENSEAT_TEST_POSTGRES_CA").ok();
+    let mut modes = vec![("?sslmode=disable".to_owned(), "not encrypted")];
+    if let Some(ca) = &ca {
+        modes.extend([
+            ("?sslmode=require".to_owned(), "nothing proves"),
+            (
+                format!("?sslmode=require&sslrootcert={ca}"),
+                "gave to another host",
+            ),
+            (
+                format!("?sslmode=verify-ca&sslrootcert={ca}"),
+                "gave to another host",
+            ),
+        ]);
+    }
+    for (mode, weak) in modes {
+        give(&mode);
+        host.serve();
+        assert!(log(&host).contains(weak), "{mode}: {}", log(&host));
+        stop(&mut host, rustix::process::Signal::TERM);
+        let output = host.run(&["check", "--json"]);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let probe = probe(&report, "CHK-CFG-07");
+        assert_eq!(probe["outcome"], "warning", "{mode}: {probe}");
+        assert!(probe["message"].as_str().unwrap().contains(weak), "{probe}");
+        database.is_not_in(&(log(&host) + &report.to_string()));
+    }
+    // Without a mode, and with each that goes on in plain text unseen.
+    for (mode, code) in [
+        ("", "store.unavailable"),
+        ("?sslmode=verify-full", "store.unavailable"),
+        ("?sslmode=prefer", "config.bad_value"),
+        ("?sslmode=allow", "config.bad_value"),
+        ("?sslmood=x", "config.bad_value"),
+    ] {
+        give(mode);
+        let output = host.run(&["serve"]);
+        let said = text(&output.stderr);
+        assert_eq!(status(&output), 1, "{mode}: {said}");
+        assert!(said.contains(code), "{mode}: {said}");
+        assert!(!said.contains("sslmood"), "{said}");
+        database.is_not_in(&said);
+    }
+}
+
+/// AT-DEPL-05-7 on Postgres.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_depl_05_7_a_server_with_other_keys_never_serves() {
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let hosts = (database.host(SHORT), database.host(SHORT));
+    keys_belong_to_the_store(hosts.0, hosts.1).await;
+}
+
+/// AT-DEPL-05-7, two first starts at one moment: they make a set of keys each. One of them serves,
 /// and the other ends as soon as it can know, with a word on what to do.
 #[tokio::test(flavor = "multi_thread")]
-async fn of_two_first_starts_the_one_with_other_keys_ends() {
+async fn at_depl_05_7_of_two_first_starts_the_one_with_other_keys_ends() {
     let Some(database) = Database::new().await else {
         return;
     };
@@ -165,7 +267,7 @@ async fn of_two_first_starts_the_one_with_other_keys_ends() {
     let ended = hosts[loser].server.take().unwrap().wait().unwrap();
     assert_eq!(ended.code(), Some(1));
     let said = log(&hosts[loser]);
-    assert!(said.contains("config.bad_value"), "{said}");
+    assert!(said.contains("store.keys_differ"), "{said}");
     assert!(
         said.contains("another secret-1.key and signing.key"),
         "{said}"

@@ -48,6 +48,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use tokio::sync::Notify;
 
 // The names that the files of `src/sql` use for this engine.
 use SqliteStore as Engine;
@@ -85,6 +86,8 @@ pub struct SqliteStore {
     installation: InstallationId,
     /// The epoch of the lease that this store took, and 0 for none.
     epoch: Arc<AtomicI64>,
+    /// Rung when a change found another epoch.
+    refused: Arc<Notify>,
     /// The rows of sessions that could not be read, by column and id.
     unreadable: Arc<Mutex<HashSet<String>>>,
 }
@@ -125,6 +128,7 @@ impl SqliteStore {
                 lock: Arc::new(Mutex::new(Some(lock))),
                 installation,
                 epoch: Arc::new(AtomicI64::new(0)),
+                refused: Arc::default(),
                 unreadable: Arc::default(),
             }),
             Err(error) => {
@@ -190,6 +194,7 @@ impl SqliteStore {
                 lock: Arc::new(Mutex::new(None)),
                 installation,
                 epoch: Arc::new(AtomicI64::new(0)),
+                refused: Arc::default(),
                 unreadable: Arc::default(),
             }),
             Err(error) => {

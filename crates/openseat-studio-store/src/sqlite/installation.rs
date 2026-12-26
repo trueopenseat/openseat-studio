@@ -95,6 +95,13 @@ impl Installation for SqliteStore {
         self.set_lease_end(lease, now.plus(ttl))
     }
 
+    fn lease_refused(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            self.refused.notified().await;
+            Ok(())
+        })
+    }
+
     fn release_lease(&self, lease: Lease, now: Timestamp) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move { self.set_lease_end(lease, now).await.map(|_| ()) })
     }
