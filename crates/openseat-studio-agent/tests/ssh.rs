@@ -17,7 +17,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 
@@ -155,6 +155,15 @@ impl Ssh {
     async fn refusal(&mut self) -> (ErrorCode, Option<String>) {
         let event = self.event(SshHappened::Refused).await;
         (event.code.unwrap(), event.channel)
+    }
+
+    /// What the agent holds, in MiB.
+    fn memory(&self) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.agent.pid()));
+        let status = status.unwrap();
+        let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:"));
+        let kib: u64 = line.unwrap().trim_end_matches("kB").trim().parse().unwrap();
+        kib / 1024
     }
 
     async fn raw(&self) -> TcpStream {
@@ -767,6 +776,51 @@ async fn an_absurd_packet_ends_the_connection() {
     let mut rest = Vec::new();
     let _ = within("the end", raw.read_to_end(&mut rest)).await;
     assert!(rest.starts_with(b"SSH-2.0-OpenSeat-Studio\r\n"));
+    assert_eq!(ssh.run("echo well").await, "well\n");
+}
+
+/// AT-SSHX-01-12: a client that sends 256 MiB without a window, to a program
+/// that reads nothing, does not fill the memory of the agent.
+#[tokio::test]
+async fn a_client_that_ignores_the_window_fills_no_memory() {
+    let has = std::process::Command::new("python3")
+        .args(["-W", "ignore", "-c", "import paramiko"])
+        .stderr(Stdio::null())
+        .status();
+    if !has.is_ok_and(|status| status.success()) {
+        // The job on GitHub installs it.
+        eprintln!("not run: python3-paramiko is not installed");
+        return;
+    }
+    let ssh = Ssh::start(|_| {}).await;
+    ssh.run("true").await;
+    let before = ssh.memory();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ignores-the-window.py");
+    let mut client = Command::new("python3")
+        .arg(script)
+        .args([&ssh.port.to_string(), USER])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut out = tokio::io::BufReader::new(client.stdout.take().unwrap()).lines();
+    let sending = async {
+        let mut most = before;
+        loop {
+            tokio::select! {
+                line = out.next_line() => return (line.unwrap(), most.max(ssh.memory())),
+                () = tokio::time::sleep(Duration::from_millis(50)) => most = most.max(ssh.memory()),
+            }
+        }
+    };
+    // It takes most of a minute with a program that is not optimised.
+    let patient = tokio::time::timeout(Duration::from_secs(300), sending);
+    let (sent, most) = patient.await.expect("the client ends");
+    let sent: u32 = sent.unwrap().parse().unwrap();
+    assert!(sent > 0);
+    eprintln!("the agent held {before} to {most} MiB while {sent} MiB came");
+    assert!(most - before < 32, "{before} to {most} MiB after {sent}");
     assert_eq!(ssh.run("echo well").await, "well\n");
 }
 

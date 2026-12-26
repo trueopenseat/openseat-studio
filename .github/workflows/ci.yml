@@ -62,8 +62,8 @@ jobs:
         with:
           shared-key: test
       # The PAM broker links the libpam of the host.
-      - name: PAM headers
-        run: sudo apt-get update -q && sudo apt-get install -y -q libpam0g-dev
+      - name: PAM headers, and an SSH client that a test can make misbehave
+        run: sudo apt-get update -q && sudo apt-get install -y -q libpam0g-dev python3-paramiko
       # The job `browsers` runs what needs a browser.
       - name: Test
         env:
