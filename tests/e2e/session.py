@@ -4,6 +4,7 @@
 in between and the looks at the units need it."""
 
 import base64
+import html
 import http.client
 import json
 import os
@@ -370,6 +371,76 @@ def as_account(name, *command):
     return subprocess.run(["runuser", "-u", name, "--", *command], capture_output=True, text=True)
 
 
+class Laptop:
+    """The computer of ana: OpenSSH as it is, the command line of the Studio,
+    and the lines that the page of the session shows."""
+
+    home = pathlib.Path("/home/studio-laptop")
+
+    def __init__(self, browser, session):
+        self.session = session
+        self.name = f"{session.handle}.openseat-studio-ssh"
+        made = browser.api("POST", "/api/v1/tokens", 201, {"label": "laptop", "scopes": ["session"]})
+        self.env = {
+            "HOME": str(self.home),
+            "PATH": "/usr/bin:/bin",
+            "OPENSEAT_STUDIO_TOKEN": made["token"],
+        }
+        page = browser.ask("GET", f"/sessions/{session.id}").text
+        self.put(".config/openseat-studio/config.toml", self.lines(page, "ssh-server"))
+        self.put(".ssh/config", self.lines(page, "ssh-config"))
+
+    @staticmethod
+    def lines(page, name):
+        found = re.search(rf'<pre id="{name}"[^>]*>(.*?)</pre>', page, re.S)
+        check(f"the page shows {name}", found)
+        return html.unescape(found[1])
+
+    def put(self, name, text):
+        subprocess.run(
+            ["runuser", "-u", "studio-laptop", "--", "sh", "-c",
+             'umask 077; mkdir -p "$(dirname "$1")"; cat >"$1"', "sh", self.home / name],
+            input=text, text=True, check=True,
+        )
+
+    def begin(self, *command):
+        return subprocess.Popen(
+            command, user="studio-laptop", group="studio-laptop", extra_groups=[], env=self.env,
+            cwd=self.home, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+    def run(self, *command, status=0, text=""):
+        program = self.begin(*command)
+        out, err = program.communicate(text, timeout=120)
+        check(f"{command} ends with {program.returncode}: {out} {err}", program.returncode == status)
+        return out, err
+
+    def hold(self):
+        """A connection that stays, once it has answered."""
+        held = self.begin("ssh", self.name, "echo here; exec sleep 600")
+        check("the held connection", held.stdout.readline() == "here\n")
+        return held
+
+    def uses(self):
+        out, _ = self.run("ssh", self.name, "id -un; pwd; cat; exit 7", status=7, text="carried")
+        check(f"a command over SSH: {out}", out == "studio-ana\n/home/studio-ana\ncarried")
+        group = pathlib.Path("/proc/self/cgroup").read_text()
+        out, _ = self.run("ssh", self.name, "cat /proc/self/cgroup")
+        check(f"it runs in the unit: {out}", self.session.unit in out and out != group)
+        out, _ = self.run("ssh", "-tt", self.name, text="tty; exit 5\n", status=5)
+        check(f"a shell on a terminal: {out}", "/dev/pts/" in out)
+        whole = os.urandom(3 << 20).hex()
+        self.put("there.txt", whole)
+        self.run("scp", "-q", "there.txt", f"{self.name}:")
+        there = pathlib.Path("/home/studio-ana/there.txt")
+        check("the copy", there.read_text() == whole and there.owner() == "studio-ana")
+        self.run("sftp", "-q", "-b", "-", self.name, text="rename there.txt moved.txt\nget moved.txt back.txt\n")
+        check("the way back", (self.home / "back.txt").read_text() == whole and not there.exists())
+        for more in (["-l", "studio-ben"], ["-l", "root"]):
+            _, err = self.run("ssh", *more, self.name, "id", status=255)
+            check(f"another name: {err}", "Permission denied" in err)
+
+
 def strangers(ana, ben, session, other):
     """What ben tries with a session of ana."""
     for method, path in (("GET", ""), ("POST", "/open"), ("POST", "/stop"), ("DELETE", "")):
@@ -430,6 +501,13 @@ def main():
     code = start_editor(ana)
     stream = editor(code)
 
+    step("ssh, scp and sftp")
+    laptop = Laptop(ana, session)
+    laptop.uses()
+    held = laptop.hold()
+    check("the connections are written", "success" in events("ssh.connected", session.id))
+    until("the names that were refused are written", lambda: len(events("ssh.refused", session.id)) == 2)
+
     step("the listeners of both, while they are used")
     neighbours(session)
     neighbours(code)
@@ -478,12 +556,20 @@ def main():
     check(f"the shell is the same: {said}", "[yes]" in said)
     editor(code)
 
+    # A connection does not outlive the server, and the next one works.
+    held.communicate(timeout=30)
+    check("the connection has ended with the server", held.returncode == 255)
+    held = laptop.hold()
+
     step("the helper is killed")
     old = until("the helper runs", lambda: int(show(HELPER, "MainPID")[0]) or helper_wakes())
     os.kill(old, signal.SIGKILL)
     ana.api("POST", f"{session.path}/stop", 202)
     session.comes_to("stopped")
     until("the connection ends with the session", lambda: terminal.closed(30), 40)
+    held.communicate(timeout=30)
+    check("SSH ends with the session", held.returncode == 255)
+    laptop.run("ssh", laptop.name, "id", status=255)
     check("no process is left", show(session.unit, "ActiveState")[0] in ("inactive", "failed"))
     check("the other sessions run", all(o.main() == before[o] for o in (code, his)))
     check("the home stays", made.read_text() == "42\n")
@@ -498,6 +584,11 @@ def main():
     session.open()
     said = Terminal(session).run('echo "[$kept]"; cat made.txt')
     check(f"a new shell and the old files: {said}", "[]" in said and "42" in said)
+    # The new host key is taken without a question, by nobody but the command.
+    pins = laptop.home / ".config/openseat-studio/known_hosts"
+    old = pins.read_text()
+    laptop.uses()
+    check("one new host key", pins.read_text() != old and len(pins.read_text().splitlines()) == 1)
 
     step("the server is killed")
     before = session.main()

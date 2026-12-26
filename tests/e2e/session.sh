@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # The whole way on one host, with nothing simulated: the installed packages,
 # two persons with accounts of the host, `check`, the sign-in, a terminal and
-# an editor over HTTPS and WebSocket, stop, resume, delete, and a restart of
-# the server and the end of the helper in between. AT-LNCH-03-3 and -03-6.
+# an editor over HTTPS and WebSocket, `ssh`, `scp` and `sftp`, stop, resume,
+# delete, and a restart of the server and the end of the helper in between.
+# AT-LNCH-03-3, -03-6, and AT-SSHX-01-1, -01-3, -01-5, -01-7, -02-1 to -02-3.
 #
 # usage: session.sh PRODUCTS
 #   PRODUCTS is a directory with the program `ttyd` and the unpacked release
 #   of code-server as `code-server`. The package has to be installed, on a
 #   host without users of the Studio. See lib.sh for the host.
-#   It needs the packages tmux, dnsmasq-base and openssl, and python3.
+#   It needs the packages tmux, dnsmasq-base, openssl, ca-certificates and
+#   openssh-client, and python3.
 #   With KEEP=yes the server and the persons stay, for a browser.
 . "$(dirname "$0")/lib.sh"
 
@@ -34,6 +36,8 @@ step "the accounts"
 for name in studio-ana studio-ben; do
     id $name >/dev/null 2>&1 || useradd --create-home --shell /bin/bash $name
 done
+# Has nothing but the computer of ana, as far as this test goes.
+id studio-laptop >/dev/null 2>&1 || useradd --create-home --shell /bin/bash studio-laptop
 for name in studio-canary-a studio-canary-b; do
     id $name >/dev/null 2>&1 || useradd --create-home --shell /bin/bash $name
 done
@@ -69,6 +73,9 @@ make() {
 } 2>/dev/null
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 90 \
     -subj "/CN=the tests" -keyout $tls/ca.key -out $tls/ca.pem 2>/dev/null
+# The command line trusts what the computer trusts.
+install -m 644 $tls/ca.pem /usr/local/share/ca-certificates/studio-e2e.crt
+update-ca-certificates >/dev/null 2>&1
 make studio 'DNS:studio.example.com'
 make content 'DNS:*.content.example.org'
 chown $account $tls/studio.key $tls/content.key
