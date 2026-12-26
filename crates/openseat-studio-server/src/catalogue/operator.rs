@@ -4,13 +4,13 @@
 //! Who can write there chooses the commands that run as other people, so
 //! nothing is read that somebody else than root can change.
 
+use openseat_studio_launch::trust::Trust;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::session_type::{Author, Definition, is_defined, is_type_name};
 use rustix::fs::{Mode, OFlags, open};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// The most bytes of a definition file.
@@ -22,10 +22,7 @@ pub const MAX_SCRIPT: u64 = 64 * 1024;
 #[derive(Clone, Debug)]
 pub struct Folder {
     dir: PathBuf,
-    owner: u32,
-    /// The part of the path that is looked at: everything below it. A test
-    /// has no directory whose parents all belong to it.
-    below: PathBuf,
+    trust: Trust,
 }
 
 /// What the directory holds.
@@ -99,8 +96,7 @@ impl Folder {
     pub fn of_root(dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
-            owner: 0,
-            below: "/".into(),
+            trust: Trust::of_root(),
         }
     }
 
@@ -110,8 +106,7 @@ impl Folder {
     pub fn of_a_test(dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
-            owner: rustix::process::geteuid().as_raw(),
-            below: dir.canonicalize().unwrap_or_default(),
+            trust: Trust::of_a_test(dir),
         }
     }
 
@@ -143,7 +138,7 @@ impl Folder {
         let alone = scripts.difference(&names).map(|n| format!("{n}.star"));
         found.alone = alone.collect();
         let trusted = self.dir.canonicalize().map_err(|e| e.kind().to_string());
-        if let Err(what) = trusted.and_then(|dir| self.trust_dirs(&dir)) {
+        if let Err(what) = trusted.and_then(|dir| self.trust.directories(&dir)) {
             let error = self.unread(&what);
             for name in names {
                 let refused = Own::refused(invalid(&name, "its directory is not read"));
@@ -228,7 +223,8 @@ impl Folder {
     fn text(&self, file: &str, most: u64) -> Result<Option<String>, String> {
         let read = |e: std::io::Error| format!("{file} cannot be read: {}", e.kind());
         let path = self.dir.join(file).canonicalize().map_err(read)?;
-        self.trust_dirs(path.parent().unwrap_or(Path::new("/")))?;
+        self.trust
+            .directories(path.parent().unwrap_or(Path::new("/")))?;
         // Without waiting for the other end of a pipe, and through no link
         // that was put there since.
         let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
@@ -238,7 +234,7 @@ impl Folder {
         if !facts.is_file() {
             return Err(format!("{} is not a file", path.display()));
         }
-        self.trust(&path, &facts)?;
+        self.trust.file(&path, &facts)?;
         let mut text = Vec::new();
         opened.take(most + 1).read_to_end(&mut text).map_err(read)?;
         if text.len() as u64 > most {
@@ -247,28 +243,5 @@ impl Folder {
         String::from_utf8(text)
             .map(Some)
             .map_err(|_| format!("{file} is not UTF-8"))
-    }
-
-    /// Judges a directory without links in its path, and all above it.
-    fn trust_dirs(&self, dir: &Path) -> Result<(), String> {
-        for dir in dir.ancestors().filter(|d| d.starts_with(&self.below)) {
-            let facts = std::fs::symlink_metadata(dir)
-                .map_err(|e| format!("{} cannot be read: {}", dir.display(), e.kind()))?;
-            self.trust(dir, &facts)?;
-        }
-        Ok(())
-    }
-
-    fn trust(&self, path: &Path, facts: &std::fs::Metadata) -> Result<(), String> {
-        if facts.uid() != self.owner {
-            Err(format!("{} does not belong to root", path.display()))
-        } else if facts.permissions().mode() & 0o022 != 0 {
-            Err(format!(
-                "{} can be written by its group or by others",
-                path.display()
-            ))
-        } else {
-            Ok(())
-        }
     }
 }

@@ -234,7 +234,7 @@ async fn examine(config: &Arc<Config>, around: &Surroundings, external: bool) ->
     content::probes(config, around, external, &mut probes).await;
     shares::probes(config, around, &mut probes).await;
     ssh::probes(config, &around.catalogue, &mut probes);
-    extend::probes(config, around, &mut probes);
+    extend::probes(config, around, &mut probes).await;
     let mut external_not_run = Vec::new();
     if !external {
         external_not_run.extend(["CHK-LIFE-03", "CHK-LIFE-04"]);

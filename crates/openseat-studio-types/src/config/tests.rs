@@ -242,6 +242,67 @@ fn a_key_of_another_kind_of_backend_is_unknown() {
     );
 }
 
+/// AT-EXTN-03-1: what a backend that is a program of the operator needs, and
+/// what belongs to it alone.
+#[test]
+fn an_external_backend_names_its_program() {
+    use ErrorCode::*;
+    const ENTRY: &str = "[[backends]]\nname = \"batch\"\nkind = \"external\"\ndefault = true\n";
+    let more = "executable = \"/opt/batch/backend\"\nexternal_args = [\"--file\", \"a b\"]\nagent_carrier = \"unix_socket\"\nallow_users = [\"ana\"]\n[lifecycle]\nstop_grace = \"40s\"\nstop_timeout = \"60s\"\n";
+    let config = Config::parse(&format!("{SMALL}{ENTRY}{more}")).unwrap();
+    let backend = &config.backends[0];
+    assert_eq!(backend.kind, BackendKind::External);
+    assert_eq!(backend.allow_users, ["ana"]);
+    let program = backend.external.as_ref().unwrap();
+    assert_eq!(program.executable, PathBuf::from("/opt/batch/backend"));
+    assert_eq!(program.args, ["--file", "a b"]);
+
+    let good = "executable = \"/opt/b\"\n";
+    for (more, code, key) in [
+        ("", ConfigMissingKey, "executable"),
+        ("executable = \"opt/b\"", ConfigBadValue, "executable"),
+        ("executable = 5", ConfigBadValue, "executable"),
+        (
+            "executable = \"/b\"\nagent_carrier = \"url\"",
+            ConfigMissingKey,
+            "agent.url",
+        ),
+        (
+            "executable = \"/b\"\nagent_carrier = \"tcp\"",
+            ConfigBadValue,
+            "agent_carrier",
+        ),
+        (
+            "executable = \"/b\"\nruntime = \"podman\"",
+            ConfigUnknownKey,
+            "runtime",
+        ),
+        (
+            "executable = \"/b\"\ncanary_user_a = \"a\"\ncanary_user_b = \"b\"",
+            ConfigUnknownKey,
+            "canary_user_a",
+        ),
+        (
+            "executable = \"/b\"\nplugin = \"/x.so\"",
+            ConfigUnknownKey,
+            "plugin",
+        ),
+    ] {
+        let found = Config::parse(&format!("{SMALL}{ENTRY}{more}")).unwrap_err();
+        assert_eq!(found[0].code, code, "{more}: {found:?}");
+        assert!(found[0].message.contains(key), "{more}: {found:?}");
+    }
+    for more in [
+        good,
+        "external_args = []",
+        "agent_carrier = \"unix_socket\"",
+    ] {
+        let entry = ENTRY.replace("external", "systemd");
+        let (code, _) = only(&format!("{entry}{more}"));
+        assert_eq!(code, ConfigUnknownKey, "{more}");
+    }
+}
+
 #[test]
 fn a_backend_with_containers_has_the_one_runtime_and_mode() {
     const ENTRY: &str = "[[backends]]\nname = \"c\"\nkind = \"container\"\ndefault = true\n";

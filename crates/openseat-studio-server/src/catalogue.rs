@@ -504,8 +504,8 @@ impl Catalogue {
                 backend.name
             )));
         }
-        // What an image holds is not known before the person has it. The
-        // start brings it, and fails where the product is not in it.
+        // What an image or another host holds is not known before the person
+        // has it. The start brings it, and fails where the product is missing.
         if backend.kind == BackendKind::Systemd {
             let installed = self.products.ask(definition).await;
             installed.verdict(definition).map_err(|why| {
@@ -753,11 +753,12 @@ impl Catalogue {
                 product: d.product.clone(),
                 licence: d.licence().to_owned(),
                 unavailable: self.why_not(d, |d| {
-                    // An image can have what the host has not.
+                    // An image or a program of the operator can have what the
+                    // host has not.
                     admitted.iter().any(|p| {
                         p.session_types.contains(&d.name)
                             && self.config.backends.iter().any(|b| {
-                                b.kind == BackendKind::Container && may_use(b, who) && serves(b, p)
+                                b.kind != BackendKind::Systemd && may_use(b, who) && serves(b, p)
                             })
                     })
                 }),
@@ -847,11 +848,12 @@ impl Catalogue {
     }
 
     /// Why a type cannot be started now, as far as that is known.
-    /// `in_image` tells whether the person can have the type from an image.
+    /// `elsewhere` tells whether the person can have the type from an image or
+    /// from a program of the operator.
     fn why_not(
         &self,
         definition: &Definition,
-        in_image: impl Fn(&Definition) -> bool,
+        elsewhere: impl Fn(&Definition) -> bool,
     ) -> Option<String> {
         let own = self.found.types.get(&definition.name);
         if own.is_some_and(|own| own.script.is_some()) && !self.config.scripts_enabled {
@@ -860,7 +862,7 @@ impl Catalogue {
         let installed = self
             .products
             .last(definition)
-            .filter(|_| !in_image(definition))?;
+            .filter(|_| !elsewhere(definition))?;
         installed.verdict(definition).err()
     }
 
@@ -905,12 +907,13 @@ impl Catalogue {
 
 /// Whether a backend can start from the base of a preset: a process backend
 /// has the software of its host, under a name, and one with containers an
-/// image.
+/// image. What a base is to a program of the operator only that program knows.
 #[must_use]
 pub fn serves(backend: &Backend, preset: &Preset) -> bool {
     match backend.kind {
         BackendKind::Systemd => names::is_entry_name(&preset.base),
         BackendKind::Container => ImageRef::parse(&preset.base).is_some(),
+        BackendKind::External => true,
         _ => false,
     }
 }

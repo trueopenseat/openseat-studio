@@ -17,19 +17,63 @@ use std::time::Duration;
 /// After this an operator's word about a licence is old (DL-226).
 const ATTESTED: Duration = Duration::from_secs(24 * 60 * 60);
 
-pub(super) fn probes(config: &Config, around: &Surroundings, probes: &mut Vec<Probe>) {
+pub(super) async fn probes(config: &Config, around: &Surroundings, probes: &mut Vec<Probe>) {
     let now = around.clock.now();
     probes.push(definitions(config, around, now));
     probes.push(scripts(config, around));
     probes.push(policy(config));
     probes.push(hooks(config));
-    // This version knows no backend of that kind.
-    probes.push(Probe::ok(
-        "CHK-XTND-05",
-        Area::Backends,
-        "external backends: none configured",
-    ));
-    probes.push(versions(config, around));
+    let (external, refused) = external(around).await;
+    probes.push(external);
+    probes.push(versions(config, around, refused));
+}
+
+/// Every program that the operator gave as a backend, with what it means to
+/// have it. Each is started for its version. The second value is what is said
+/// of the versions that this Studio does not speak.
+async fn external(around: &Surroundings) -> (Probe, Vec<String>) {
+    const ID: &str = "CHK-XTND-05";
+    const AREA: Area = Area::Backends;
+    let (mut lines, mut wrong, mut open) = (Vec::new(), Vec::new(), Vec::new());
+    let mut versions = Vec::new();
+    for (name, launcher) in around.backends.external() {
+        let program = launcher.executable().display();
+        let trust = "installing it is trusting that code with the rights of the server";
+        if let Err(why) = launcher.trusted() {
+            wrong.push(format!(
+                "external backend {name}: {program} is not started, because {why}"
+            ));
+            continue;
+        }
+        match launcher.contract_version().await {
+            Ok(version) => lines.push(format!(
+                "external backend {name}: {program}, contract_version {version}; {trust}"
+            )),
+            Err(error) if error.code == ErrorCode::ExtensionVersionUnsupported => {
+                versions.push(with_code(&error));
+                wrong.push(with_code(&error));
+            }
+            Err(error) => open.push(format!(
+                "external backend {name}: {program}, contract_version not known: {}; {trust}",
+                error.message
+            )),
+        }
+    }
+    let fix = "give the program and every directory above it to root, writable by nobody else, or install one that speaks this version";
+    let probe = if !wrong.is_empty() {
+        wrong.extend(open);
+        wrong.extend(lines);
+        listed(Probe::problem(ID, AREA, "", fix), wrong)
+    } else if !open.is_empty() {
+        open.extend(lines);
+        let fix = "look at what the program writes about itself, and run the command again";
+        listed(Probe::not_run(ID, AREA, "", fix), open)
+    } else if lines.is_empty() {
+        Probe::ok(ID, AREA, "external backends: none configured")
+    } else {
+        listed(Probe::ok(ID, AREA, ""), lines)
+    };
+    (probe, versions)
 }
 
 /// A probe with a line for each thing, of which the first is the summary.
@@ -213,10 +257,10 @@ fn unsupported(contract: &str, version: i64) -> Error {
 
 /// Every version in use (EXTN-06). One from before the current one is a
 /// warning, and that is all the difference.
-fn versions(config: &Config, around: &Surroundings) -> Probe {
+fn versions(config: &Config, around: &Surroundings, refused: Vec<String>) -> Probe {
     const ID: &str = "CHK-XTND-06";
     const FIX: &str = "bring the named file or section to a version that this Studio reads";
-    let (mut wrong, mut notes) = (Vec::new(), Vec::new());
+    let (mut wrong, mut notes) = (refused, Vec::new());
     for (name, own) in &around.catalogue.found().types {
         match &own.definition {
             Ok(d) if d.definition_version < DEFINITION_VERSION => notes.push(format!(

@@ -165,6 +165,17 @@ pub struct Backend {
     /// The two canary accounts, both or none.
     pub canary_users: Option<(String, String)>,
     pub canary_evidence_max_age: Option<Duration>,
+    /// The program of a backend of the kind `external`.
+    pub external: Option<Program>,
+}
+
+/// The program of an external backend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    /// Its absolute path.
+    pub executable: PathBuf,
+    /// Its arguments, as they were written.
+    pub args: Vec<String>,
 }
 
 impl Backend {
@@ -583,6 +594,11 @@ fn store(d: &mut Document<'_>) -> Store {
     }
 }
 
+/// The keys of a backend that only the kind `external` has, and those that it
+/// has not: its program has accounts of its own for its attempts.
+const EXTERNAL: [&str; 3] = ["executable", "agent_carrier", "external_args"];
+const CANARY: [&str; 3] = ["canary_user_a", "canary_user_b", "canary_evidence_max_age"];
+
 /// The backend of a file that names none.
 const ONLY_BACKEND: &str = "host";
 
@@ -599,6 +615,7 @@ fn backends(d: &mut Document<'_>) -> Vec<Backend> {
             start_timeout: None,
             canary_users: None,
             canary_evidence_max_age: None,
+            external: None,
         }];
     }
     let mut seen = HashSet::new();
@@ -625,13 +642,21 @@ fn backends(d: &mut Document<'_>) -> Vec<Backend> {
         }
         let kind = d.text(&at("kind"));
         let containers = kind == BackendKind::Container.as_str();
+        let is_external = kind == BackendKind::External.as_str();
         match BACKEND_KINDS.iter().find(|(word, _)| *word == kind) {
-            Some((_, 1 | 3)) => {
+            Some((_, 1 | 3 | 6)) => {
                 for path in d.later_keys_of("backends[]", &entry) {
                     d.unknown_on_kind(&path, &kind);
                 }
-                for path in ["runtime", "container_mode"].map(at) {
-                    if !containers && d.is_set(&path) {
+                let others = if is_external { CANARY } else { EXTERNAL };
+                let of_containers: &[&str] = if containers {
+                    &[]
+                } else {
+                    &["runtime", "container_mode"]
+                };
+                for path in others.iter().chain(of_containers) {
+                    let path = at(path);
+                    if d.is_set(&path) {
                         d.unknown_on_kind(&path, &kind);
                     }
                 }
@@ -676,10 +701,28 @@ fn backends(d: &mut Document<'_>) -> Vec<Backend> {
             }
             (None, None) => None,
         };
+        let external = is_external.then(|| {
+            if !d.is_set(&at("executable")) {
+                d.refuse(ErrorCode::ConfigMissingKey, &at("executable"), "is missing");
+            }
+            if d.text(&at("agent_carrier")) == "url" && !d.is_set("agent.url") {
+                d.refuse(
+                    ErrorCode::ConfigMissingKey,
+                    "agent.url",
+                    "is missing: the agents of a backend with agent_carrier = \"url\" dial it",
+                );
+            }
+            Program {
+                executable: d.path(&at("executable")),
+                args: d.texts(&at("external_args")),
+            }
+        });
         out.push(Backend {
             name,
             kind: if containers {
                 BackendKind::Container
+            } else if is_external {
+                BackendKind::External
             } else {
                 BackendKind::Systemd
             },
@@ -690,6 +733,7 @@ fn backends(d: &mut Document<'_>) -> Vec<Backend> {
             start_timeout: d.opt_span(&at("start_timeout")),
             canary_users,
             canary_evidence_max_age: d.opt_span(&at("canary_evidence_max_age")),
+            external,
         });
     }
     if out.iter().filter(|b| b.default).count() != 1 {
@@ -842,8 +886,10 @@ fn lifecycle(d: &mut Document<'_>) -> Lifecycle {
         tombstone_retention: d.span("lifecycle.tombstone_retention"),
         lease_ttl: d.span("lifecycle.lease_ttl"),
     };
-    // Every backend of this build is of the kind systemd.
-    if lifecycle.stop_grace.millis() > 30_000 {
+    // An external backend gets the grace as it is.
+    let count = d.count("backends");
+    let is_external = |n| d.text(&format!("backends[{n}].kind")) == "external";
+    if (count == 0 || !(1..=count).all(is_external)) && lifecycle.stop_grace.millis() > 30_000 {
         d.wrong(
             "lifecycle.stop_grace",
             "is at most \"30s\" with a backend of the kind systemd",

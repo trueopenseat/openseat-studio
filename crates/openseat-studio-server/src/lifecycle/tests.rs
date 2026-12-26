@@ -20,6 +20,7 @@ use super::worker::{Next, Progress};
 use super::*;
 use openseat_studio_auth::identity::Lookup;
 use openseat_studio_auth::{Admitted, Origin};
+use openseat_studio_launch::external::Restart;
 use openseat_studio_launch::fake::{FakeHost, FakeLauncher, ListingMode};
 use openseat_studio_launch::{Launcher, LogQuery as LauncherLogs, *};
 use openseat_studio_store::SqliteStore;
@@ -44,6 +45,7 @@ use openseat_studio_types::time::FakeClock;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::agents::{Events, Greeting};
 use crate::catalogue::operator::Folder;
@@ -111,6 +113,8 @@ struct Script {
     stuck: Mutex<Option<ObjectName>>,
     /// The backend refuses this operation with this answer.
     refuses: Mutex<Option<(&'static str, Error)>>,
+    /// Tells of the restart of a program of the operator.
+    restarts: Mutex<Option<UnboundedSender<Restart>>>,
 }
 
 impl Script {
@@ -168,6 +172,7 @@ impl Launcher for Gate {
     }
     async fn prepare_home(
         &self,
+        owner: UserId,
         identity: PosixIdentity,
         home: HomeSpec,
         deadline: Instant,
@@ -177,7 +182,7 @@ impl Launcher for Gate {
             "a defect"
         );
         self.script.admits("prepare_home")?;
-        let call = Launcher::prepare_home(&self.inner, identity, home, deadline);
+        let call = Launcher::prepare_home(&self.inner, owner, identity, home, deadline);
         self.script.around(call).await
     }
     async fn agent_bootstrap(
@@ -617,6 +622,7 @@ async fn lifecycle(
 ) -> Arc<Lifecycle> {
     let installation = store.installation_id().await.unwrap();
     let mut backends = Backends::default();
+    *lock(&script.restarts) = Some(backends.hear_restarts());
     for backend in &config.backends {
         let gate = Gate {
             inner: host.launcher(&backend.name, installation),

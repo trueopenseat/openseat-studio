@@ -108,6 +108,16 @@ pub(super) async fn probes(config: &Config, around: &Surroundings, out: &mut Vec
             });
         }
         out.push(match facts {
+            // It asks its accounts itself, and where its sessions run is not
+            // known here.
+            _ if backend.kind == BackendKind::External => Probe::not_applicable(
+                CANARY,
+                Area::Host,
+                format!(
+                    "backend {}: a program of the operator has no canary accounts",
+                    backend.name
+                ),
+            ),
             Ok(facts) => canary(backend, &facts, around).await,
             Err(error) => no_answer(CANARY, &error),
         });

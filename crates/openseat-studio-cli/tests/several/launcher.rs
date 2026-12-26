@@ -6,7 +6,7 @@ use openseat_studio_launch::*;
 use openseat_studio_types::agent::BootstrapFile;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::ObjectName;
-use openseat_studio_types::id::InstallationId;
+use openseat_studio_types::id::{InstallationId, UserId};
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::names::BOOTSTRAP_FILE;
 use openseat_studio_types::time::{Clock, SystemClock};
@@ -139,6 +139,7 @@ impl Launcher for Shared {
 
     async fn prepare_home(
         &self,
+        _: UserId,
         identity: PosixIdentity,
         _: HomeSpec,
         _: Instant,

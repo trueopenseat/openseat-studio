@@ -15,6 +15,7 @@ use crate::*;
 use openseat_studio_types::config::Backend;
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::helper::{self, Evidence};
+use openseat_studio_types::id::UserId;
 use openseat_studio_types::identity::{Account, PosixIdentity};
 use openseat_studio_types::names;
 use openseat_studio_types::time::{Clock, SystemClock};
@@ -161,6 +162,7 @@ impl Launcher for SystemdLauncher {
 
     async fn prepare_home(
         &self,
+        _: UserId,
         identity: PosixIdentity,
         home: HomeSpec,
         deadline: Instant,
@@ -492,7 +494,9 @@ pub(crate) mod tests {
             });
             let (request, material) = wanted();
             let identity = request.identity.clone();
-            let home = launcher.prepare_home(identity, request.home, later()).await;
+            let home = launcher
+                .prepare_home(UserId::new(), identity, request.home, later())
+                .await;
             let start = launcher.start(request, material, later()).await;
             for error in [home.unwrap_err(), start.unwrap_err()] {
                 assert_eq!(error.code, code);

@@ -386,6 +386,7 @@ mod tests {
         Backend {
             name: "boxes".into(),
             kind: BackendKind::Container,
+            external: None,
             default: true,
             allow_users: vec![],
             allow_groups: vec![],

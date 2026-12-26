@@ -5,6 +5,7 @@ use super::worker::{Next, Progress};
 use super::{Lifecycle, Memory};
 use futures_util::FutureExt;
 use openseat_studio_store::model::{Lease, Retention};
+use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::{Error, Result};
 use openseat_studio_types::id::SessionId;
 use openseat_studio_types::launcher::LauncherEvent;
@@ -224,6 +225,10 @@ impl Lifecycle {
             life.clone().sweeps()
         }));
         let life = self.clone();
+        around.spawn(keep("the restarts of the backends", move || {
+            life.clone().hear_restarts()
+        }));
+        let life = self.clone();
         around.spawn(keep("the clean-up", move || life.clone().clean_ups()));
         let life = self.clone();
         around.spawn(keep("the idle policy", move || life.clone().ladder()));
@@ -363,6 +368,28 @@ impl Lifecycle {
         if let Some(hint) = self.hints.get(backend) {
             hint.notify_one();
         }
+    }
+
+    /// Audits each restart of a program of the operator, and forgets what the
+    /// ended one said it could do.
+    pub(super) async fn hear_restarts(self: Arc<Self>) {
+        while let Some(restart) = self.parts.backends.restarted().await {
+            super::lock(&self.capabilities).remove(&restart.backend);
+            let event = NewAuditEvent::new(
+                AuditKind::BackendExternalRestarted,
+                Actor::SYSTEM,
+                Outcome::Success,
+            )
+            .about(&restart.backend)
+            .with("backend", restart.backend.as_str())
+            .with("contract_version", restart.contract_version)
+            .with("cause", restart.cause.as_str());
+            if let Err(error) = self.parts.store.record(vec![event], self.now()).await {
+                tracing::warn!(%error, ?restart, "a restart of a backend was not audited");
+            }
+        }
+        // There is none to hear of.
+        self.ended().await;
     }
 
     async fn sweeps(self: Arc<Self>) {

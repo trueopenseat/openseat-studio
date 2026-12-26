@@ -80,7 +80,6 @@ words! {
 
 /// The state of one protection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ProtectionState {
     /// How far it is shown.
     pub established: Established,
@@ -110,7 +109,6 @@ impl ProtectionState {
 
 /// The answer of `capabilities`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Capabilities {
     /// The kind of the backend.
     pub kind: BackendKind,
@@ -572,7 +570,6 @@ pub struct BootstrapMaterial {
 
 /// One incarnation of an object.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ObjectRef {
     /// The name of the backend.
     pub backend: String,
@@ -630,7 +627,6 @@ pub enum ObjectStatus {
 
 /// One entry of a listing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ListedObject {
     /// The reference.
     #[serde(rename = "ref")]
@@ -652,7 +648,6 @@ pub struct ListedObject {
 
 /// The answer of `list`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Listing {
     /// The objects of this installation.
     pub objects: Vec<ListedObject>,
@@ -678,7 +673,6 @@ pub enum ListScope {
 
 /// The answer of `validate`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Validation {
     /// The protections that the launch needs.
     pub needs: Vec<Protection>,
@@ -688,7 +682,6 @@ pub struct Validation {
 
 /// The answer of `agent_bootstrap`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Delivered {
     /// The object that the material is for.
     pub object_name: ObjectName,
@@ -700,7 +693,6 @@ pub struct Delivered {
 
 /// The answer of `prepare_home`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct HomeReady {
     /// Where the home is.
     pub path: PathBuf,
@@ -842,7 +834,6 @@ pub enum LauncherEventKind {
 
 /// What a backend reports by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct LauncherEvent {
     /// When the backend saw it.
     pub at: Timestamp,
@@ -884,7 +875,6 @@ words! {
 
 /// The result of one probe.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ProbeResult {
     /// The id of the probe.
     pub chk: String,
@@ -901,7 +891,6 @@ pub struct ProbeResult {
 
 /// The answer of `check`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CheckReport {
     /// The name of the backend.
     pub backend: String,
@@ -968,8 +957,9 @@ contract! {
     /// Decides whether the launch could be started, and changes nothing.
     fn validate(&self, request: LaunchRequest) -> Result<Validation>;
 
-    /// Makes the home ready. It never empties one.
-    fn prepare_home(&self, identity: PosixIdentity, home: HomeSpec, deadline: Instant) -> Result<HomeReady>;
+    /// Makes the home ready. It never empties one. A backend that keeps
+    /// storage for each user names it by the owner.
+    fn prepare_home(&self, owner: UserId, identity: PosixIdentity, home: HomeSpec, deadline: Instant) -> Result<HomeReady>;
 
     /// Places the material where only the account and root can read it.
     /// Another call for the same object replaces it.

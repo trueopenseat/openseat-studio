@@ -49,6 +49,65 @@ async fn a_start_that_keeps_failing_ends_in_its_limit_and_never_in_lost() {
     assert_eq!(events[0].detail["reason"], "start_timeout");
 }
 
+/// AT-EXTN-03-2: a request that a program of the operator does not understand
+/// is not sent again.
+#[tokio::test]
+async fn at_extn_03_2_what_a_backend_does_not_know_is_not_repeated() {
+    let unknown =
+        Error::of(ErrorCode::LauncherUnavailable).with("detail", "unknown_field: needs_shell");
+    let world = World::new().await;
+    let session = world.start().await;
+    *lock(&world.script.refuses) = Some(("start", unknown));
+    let mut progress = Progress::default();
+    world.drive_with(session.id, &mut progress).await;
+    // It would work now, and nobody asks.
+    *lock(&world.script.refuses) = None;
+    let Next::At(at) = world.drive_with(session.id, &mut progress).await else {
+        panic!("the start goes on");
+    };
+    assert_eq!(at.since(world.now()), seconds(300));
+    assert_eq!(world.count("start"), 0);
+    world.clock.set(at);
+    world.drive_with(session.id, &mut progress).await;
+    let failed = world.session(session.id).await;
+    assert_eq!(failed.reason.code, Reason::StartTimeout);
+    assert!(failed.reason.detail.contains("launcher.unavailable"));
+}
+
+/// AT-EXTN-03-3: a restart of a program of the operator is audited once, and
+/// what the ended process could do counts no more.
+#[tokio::test]
+async fn at_extn_03_3_a_restart_is_audited() {
+    let world = World::new().await;
+    world.start().await;
+    let backend = world.config.backends[0].name.clone();
+    assert!(lock(&world.life.capabilities).contains_key(&backend));
+    let hearing = tokio::spawn(world.life.clone().hear_restarts());
+    let restart = Restart {
+        backend: backend.clone(),
+        contract_version: Some(1),
+        cause: "it sent an empty frame".into(),
+    };
+    let sender = lock(&world.script.restarts).clone().unwrap();
+    sender.send(restart).unwrap();
+    let kind = AuditKind::BackendExternalRestarted;
+    for _ in 0..500 {
+        if !world.events(kind).await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    hearing.abort();
+    let events = world.events(kind).await;
+    let [event] = events.as_slice() else {
+        panic!("{} events", events.len());
+    };
+    assert_eq!(event.subject.id.as_deref(), Some(&*backend));
+    assert_eq!(event.detail["contract_version"], 1);
+    assert_eq!(event.detail["cause"], "it sent an empty frame");
+    assert!(!lock(&world.life.capabilities).contains_key(&backend));
+}
+
 /// The pauses between the calls are the ones of LIFE-06, also when somebody
 /// wakes the worker.
 #[tokio::test]

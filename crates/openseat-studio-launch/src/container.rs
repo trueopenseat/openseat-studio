@@ -9,6 +9,7 @@ use crate::systemd::{SystemdLauncher, bootstrap, logs, same_account, soon};
 use crate::*;
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::helper::{self, ImageState};
+use openseat_studio_types::id::UserId;
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::image::ImageRef;
 use openseat_studio_types::units;
@@ -144,11 +145,12 @@ impl Launcher for ContainerLauncher {
 
     async fn prepare_home(
         &self,
+        owner: UserId,
         identity: PosixIdentity,
         home: HomeSpec,
         deadline: Instant,
     ) -> Result<HomeReady> {
-        Launcher::prepare_home(&self.common, identity, home, deadline).await
+        Launcher::prepare_home(&self.common, owner, identity, home, deadline).await
     }
 
     async fn agent_bootstrap(

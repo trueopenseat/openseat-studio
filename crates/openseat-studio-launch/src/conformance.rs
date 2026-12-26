@@ -687,7 +687,7 @@ impl<'a> Run<'a> {
     async fn delete_keeps_home(&self) -> Outcome {
         let ready = self
             .launcher
-            .prepare_home(self.a.clone(), HomeSpec::User, deadline())
+            .prepare_home(UserId::new(), self.a.clone(), HomeSpec::User, deadline())
             .await
             .step("prepare_home")?;
         expect(ready.path == self.a.home, "the home is another directory")?;
@@ -704,7 +704,7 @@ impl<'a> Run<'a> {
             .await?;
         let again = self
             .launcher
-            .prepare_home(self.a.clone(), HomeSpec::User, deadline())
+            .prepare_home(UserId::new(), self.a.clone(), HomeSpec::User, deadline())
             .await
             .step("prepare_home again")?;
         expect(
@@ -977,7 +977,7 @@ impl<'a> Run<'a> {
     async fn remove_home_scope(&self) -> Outcome {
         for account in [&self.a, &self.b] {
             self.launcher
-                .prepare_home(account.clone(), HomeSpec::User, deadline())
+                .prepare_home(UserId::new(), account.clone(), HomeSpec::User, deadline())
                 .await
                 .step("prepare_home")?;
             self.subject
@@ -1023,7 +1023,7 @@ impl<'a> Run<'a> {
         )
         .await?;
         self.launcher
-            .prepare_home(self.a.clone(), HomeSpec::User, deadline())
+            .prepare_home(UserId::new(), self.a.clone(), HomeSpec::User, deadline())
             .await
             .step("prepare_home after the removal")
             .map(drop)
@@ -1232,6 +1232,7 @@ pub fn test_backend(name: &str, kind: BackendKind) -> Backend {
         start_timeout: None,
         canary_users: None,
         canary_evidence_max_age: None,
+        external: None,
     }
 }
 

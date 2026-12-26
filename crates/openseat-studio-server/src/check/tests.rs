@@ -1658,6 +1658,77 @@ fn shell() -> String {
 
 /// AT-EXTN-01-1, AT-EXTN-01-2, AT-EXTN-06-1: without anything of the operator
 /// each probe says so, and with it what is weaker is a warning.
+/// Adds a program of the operator that says these words first and no more. It
+/// gives the path.
+fn add_external(host: &mut Host, name: &str, first: &serde_json::Value, mode: u32) -> String {
+    use openseat_studio_launch::external::{ExternalLauncher, Settings, Times};
+    use openseat_studio_launch::{BackendKind, conformance::test_backend, trust::Trust};
+    let dir = host.dir.join("programs");
+    let _ = std::fs::create_dir(&dir);
+    std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
+    let (hello, program) = (dir.join(format!("{name}.hello")), dir.join(name));
+    std::fs::write(&hello, openseat_studio_types::frame::encode(first).unwrap()).unwrap();
+    let script = format!("#!/bin/sh\ncat {}\nexec cat >/dev/null\n", hello.display());
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, PermissionsExt::from_mode(mode)).unwrap();
+    let launcher = ExternalLauncher::new(Settings {
+        backend: test_backend(name, BackendKind::External),
+        program: openseat_studio_types::config::Program {
+            executable: program.clone(),
+            args: Vec::new(),
+        },
+        installation: InstallationId::new(),
+        agent_address: "/run/agent.sock".into(),
+        agent_trust_anchor: String::new(),
+        trust: Trust::of_a_test(&dir),
+        times: Times::default(),
+        restarts: host.around.backends.hear_restarts(),
+    });
+    host.around.backends.insert_external(launcher);
+    program.display().to_string()
+}
+
+/// AT-EXTN-03-1, AT-EXTN-06: each program of the operator is named with its
+/// version and with what it means to have it.
+#[tokio::test]
+async fn at_extn_03_1_external_backends_are_named() {
+    let speaks = |version: serde_json::Value| serde_json::json!({ "contract_version": version, "features": [] });
+    let (id, versions) = ("CHK-XTND-05", "CHK-XTND-06");
+    let mut host = Host::new().await;
+    let good = add_external(&mut host, "good", &speaks(1.into()), 0o755);
+    let report = host.report(OPEN_CONTENT, "").await;
+    let line = format!(
+        "external backend good: {good}, contract_version 1; installing it is trusting that code with the rights of the server"
+    );
+    assert_eq!(report.message(id), line);
+    assert_eq!(report.outcome(id), ProbeOutcome::Ok);
+
+    add_external(&mut host, "odd", &speaks("1".into()), 0o755);
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.outcome(id), ProbeOutcome::NotAttempted);
+    assert!(report.message(id).contains("contract_version not known"));
+    assert!(report.message(id).contains(&line));
+    assert_eq!(report.outcome(versions), ProbeOutcome::Ok);
+
+    let open = add_external(&mut host, "open", &speaks(1.into()), 0o777);
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.outcome(id), ProbeOutcome::Problem);
+    assert!(
+        report
+            .message(id)
+            .contains(&format!("{open} is not started"))
+    );
+
+    add_external(&mut host, "new", &speaks(2.into()), 0o755);
+    let report = host.report(OPEN_CONTENT, "").await;
+    for id in [id, versions] {
+        assert_eq!(report.outcome(id), ProbeOutcome::Problem);
+        let message = report.message(id);
+        assert!(message.contains("contract_version 2"), "{message}");
+        assert!(message.contains("extension.version_unsupported"));
+    }
+}
+
 #[tokio::test]
 async fn what_the_operator_adds_is_told() {
     use ProbeOutcome::{Ok, Warning};

@@ -165,6 +165,13 @@ pub(super) fn made_for(row: &SessionObject, object: &ListedObject) -> bool {
         && object.start_mark == row.start_mark
 }
 
+/// Whether a program of the operator does not know a part of the request. It
+/// would not know it the next time either (BCON-02).
+fn is_not_understood(error: &Error) -> bool {
+    let detail = error.detail.get("detail").and_then(|d| d.as_str());
+    detail.is_some_and(|d| d.starts_with("unknown_field:") || d.starts_with("unknown_operation:"))
+}
+
 impl Lifecycle {
     /// Does what comes next for a session.
     pub(super) async fn step(&self, id: SessionId, progress: &mut Progress) -> Result<Next> {
@@ -321,7 +328,7 @@ impl Lifecycle {
                 progress.hopeless = !matches!(
                     error.code,
                     ErrorCode::LauncherUnavailable | ErrorCode::LauncherStartFailed
-                );
+                ) || is_not_understood(&error);
                 if error.code == ErrorCode::LauncherUnavailable {
                     self.note_backend(&row.backend, false);
                 }
@@ -400,7 +407,12 @@ impl Lifecycle {
                 _ => Halt::Backend(error),
             })?;
         let home = launcher
-            .prepare_home(identity.clone(), session.spec.home, deadline)
+            .prepare_home(
+                session.spec.owner,
+                identity.clone(),
+                session.spec.home,
+                deadline,
+            )
             .await
             .map_err(Halt::Backend)?;
         if home.created_by == HomeCreator::Launcher {
@@ -666,9 +678,10 @@ impl Lifecycle {
                 tracing::warn!(session = %session.id, %error, "a stop failed");
                 self.note_refusal(session, &error).await?;
                 let unavailable = error.code == ErrorCode::LauncherUnavailable;
+                let not_understood = is_not_understood(&error);
                 let late = error.detail.contains_key("deadline");
                 progress.failed(error, self.now());
-                if unavailable {
+                if unavailable && !not_understood {
                     return Ok(Next::Again);
                 }
                 let code = if late {

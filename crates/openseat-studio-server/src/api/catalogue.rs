@@ -173,6 +173,8 @@ async fn session_type(app: &App, name: &str) -> Result<SessionTypeStatus> {
                     BackendKind::Container => {
                         definition.is_some() && app.catalogue.is_served(name, &b.backend)
                     }
+                    // What there is with an external backend, only it knows.
+                    BackendKind::External => definition.is_some(),
                     _ => installed,
                 };
                 SessionTypeOnBackend {

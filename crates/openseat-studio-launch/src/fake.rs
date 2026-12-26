@@ -3,6 +3,7 @@
 
 use crate::*;
 use openseat_studio_types::handle::ObjectName;
+use openseat_studio_types::id::UserId;
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::secret::Secret;
 use openseat_studio_types::session_type::host_local_state;
@@ -460,11 +461,12 @@ impl Launcher for FakeLauncher {
 
     async fn prepare_home(
         &self,
+        owner: UserId,
         identity: PosixIdentity,
         home: HomeSpec,
         _deadline: Instant,
     ) -> Result<HomeReady> {
-        let arguments = json!({ "identity": identity, "home": home });
+        let arguments = json!({ "owner": owner, "identity": identity, "home": home });
         self.call("prepare_home", arguments, |s| {
             let created_by = if s.homes.contains_key(&identity.home) {
                 HomeCreator::Existing
@@ -820,8 +822,12 @@ pub(crate) mod tests {
         assert_eq!(host.records()[2].result, Some("launcher.unavailable"));
     }
 
+    /// Another way to the host than the launcher of this file.
+    pub(crate) type Way = Box<dyn Fn(InstallationId) -> Arc<dyn DynLauncher> + Send + Sync>;
+
     pub(crate) struct FakeSubject {
-        host: FakeHost,
+        pub(crate) host: FakeHost,
+        pub(crate) way: Option<(BackendKind, Way)>,
         accounts: [PosixIdentity; 2],
     }
 
@@ -841,7 +847,11 @@ pub(crate) mod tests {
             for account in &accounts {
                 host.write_home(&account.home, "a-file");
             }
-            Self { host, accounts }
+            Self {
+                host,
+                way: None,
+                accounts,
+            }
         }
     }
 
@@ -851,10 +861,14 @@ pub(crate) mod tests {
 
     impl Subject for FakeSubject {
         fn launcher(&self, installation: InstallationId) -> Arc<dyn DynLauncher> {
-            Arc::new(self.host.launcher("host", installation))
+            match &self.way {
+                Some((_, way)) => way(installation),
+                None => Arc::new(self.host.launcher("host", installation)),
+            }
         }
         fn backend(&self) -> Backend {
-            conformance::test_backend("host", BackendKind::Systemd)
+            let kind = self.way.as_ref().map_or(BackendKind::Systemd, |w| w.0);
+            conformance::test_backend("host", kind)
         }
         fn accounts(&self) -> [PosixIdentity; 2] {
             self.accounts.clone()
@@ -991,6 +1005,7 @@ pub(crate) mod tests {
         let subject = FakeSubject {
             host: host.clone(),
             accounts: FakeSubject::new().accounts,
+            way: None,
         };
         let installation = InstallationId::new();
         let mut request = conformance::request(&subject, installation)?;

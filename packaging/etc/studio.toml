@@ -74,6 +74,14 @@
 #runtime = "podman"
 #container_mode = "rootless"
 #canary_evidence_max_age = "30d"
+# A backend that is a program of your own. It runs with the rights of the
+# server, so installing one is trusting its code. The program and every
+# directory above it have to belong to root, and nobody else may write there.
+#[[backends]]
+#name = "batch"
+#kind = "external"
+#executable = "/opt/batch/bin/studio-backend"
+#external_args = []
 
 #[session_types]
 # What people can start. The programs are not part of the package.

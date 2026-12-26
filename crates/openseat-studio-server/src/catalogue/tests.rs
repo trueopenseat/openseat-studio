@@ -665,3 +665,20 @@ async fn an_image_has_its_own_products() {
     assert!(catalogue.is_served("code-server", "boxes"));
     assert!(!catalogue.is_served("terminal", "boxes"));
 }
+
+/// AT-EXTN-03-1: what a base is to a program of the operator, and which
+/// products are there, only that program knows. Who may use it is asked here.
+#[tokio::test]
+async fn an_external_backend_takes_every_base() {
+    let host = Host::new();
+    let batch = "[[backends]]\nname = \"batch\"\nkind = \"external\"\nexecutable = \"/opt/batch/backend\"\nallow_users = [\"ana\"]\n";
+    let catalogue = host.catalogue(&format!("{ENABLED}{batch}"));
+    let mut request = start("team", Some("code-server"), Some("small"));
+    request.backend = Some("batch".into());
+    let spec = catalogue
+        .resolve(&caller("ana", &[], false), &request)
+        .await;
+    assert_eq!(spec.unwrap().backend, "batch");
+    let error = refusal(&catalogue, &caller("bob", &[], false), &request).await;
+    assert_eq!(error.code, Code::LauncherBackendNotAllowed);
+}
