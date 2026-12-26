@@ -10,7 +10,7 @@
 use super::{Lifecycle, SYSTEM, ask, because, change, plain, told};
 use openseat_studio_launch::DynLauncher;
 use openseat_studio_store::model::{
-    AgentCredential, IntentChange, ObjectChange, SessionObject, Step,
+    AgentCredential, IntentChange, LaunchToken, ObjectChange, SessionObject, Step,
 };
 use openseat_studio_types::agent::StopOrder;
 use openseat_studio_types::error::{Error, ErrorCode, LastError, Result};
@@ -29,6 +29,9 @@ use std::time::{Duration, Instant};
 
 /// How often the object of a start is looked at. Its events are quicker.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
+/// How many launch tokens a generation gets. Each lives for
+/// `agent.launch_token_ttl`, and all of them within the limit of the start.
+const MOST_TOKENS: u32 = 32;
 /// The signal of a stop where the plan cannot be made any more.
 const STOP_SIGNAL: &str = "SIGTERM";
 
@@ -58,6 +61,10 @@ pub(super) struct Progress {
     last: Option<Error>,
     /// When the object of a start was first seen running.
     running_since: Option<Timestamp>,
+    /// When the launch token is looked at again.
+    token_at: Option<Timestamp>,
+    /// The launch token that the backend did not deliver.
+    undelivered: Option<AgentCredentialId>,
     /// The agent was asked to end the product, and its secrets are revoked.
     asked: bool,
 }
@@ -83,7 +90,12 @@ impl Progress {
             };
         }
         if let Some(back) = self.looked.map(|l| l.since(now)).filter(|b| !b.is_zero()) {
-            for time in [&mut self.began, &mut self.next_at, &mut self.running_since] {
+            for time in [
+                &mut self.began,
+                &mut self.next_at,
+                &mut self.running_since,
+                &mut self.token_at,
+            ] {
                 *time = time.map(|t| t.minus(back));
             }
         }
@@ -384,8 +396,23 @@ impl Lifecycle {
 
         // A new token for each attempt: the agent of an earlier one may have
         // used the last.
-        let token = AgentSecretKind::Launch.random()?;
+        let (credential, material) = self.launch_token(session)?;
         let store = &self.parts.store;
+        self.watched(store.add_agent_credential(credential).await)?;
+        // `start` judges an object that has the name already before it places
+        // the material, so nothing is placed ahead of it (DL-381).
+        let object = launcher
+            .start(request, material, deadline)
+            .await
+            .map_err(Halt::Backend)?;
+        self.note_backend(&row.backend, true);
+        self.record(session, object.nonce).await?;
+        Ok(())
+    }
+
+    /// A new launch token, and the material that brings it to the agent.
+    fn launch_token(&self, session: &Session) -> Result<(AgentCredential, BootstrapMaterial)> {
+        let token = AgentSecretKind::Launch.random()?;
         let agent = &self.parts.config.agent;
         let credential = AgentCredential {
             id: AgentCredentialId::new(),
@@ -398,7 +425,6 @@ impl Lifecycle {
             revoked_at: None,
             replaced_by: None,
         };
-        self.watched(store.add_agent_credential(credential).await)?;
         let material = BootstrapMaterial {
             launch_token: token,
             server_address: agent.unix_socket.display().to_string(),
@@ -407,15 +433,53 @@ impl Lifecycle {
             generation: session.generation,
             handle: session.handle.clone(),
         };
-        // `start` judges an object that has the name already before it places
-        // the material, so nothing is placed ahead of it (DL-381).
-        let object = launcher
-            .start(request, material, deadline)
-            .await
-            .map_err(Halt::Backend)?;
-        self.note_backend(&row.backend, true);
-        self.record(session, object.nonce).await?;
-        Ok(())
+        Ok((credential, material))
+    }
+
+    /// Gives the object of a start a fresh launch token once the one it has
+    /// expired unused, as in a long pull of an image (AGNT-02 step 1). It says
+    /// when to look again, and nothing where the generation gets no other.
+    ///
+    /// The store voids the old token before the new one is on its way. A crash
+    /// between the two costs the life of one token.
+    async fn renew_token(
+        &self,
+        session: &Session,
+        row: &SessionObject,
+        limit: Timestamp,
+        progress: &mut Progress,
+    ) -> Result<Option<Timestamp>> {
+        let now = self.now();
+        if let Some(at) = progress.token_at.filter(|at| now < *at) {
+            return Ok(Some(at));
+        }
+        let (credential, material) = self.launch_token(session)?;
+        let (id, end) = (credential.id, credential.expires_at);
+        let store = &self.parts.store;
+        let renewed = store.renew_launch_token(credential, progress.undelivered, MOST_TOKENS, now);
+        progress.token_at = match self.watched(renewed.await)? {
+            // Not before the start is over.
+            LaunchToken::Closed => Some(limit),
+            LaunchToken::Stands(end) => Some(end),
+            LaunchToken::Renewed => {
+                let object = session.handle.object_name(session.generation);
+                let launcher = self.parts.backends.get(&row.backend)?;
+                let deadline = ahead(limit.since(now));
+                match launcher.agent_bootstrap(object, material, deadline).await {
+                    Ok(_) => {
+                        progress.undelivered = None;
+                        Some(end)
+                    }
+                    Err(error) => {
+                        tracing::warn!(session = %session.id, %error, "a launch token was not delivered");
+                        progress.undelivered = Some(id);
+                        progress.failures += 1;
+                        Some(self.now().plus(back_off(progress.failures)))
+                    }
+                }
+            }
+        };
+        Ok(progress.token_at)
     }
 
     /// Records the object that a start made. The session may have moved on
@@ -473,6 +537,11 @@ impl Lifecycle {
         let now = self.now();
         let answered = !matches!(status, Err(_) | Ok(ObjectStatus::Unknown { .. }));
         self.note_backend(&row.backend, answered);
+        // Whether there is something that the material can be placed in.
+        let there = matches!(
+            status,
+            Ok(ObjectStatus::Creating | ObjectStatus::Running { .. })
+        );
         match status {
             Ok(ObjectStatus::Exited { code, signal, .. }) => {
                 let detail = ended(code, signal);
@@ -507,6 +576,12 @@ impl Lifecycle {
                     .await;
             }
             next = next.min(connect);
+        }
+        if there
+            && waits
+            && let Some(at) = self.renew_token(session, row, limit, progress).await?
+        {
+            next = next.min(at);
         }
         Ok(Next::At(next))
     }

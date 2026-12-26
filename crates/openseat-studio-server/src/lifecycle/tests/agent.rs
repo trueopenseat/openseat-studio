@@ -21,18 +21,10 @@ impl Served {
     async fn new(heartbeat: &str) -> Self {
         let interval = units::Duration::parse(heartbeat).unwrap();
         let world = World::tuned("", |config| config.agent.heartbeat_interval = interval).await;
-        // The endpoint looks at the account of its peer, which is this test.
-        lock(&world.accounts).insert(world.ana.caller.user, account("ana", uid()));
-        let (agents, events) = (world.life.parts.agents.clone(), world.life.clone());
-        // It ends with the runtime of the test.
-        tokio::spawn(async move { agents.serve(events).await });
-        until(async || world.socket().exists()).await;
-
+        world.listen().await;
         let id = world.start().await.id;
         let session = world.drive(id).await;
-        let token = world.host.placed_token(&session.handle.object_name(1));
-        let token = Secret::new(token.unwrap());
-        let mut agent = dial(&world.socket(), &token).await.unwrap();
+        let mut agent = dial(&world.socket(), &world.token(&session)).await.unwrap();
         agent.hello(&session, false).await;
         let credential = agent.welcome().await.credential.unwrap().secret;
         assert!(matches!(agent.next().await, ServerFrame::Plan(_)));
@@ -73,6 +65,120 @@ impl World {
     fn socket(&self) -> PathBuf {
         self.dir.join("agent.sock")
     }
+
+    /// Opens the endpoint of the agents.
+    async fn listen(&self) {
+        // The endpoint looks at the account of its peer, which is this test.
+        lock(&self.accounts).insert(self.ana.caller.user, account("ana", uid()));
+        let (agents, events) = (self.life.parts.agents.clone(), self.life.clone());
+        // It ends with the runtime of the test.
+        tokio::spawn(async move { agents.serve(events).await });
+        until(async || self.socket().exists()).await;
+    }
+
+    /// The launch token that the agent of the first generation would read.
+    fn token(&self, session: &Session) -> Secret {
+        let token = self.host.placed_token(&session.handle.object_name(1));
+        Secret::new(token.unwrap())
+    }
+
+    /// A start whose object is there and is not ready to run, as in a long
+    /// pull of an image, with launch tokens of one minute.
+    async fn pulling(more: &str) -> (Self, Session) {
+        let config = "[agent]\nlaunch_token_ttl = \"60s\"\n\
+                      [lifecycle]\nstart_timeout = \"3600s\"\n";
+        let world = Self::with(&format!("{config}{more}")).await;
+        world.listen().await;
+        let id = world.start().await.id;
+        let session = world.drive(id).await;
+        assert_eq!(session.reason.code, Reason::WaitingForAgent);
+        let name = session.handle.object_name(1);
+        world.host.set_status(&name, ObjectStatus::Creating);
+        (world, session)
+    }
+}
+
+/// AGNT-02 step 1, SOPS-01: a launch token that expired unused is replaced
+/// while the object lives, and never works again.
+#[tokio::test]
+async fn an_expired_launch_token_is_replaced() {
+    let (world, session) = World::pulling("").await;
+    let first = world.token(&session);
+    world.work(session.id, seconds(59)).await;
+    assert_eq!(world.count("agent_bootstrap"), 0, "it is still good");
+    world.work(session.id, seconds(2)).await;
+    let second = world.token(&session);
+    world.work(session.id, seconds(60)).await;
+    let third = world.token(&session);
+    assert_eq!(world.count("agent_bootstrap"), 2);
+    assert_eq!(world.count("start"), 1);
+    assert!(first.expose() != second.expose() && second.expose() != third.expose());
+
+    for old in [&first, &second] {
+        assert_eq!(dial(&world.socket(), old).await.err(), Some(401));
+    }
+    let mut agent = dial(&world.socket(), &third).await.unwrap();
+    agent.hello(&session, false).await;
+    assert!(agent.welcome().await.credential.is_some());
+    assert!(matches!(agent.next().await, ServerFrame::Plan(_)));
+    agent.beat(1).await;
+    // An agent that has used its token gets no other.
+    world.work(session.id, seconds(300)).await;
+    assert_eq!(world.count("agent_bootstrap"), 2);
+    for old in [&first, &second, &third] {
+        assert_eq!(dial(&world.socket(), old).await.err(), Some(401));
+    }
+}
+
+/// A token that the backend did not deliver is void too, and the next one
+/// comes after a pause and not after the life of a token.
+#[tokio::test]
+async fn an_undelivered_launch_token_is_replaced_soon() {
+    let (world, session) = World::pulling("").await;
+    let first = world.token(&session);
+    let unavailable = ErrorCode::LauncherUnavailable;
+    world.host.fail("agent_bootstrap", unavailable, Some(2));
+    // One minute, and then the pauses of five seconds and of ten.
+    world.work(session.id, seconds(76)).await;
+    assert_eq!(world.count("agent_bootstrap"), 3);
+    let token = world.token(&session);
+    assert_eq!(dial(&world.socket(), &first).await.err(), Some(401));
+    assert!(dial(&world.socket(), &token).await.is_ok());
+}
+
+/// The number of tokens of a generation has an end, and so has the start.
+#[tokio::test]
+async fn the_launch_tokens_of_a_start_have_a_number() {
+    let (world, session) = World::pulling("").await;
+    world.work(session.id, seconds(3500)).await;
+    assert_eq!(world.count("agent_bootstrap"), 31);
+    let last = world.token(&session);
+    assert_eq!(dial(&world.socket(), &last).await.err(), Some(401));
+    let failed = world.work(session.id, seconds(120)).await;
+    assert_eq!(failed.reason.code, Reason::StartTimeout);
+    assert_eq!(world.count("agent_bootstrap"), 31);
+}
+
+/// A program that ends between the new token and its delivery: the next one
+/// goes on, with a token that the agent can use.
+#[tokio::test]
+async fn a_crash_at_the_delivery_costs_one_launch_token() {
+    let (mut world, session) = World::pulling("").await;
+    let first = world.token(&session);
+    world.clock.advance(seconds(61));
+    // Past the status, and before the backend has the material.
+    world.script.stop_after(2);
+    let mut progress = Progress::default();
+    tokio::select! {
+        _ = world.life.step(session.id, &mut progress) => panic!("it did not stop"),
+        () = world.script.reached.notified() => {}
+    }
+    world.script.free();
+    assert_eq!(world.token(&session).expose(), first.expose());
+    world.restart(seconds(1)).await;
+    world.work(session.id, seconds(61)).await;
+    assert_eq!(world.count("agent_bootstrap"), 1);
+    assert!(world.token(&session).expose() != first.expose());
 }
 
 /// AT-SESS-11-6: silence, the grace (T11) and the return (T12).

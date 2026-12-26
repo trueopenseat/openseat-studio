@@ -274,6 +274,10 @@ repository! {
         /// Keeps a launch token and voids every unused one of the same
         /// generation before it (AGNT-02 step 1).
         fn add_agent_credential(credential: AgentCredential) -> ();
+        /// Keeps a fresh launch token where the one before it expired unused,
+        /// or is `unreached`, which never came to its agent, and voids that one.
+        /// A generation gets `most` in all.
+        fn renew_launch_token(fresh: AgentCredential, unreached: Option<AgentCredentialId>, most: u32, now: Timestamp) -> LaunchToken;
         /// The secrets whose hash begins like this one. The caller compares
         /// the whole hash in constant time.
         fn agent_credentials(lookup: [u8; 8]) -> Vec<AgentCredential>;

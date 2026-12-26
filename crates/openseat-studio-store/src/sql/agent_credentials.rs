@@ -2,7 +2,7 @@
 
 use super::common::number;
 use super::{Connection, Engine, Record, db, finish};
-use crate::model::AgentCredential;
+use crate::model::{AgentCredential, LaunchToken};
 use crate::repo::{AgentCredentials, Events, unavailable};
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::error::Result;
@@ -92,24 +92,71 @@ pub(super) async fn revoke_all(
     Ok(u32::try_from(done.rows_affected()).unwrap_or(u32::MAX))
 }
 
+/// Keeps a launch token as the only usable one of its generation.
+async fn insert_token(tx: &mut Connection, token: &AgentCredential) -> Result<()> {
+    // The revocation of a voided token is only ever compared with the
+    // present, so any past time will do.
+    sqlx::query(
+        "UPDATE agent_credentials SET revoked_at = 0
+         WHERE session_id = $1 AND generation = $2 AND kind = 'launch'
+           AND used_at IS NULL AND revoked_at IS NULL",
+    )
+    .bind(token.session_id.to_string())
+    .bind(i64::from(token.generation))
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    insert(tx, token).await
+}
+
 impl AgentCredentials for Engine {
     fn add_agent_credential(&self, credential: AgentCredential) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let mut tx = self.begin_under_lease().await?;
-            // The call has no time. The revocation of a voided token is only
-            // ever compared with the present, so any past time will do.
-            sqlx::query(
-                "UPDATE agent_credentials SET revoked_at = 0
-                 WHERE session_id = $1 AND generation = $2 AND kind = 'launch'
-                   AND used_at IS NULL AND revoked_at IS NULL",
-            )
-            .bind(credential.session_id.to_string())
-            .bind(i64::from(credential.generation))
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-            insert(&mut tx, &credential).await?;
+            insert_token(&mut tx, &credential).await?;
             tx.commit().await.map_err(db)
+        })
+    }
+
+    fn renew_launch_token(
+        &self,
+        fresh: AgentCredential,
+        unreached: Option<AgentCredentialId>,
+        most: u32,
+        now: Timestamp,
+    ) -> BoxFuture<'_, Result<LaunchToken>> {
+        Box::pin(async move {
+            let mut tx = self.begin_under_lease().await?;
+            let tokens: Vec<AgentCredential> = sqlx::query(
+                "SELECT c.* FROM agent_credentials c JOIN sessions s
+                     ON s.id = c.session_id AND s.generation = c.generation
+                 WHERE c.session_id = $1 AND c.generation = $2 AND c.kind = 'launch'
+                   AND s.state = 'starting'",
+            )
+            .bind(fresh.session_id.to_string())
+            .bind(i64::from(fresh.generation))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(read)
+            .collect::<Result<_>>()?;
+            // At most one is neither used nor void.
+            let unused = tokens
+                .iter()
+                .find(|t| t.used_at.is_none() && t.revoked_at.is_none());
+            let Some(last) = unused.filter(|_| tokens.iter().all(|t| t.used_at.is_none())) else {
+                return Ok(LaunchToken::Closed);
+            };
+            if last.expires_at > now && unreached != Some(last.id) {
+                return Ok(LaunchToken::Stands(last.expires_at));
+            }
+            if tokens.len() >= most as usize {
+                return Ok(LaunchToken::Closed);
+            }
+            insert_token(&mut tx, &fresh).await?;
+            tx.commit().await.map_err(db)?;
+            Ok(LaunchToken::Renewed)
         })
     }
 
@@ -351,6 +398,90 @@ mod tests {
         let give = |token| store.first_agent_credential(token, credential.clone(), NOW);
         assert!(!give(old.id).await.unwrap());
         assert!(give(new.id).await.unwrap());
+        store.close().await;
+    }
+
+    /// AGNT-02 step 1: a fresh token only where the last one expired unused or
+    /// never arrived, up to a number, and the one before it is void for good.
+    #[tokio::test]
+    async fn a_token_is_renewed_only_after_it_expired_unused() {
+        let Some(dir) = Dir::ready() else { return };
+        let (store, session) = store(&dir).await;
+        let [first, second, third, fourth] =
+            [(); 4].map(|()| secret(session, AgentSecretKind::Launch));
+        let late = first.expires_at;
+        let renew = |fresh: &AgentCredential, unreached, most, now| {
+            store.renew_launch_token(fresh.clone(), unreached, most, now)
+        };
+        let closed = Ok(LaunchToken::Closed);
+        store.add_agent_credential(first.clone()).await.unwrap();
+        assert_eq!(renew(&second, None, 9, late).await, closed, "not starting");
+        store
+            .seed("UPDATE sessions SET state = 'starting'")
+            .await
+            .unwrap();
+        let mut other = second.clone();
+        other.generation = 2;
+        assert_eq!(renew(&other, None, 9, late).await, closed, "no such one");
+
+        assert_eq!(
+            renew(&second, None, 9, NOW).await,
+            Ok(LaunchToken::Stands(late))
+        );
+        assert_eq!(renew(&second, None, 1, late).await, closed, "the number");
+        assert_eq!(
+            renew(&second, None, 9, late).await,
+            Ok(LaunchToken::Renewed)
+        );
+        let credential = secret(session, AgentSecretKind::Session);
+        let give = |token| store.first_agent_credential(token, credential.clone(), NOW);
+        // Not even with a clock that was set back to a time when it was valid.
+        assert!(!give(first.id).await.unwrap(), "the old one is void");
+
+        // The delivery of the second one failed.
+        let mut third = third;
+        third.expires_at = late.plus(DAY);
+        let unreached = Some(second.id);
+        assert_eq!(
+            renew(&third, unreached, 9, NOW).await,
+            Ok(LaunchToken::Renewed)
+        );
+        assert!(!give(second.id).await.unwrap());
+        // The wish of the same failure, once more: the third stands.
+        assert_eq!(
+            renew(&fourth, unreached, 9, NOW).await,
+            Ok(LaunchToken::Stands(third.expires_at))
+        );
+
+        // Used, and later expired: no other.
+        assert!(give(third.id).await.unwrap());
+        store
+            .confirm_agent_credential(credential.id, NOW)
+            .await
+            .unwrap();
+        let end = third.expires_at;
+        assert_eq!(renew(&fourth, None, 9, end).await, closed, "used");
+        store.close().await;
+    }
+
+    /// AGNT-02: what an administrator revoked does not come back.
+    #[tokio::test]
+    async fn a_revoked_token_is_not_renewed() {
+        let Some(dir) = Dir::ready() else { return };
+        let (store, session) = store(&dir).await;
+        store
+            .seed("UPDATE sessions SET state = 'starting'")
+            .await
+            .unwrap();
+        let [first, second] = [(); 2].map(|()| secret(session, AgentSecretKind::Launch));
+        store.add_agent_credential(first.clone()).await.unwrap();
+        store
+            .revoke_agent_credentials(session, Vec::new(), NOW)
+            .await
+            .unwrap();
+        let late = first.expires_at;
+        let answer = store.renew_launch_token(second, None, 9, late).await;
+        assert_eq!(answer, Ok(LaunchToken::Closed));
         store.close().await;
     }
 

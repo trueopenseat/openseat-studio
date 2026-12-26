@@ -501,6 +501,18 @@ pub struct AgentCredential {
     pub replaced_by: Option<AgentCredentialId>,
 }
 
+/// What became of the wish for a fresh launch token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchToken {
+    /// The one before it can still be used, until then.
+    Stands(Timestamp),
+    /// The fresh one is kept, and the one before it is void.
+    Renewed,
+    /// The generation gets no other: an agent has used one, all were revoked,
+    /// it had as many as it may have, or the session does not start any more.
+    Closed,
+}
+
 /// The stored start-up tail of one generation, with its secrets masked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
