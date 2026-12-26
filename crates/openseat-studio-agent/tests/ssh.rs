@@ -800,17 +800,42 @@ async fn an_absurd_packet_ends_the_connection() {
     assert_eq!(ssh.run("echo well").await, "well\n");
 }
 
+/// Whether there is the client that the programs of OpenSSH cannot stand in
+/// for. The job on GitHub installs it.
+fn has_paramiko() -> bool {
+    let found = std::process::Command::new("python3")
+        .args(["-W", "ignore", "-c", "import paramiko"])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !found {
+        eprintln!("not run: python3-paramiko is not installed");
+    }
+    found
+}
+
+/// AT-SSHX-01-12: three sign-ins that fail end the connection, also with the
+/// right name, for no password is one.
+#[tokio::test]
+async fn three_failed_sign_ins_end_the_connection() {
+    if !has_paramiko() {
+        return;
+    }
+    let mut ssh = Ssh::start(|_| {}).await;
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tries-passwords.py");
+    let mut client = Command::new("python3");
+    client.arg(script).args([&ssh.port.to_string(), USER]);
+    let output = within("the client", client.output()).await.unwrap();
+    assert_eq!(text(&output.stdout), "closed\n", "{output:?}");
+    let limit = (ErrorCode::SshLimitReached, None);
+    assert_eq!(ssh.refusal().await, limit);
+}
+
 /// AT-SSHX-01-12: a client that sends 256 MiB without a window, to a program
 /// that reads nothing, does not fill the memory of the agent.
 #[tokio::test]
 async fn a_client_that_ignores_the_window_fills_no_memory() {
-    let has = std::process::Command::new("python3")
-        .args(["-W", "ignore", "-c", "import paramiko"])
-        .stderr(Stdio::null())
-        .status();
-    if !has.is_ok_and(|status| status.success()) {
-        // The job on GitHub installs it.
-        eprintln!("not run: python3-paramiko is not installed");
+    if !has_paramiko() {
         return;
     }
     let ssh = Ssh::start(|_| {}).await;
