@@ -714,6 +714,13 @@ def states():
         end(one)
         one.comes_to("exited")
         one.end()
+    # Nobody is there who could write how it ended.
+    one = Session(ANA).start()
+    monitor = [p for p in list_processes(one.group()) if pathlib.Path(f"/proc/{p}/comm").read_text() == "conmon\n"]
+    os.kill(int(monitor[0]), signal.SIGKILL)
+    kill(one)
+    one.comes_to("exited")
+    one.end()
     one = Session(ANA).start()
     monitor = [p for p in list_processes(one.group()) if pathlib.Path(f"/proc/{p}/comm").read_text() == "conmon\n"]
     check(f"one conmon: {monitor}", len(monitor) == 1)

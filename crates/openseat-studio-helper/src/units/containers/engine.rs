@@ -31,6 +31,8 @@ const SETTLE: Duration = Duration::from_secs(30);
 /// The time of a question about containers. The rest of the ten seconds is
 /// for its end: a listing that is not whole is better than none.
 const QUESTION: Duration = Duration::from_secs(8);
+/// How long Podman may take to write how a container ended.
+const RECORDED: Duration = Duration::from_secs(3);
 /// How long a stop waits after the grace for Podman to say so itself.
 const PODMAN_STOP: Duration = Duration::from_secs(10);
 /// Persons who are asked at once.
@@ -663,14 +665,23 @@ impl Engine {
         } else if object.nonce.is_empty() {
             return ObjectStatus::Absent;
         }
-        let call = Call::reading(Instant::now() + QUESTION);
-        match self.incarnation(object, call).await {
-            Ok(Incarnation {
-                record: Some((_, record)),
-                ..
-            }) => exited(&record, unit.as_ref()),
-            Ok(_) => ObjectStatus::Absent,
-            Err(e) => unknown(&e.message),
+        let asked = Instant::now();
+        let call = Call::reading(asked + QUESTION);
+        loop {
+            let found = match self.incarnation(object, call).await {
+                Ok(found) => found,
+                Err(e) => return unknown(&e.message),
+            };
+            let Some((_, record)) = &found.record else {
+                return ObjectStatus::Absent;
+            };
+            // The last process is gone before Podman has written how it
+            // ended, and until then its unit goes on.
+            let is_written = record.code().is_some() || found.unit.as_ref().is_none_or(is_over);
+            if is_written || asked.elapsed() >= RECORDED {
+                return exited(record, found.unit.as_ref());
+            }
+            tokio::time::sleep(POLL).await;
         }
     }
 
