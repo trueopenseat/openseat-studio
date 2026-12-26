@@ -17,6 +17,9 @@ use std::time::Duration;
 
 const ROBOTS: HeaderName = HeaderName::from_static("x-robots-tag");
 const CLEAR_SITE_DATA: HeaderName = HeaderName::from_static("clear-site-data");
+/// How many live cookies one link has at most. Each is a row and an event, and
+/// whoever has the link can be as many visitors as they like (DL-380).
+pub(crate) const VISITORS: u32 = 10_000;
 const MINUTE: Duration = Duration::from_secs(60);
 
 /// What the page says that stands before the first visit of a public link.

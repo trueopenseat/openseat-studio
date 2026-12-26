@@ -677,32 +677,74 @@ async fn a_link_is_limited_across_its_visitors() {
     assert_eq!(call.send(&s.studio).await.status, 200);
 }
 
-/// Visitors leave the owner a way into the session, however many sockets they
-/// hold.
+/// AT-PORT-07-10: visitors leave the owner a way into the session, however
+/// many sockets they hold.
 #[tokio::test]
-async fn visitors_hold_half_the_streams_of_a_session_at_most() {
-    let s = Scene::with(&format!("{OPEN}[agent]\nmax_streams = 4\n")).await;
+async fn at_port_07_10_visitors_cannot_take_every_stream() {
+    let s = Scene::with(&format!("{OPEN}[agent]\nmax_streams = 8\n")).await;
     let link = s.link().await;
+    s.with_user(&s.bob).await;
     let visitor = s.studio.visitor(&s.session, PORT, &link.credential).await;
+    let (bob, ana) = (s.cookie(&s.bob).await, s.cookie(&s.ana).await);
+    let own = s.studio.cookie(&s.ana, &s.session).await;
+    let product = s.session.host();
     let open = || s.studio.product.open.load(Ordering::SeqCst);
+    let socket = async |host: &str, cookie: &str| {
+        let (reply, stream) = shake(&s.studio, upgrade_at(host, "/ws", cookie)).await;
+        (reply.status, stream)
+    };
 
-    let (reply, first) = shake(&s.studio, upgrade_at(&s.host, "/ws", &visitor)).await;
-    assert_eq!(reply.status, 101);
-    let (reply, _second) = shake(&s.studio, upgrade_at(&s.host, "/ws", &visitor)).await;
-    assert_eq!(reply.status, 101);
-    let (reply, _) = shake(&s.studio, upgrade_at(&s.host, "/ws", &visitor)).await;
-    assert_eq!((reply.status, open()), (503, 2));
-    assert_eq!(s.ask(&visitor).await.code(), "agent.not_connected");
+    let mut held = Vec::new();
+    for cookie in [&bob, &bob, &visitor, &visitor] {
+        let (status, stream) = socket(&s.host, cookie).await;
+        assert_eq!(status, 101);
+        held.push(stream);
+    }
+    for cookie in [&bob, &visitor] {
+        assert_eq!(socket(&s.host, cookie).await.0, 503);
+        assert_eq!(s.ask(cookie).await.code(), "agent.not_connected");
+    }
+    let mut hers = Vec::new();
+    for (host, cookie) in [(&s.host, &ana), (&product, &own)].repeat(2) {
+        let (status, stream) = socket(host, cookie).await;
+        assert_eq!(status, 101, "the owner is no visitor");
+        hers.push(stream);
+    }
+    eventually("all are open", || open() == 8).await;
 
-    let owner = s.studio.cookie(&s.ana, &s.session).await;
-    let call = upgrade_at(&s.session.host(), "/ws", &owner);
-    let (reply, _editor) = shake(&s.studio, call).await;
-    assert_eq!(reply.status, 101, "the owner is no visitor");
+    drop(held.remove(0));
+    eventually("the stream ends", || open() == 7).await;
+    assert_eq!(socket(&s.host, &bob).await.0, 101);
+}
 
-    // A visitor who leaves makes room.
-    drop(first);
-    eventually("the stream ends", || open() == 2).await;
-    assert_eq!(s.ask(&visitor).await.status, 200);
+/// AT-PORT-05-11.
+#[tokio::test]
+async fn at_port_05_11_a_link_gives_out_so_many_cookies() {
+    let s = Scene::new().await;
+    let link = s.link().await;
+    let cookie = s.studio.visitor(&s.session, PORT, &link.credential).await;
+    let many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9999)
+         INSERT INTO public_link_cookies
+         SELECT 'x' || i, port_grant_id, session_id, generation, port_host, created_at, expires_at
+         FROM n, public_link_cookies";
+    s.studio.seed(many.to_owned()).await;
+    s.advance(600);
+    for refused in 1..=2 {
+        let path = link_path(&link.credential);
+        let call = call("POST", &s.host, &path).header("Origin", &s.session.port_origin(PORT));
+        let reply = call.send(&s.studio).await;
+        refuses_a_visitor(&reply, 429, "sharing.link_rate_limited");
+        assert_eq!(reply.header("retry-after"), Some("3000"));
+        assert_eq!(reply.header("set-cookie"), None);
+        let events = s.studio.audit().await.into_iter();
+        let denied = events
+            .filter(|e| e.kind.as_str() == "public_link.exchanged" && e.outcome == Outcome::Denied);
+        assert_eq!(denied.count(), refused);
+    }
+    assert_eq!(s.ask(&cookie).await.status, 200);
+    let again = s.link().await;
+    let cookie = s.studio.visitor(&s.session, PORT, &again.credential).await;
+    assert_eq!(s.ask(&cookie).await.status, 200);
 }
 
 /// AT-PORT-05-9: no worker is given to a browser on a port that was shared, by

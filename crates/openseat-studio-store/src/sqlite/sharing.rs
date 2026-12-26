@@ -208,10 +208,22 @@ impl SqliteStore {
     async fn keep_link_cookie(
         &self,
         cookie: LinkCookie,
+        most: u32,
         events: Events,
         now: Timestamp,
     ) -> Result<bool> {
         let mut tx = self.begin().await?;
+        let held: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM public_link_cookies WHERE port_grant_id = ? AND expires_at > ?",
+        )
+        .bind(cookie.grant.to_string())
+        .bind(now.millis())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if held >= i64::from(most) {
+            return Err(Error::of(ErrorCode::SharingLinkRateLimited));
+        }
         let kept = sqlx::query(
             "INSERT INTO public_link_cookies
                  (id_hash, port_grant_id, session_id, generation, port_host, created_at, expires_at)
@@ -353,10 +365,11 @@ impl Sharing for SqliteStore {
     fn create_link_cookie(
         &self,
         cookie: LinkCookie,
+        most: u32,
         events: Events,
         now: Timestamp,
     ) -> BoxFuture<'_, Result<bool>> {
-        Box::pin(self.keep_link_cookie(cookie, events, now))
+        Box::pin(self.keep_link_cookie(cookie, most, events, now))
     }
 
     fn port_access(&self, query: PortQuery) -> BoxFuture<'_, Result<PortAccess>> {

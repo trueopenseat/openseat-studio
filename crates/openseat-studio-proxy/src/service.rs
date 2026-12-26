@@ -430,11 +430,21 @@ async fn visit(
         .describe(NewAuditEvent::new(kind, Actor::ANONYMOUS, Outcome::Success))
         .from_request(request, Some(source.to_string()))
         .with("expires_at", end.to_string());
-    let kept = within(core.parts.store.create_link_cookie(row, vec![event], now)).await?;
-    if !kept {
+    let store = &core.parts.store;
+    let kept = within(store.create_link_cookie(row, link::VISITORS, vec![event], now)).await;
+    let refusal = match kept {
+        Ok(true) => None,
         // It was taken back a moment ago.
+        Ok(false) => Some(Error::of(ErrorCode::SharingLinkInvalid)),
+        // The cookies of a link live as long as the link.
+        Err(error) if error.code == ErrorCode::SharingLinkRateLimited => {
+            Some(error.retry_after(end.since(now).as_secs().max(1)))
+        }
+        Err(error) => return Err(error),
+    };
+    if let Some(error) = refusal {
         return Err(refuse(Refusal {
-            error: Error::of(ErrorCode::SharingLinkInvalid),
+            error,
             attempt: Attempt::Link(Box::new(judged)),
             leads_on: false,
         })

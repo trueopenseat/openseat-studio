@@ -311,7 +311,9 @@ repository! {
         /// Takes a grant back. `false` where it was not live any more.
         fn revoke_grant(id: PortGrantId, by: Proof, events: Events, now: Timestamp) -> bool;
         /// Keeps the cookie of a visitor. `false` where the grant is gone.
-        fn create_link_cookie(cookie: LinkCookie, events: Events, now: Timestamp) -> bool;
+        /// Where it has `most` already, nothing is written and the answer is
+        /// `sharing.link_rate_limited`.
+        fn create_link_cookie(cookie: LinkCookie, most: u32, events: Events, now: Timestamp) -> bool;
         /// What decides one request to a port host.
         fn port_access(query: PortQuery) -> PortAccess;
         /// Every live grant of a session that runs, for `check`.

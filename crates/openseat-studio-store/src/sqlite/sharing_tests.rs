@@ -123,7 +123,7 @@ async fn a_second_share_replaces_the_first() {
     let id = first.session_id;
     assert_eq!(store.port_grants(id, 1).await.unwrap(), [first.clone()]);
     let (cookie, hash) = cookie_of(&first);
-    let kept = store.create_link_cookie(cookie, vec![], NOW).await;
+    let kept = store.create_link_cookie(cookie, 9, vec![], NOW).await;
     assert!(kept.unwrap());
     let by_cookie = Some(LinkProof::Cookie(hash));
     let found = access(&store, 8080, by_cookie).await;
@@ -170,6 +170,31 @@ async fn the_cap_counts_the_grants_that_live() {
         .unwrap();
 }
 
+/// Whoever has a link cannot fill the disk with cookies and events.
+#[tokio::test]
+async fn a_link_has_so_many_visitors_and_no_more() {
+    let dir = Dir::new();
+    let store = seeded(&dir).await;
+    let (one, two) = (
+        grant(8080, Audience::PublicLink),
+        grant(9090, Audience::PublicLink),
+    );
+    let visit = |link: &PortGrant| store.create_link_cookie(cookie_of(link).0, 2, shared(), NOW);
+    for link in [&one, &two] {
+        share(&store, link, 9).await.unwrap();
+    }
+    assert!(visit(&one).await.unwrap() && visit(&one).await.unwrap());
+    let before = events(&store).await;
+    let refused = visit(&one).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::SharingLinkRateLimited);
+    assert_eq!(events(&store).await, before);
+    assert!(visit(&two).await.unwrap(), "another link");
+    // Shared again it begins anew.
+    let again = grant(8080, Audience::PublicLink);
+    share(&store, &again, 9).await.unwrap();
+    assert!(visit(&again).await.unwrap());
+}
+
 /// AT-PORT-07-1, AT-PORT-07-3.
 #[tokio::test]
 async fn a_grant_is_taken_back_once() {
@@ -183,7 +208,10 @@ async fn a_grant_is_taken_back_once() {
         share(&store, grant, 9).await.unwrap();
     }
     let (cookie, hash) = cookie_of(&link);
-    store.create_link_cookie(cookie, vec![], NOW).await.unwrap();
+    store
+        .create_link_cookie(cookie, 9, vec![], NOW)
+        .await
+        .unwrap();
     let revoke = |id, at| store.revoke_grant(id, proof(), shared(), at);
     assert!(revoke(link.id, NOW).await.unwrap());
     assert!(!revoke(link.id, NOW).await.unwrap());
@@ -194,7 +222,7 @@ async fn a_grant_is_taken_back_once() {
     // The row stays, so that the port is known as one that was shared.
     assert_eq!(found.grants.len(), 2);
     let (late, _) = cookie_of(&link);
-    let kept = store.create_link_cookie(late, vec![], NOW).await;
+    let kept = store.create_link_cookie(late, 9, vec![], NOW).await;
     assert!(!kept.unwrap());
     // Somebody else's grant is not there for them.
     let mut other = proof();
@@ -214,7 +242,7 @@ async fn what_has_expired_is_over() {
     share(&store, &link, 9).await.unwrap();
     let end = later(60);
     let (cookie, _) = cookie_of(&link);
-    let kept = store.create_link_cookie(cookie, vec![], end).await;
+    let kept = store.create_link_cookie(cookie, 9, vec![], end).await;
     assert!(!kept.unwrap());
     let gone = store.revoke_grant(link.id, proof(), vec![], end).await;
     assert!(!gone.unwrap());
