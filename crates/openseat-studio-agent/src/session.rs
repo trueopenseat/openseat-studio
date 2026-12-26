@@ -21,7 +21,7 @@ use rustix::process::Signal;
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
@@ -89,6 +89,9 @@ pub(crate) struct Agent {
     pub product: AtomicU32,
     pub traffic: Traffic,
     pub holders: Holders,
+    /// Whether other sessions have the same loopback address. The server says
+    /// it before it sends a plan.
+    pub shared_loopback: AtomicBool,
     /// The terminals that are open, by the request of their stream.
     pub terminals: Mutex<HashMap<RequestId, OwnedFd>>,
     /// The number of the last report.
@@ -166,6 +169,7 @@ pub async fn run(start: Start) -> Result<u8> {
         product: AtomicU32::new(0),
         traffic: Traffic::default(),
         holders: Holders::default(),
+        shared_loopback: AtomicBool::new(true),
         terminals: Mutex::default(),
         seq: AtomicU64::new(0),
         ending: watch::Sender::new(None),

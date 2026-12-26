@@ -987,6 +987,62 @@ async fn the_secret_of_a_port_is_presented_by_the_bridge_alone() {
     until("the removal of the secret", || !file.exists()).await;
 }
 
+/// AT-PORT-07-11 at the agent: a program of another session that takes the
+/// port of the product gets no byte of the agent, which would show it the
+/// secret of the bridge.
+#[tokio::test]
+async fn at_port_07_11_the_port_of_a_product_never_leads_to_another_session() {
+    if !is_root() {
+        eprintln!("skipped: only root can make control groups");
+        return;
+    }
+    // One product ends, and one runs but does not listen yet.
+    for silent in [false, true] {
+        let (host, other) = (Host::new(), Host::new());
+        let server = host.listen();
+        let agent = host.start();
+        let port = free_port();
+        let behaviour: &[_] = if silent {
+            &[("PRODUCT_SILENT", "1")]
+        } else {
+            &[]
+        };
+        let mut plan = host.plan_on(Listen::Port(port), behaviour);
+        plan.bridge = Some(Bridge {
+            secret_file: host.dir.join("bridge.secret"),
+            inject: Inject::Cookie,
+            cookie_name: Some("secret".into()),
+        });
+        plan.busy_probe = Some(BusyProbe {
+            path: "/busy".into(),
+            rule: BusyRule::AnyKernelBusy,
+        });
+        let mut channel = server.admit(plan).await;
+        let product = unix(&host.product_socket());
+        if silent {
+            until("the start", || agent.log().contains("was started")).await;
+        } else {
+            channel.ready().await;
+            let pid = pid_of(&channel.get(product.clone(), "/").await);
+            let pid = rustix::process::Pid::from_raw(pid).unwrap();
+            rustix::process::kill_process(pid, Signal::KILL).unwrap();
+            channel
+                .frame("the end of the product", |f| {
+                    matches!(f, AgentFrame::Exit(_)).then_some(())
+                })
+                .await;
+        }
+        let mut foreign = common::listen_as(common::PERSON, port).of(&other);
+        for _ in 0..5 {
+            assert_eq!(channel.refusal(product.clone()).await, "target_not_allowed");
+        }
+        // The probes ask many times in this time.
+        assert!(!foreign.was_reached(), "silent: {silent}");
+        foreign.end();
+        assert_eq!(channel.refusal(product).await, "connect_failed");
+    }
+}
+
 /// AGNT-06, the canary mode.
 #[tokio::test]
 async fn a_canary_dials_nobody_and_writes_what_it_saw() {

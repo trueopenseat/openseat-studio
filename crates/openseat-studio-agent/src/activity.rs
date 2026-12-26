@@ -48,7 +48,7 @@ pub(crate) async fn report(agent: &Agent, welcome: &Welcome, send: &UnboundedSen
     loop {
         sleep(welcome.activity_interval.std()).await;
         let product_busy = match agent.accepted.get() {
-            Some(accepted) => product::busy(accepted).await,
+            Some(accepted) => product::busy(agent, accepted).await,
             None => None,
         };
         let now = usage(agent).await;

@@ -6,7 +6,7 @@ use crate::channel::{ChannelStream, VERSION, read_body, write_all};
 use crate::files::OwnSocket;
 use crate::http;
 use crate::logs::Ring;
-use crate::product::{self, Io};
+use crate::product::Io;
 use crate::session::Agent;
 use crate::sockets::Tables;
 use crate::{ssh, terminal};
@@ -150,8 +150,6 @@ impl<S: AsyncWrite + Unpin, A: Deref<Target = Agent> + Unpin> AsyncWrite for Not
 /// What holds for every stream of one connection.
 pub(crate) struct Terms {
     pub places: Semaphore,
-    /// Whether other accounts share the loopback address.
-    pub shared_loopback: bool,
     /// Without it there is no SSH.
     pub ssh: Option<ssh::Offer>,
 }
@@ -199,7 +197,7 @@ pub(crate) async fn serve(agent: Arc<Agent>, mut stream: ChannelStream, terms: A
             },
             None => return refuse(stream, RefusalReason::ConnectFailed).await,
         },
-        target => match open_local(&agent, target, terms.shared_loopback).await {
+        target => match open_local(&agent, target).await {
             Ok(local) => relay(&agent, stream, local).await,
             Err(reason) => {
                 tracing::info!(%request_id, reason = reason.as_str(), "A stream was refused.");
@@ -249,7 +247,6 @@ struct Local {
 async fn open_local(
     agent: &Agent,
     target: StreamTarget,
-    shared_loopback: bool,
 ) -> std::result::Result<Local, RefusalReason> {
     let listen = agent.accepted.get().map(|a| &a.plan.listen);
     match target {
@@ -260,7 +257,7 @@ async fn open_local(
                 "::1" => std::net::Ipv6Addr::LOCALHOST.into(),
                 _ => return Err(RefusalReason::TargetNotAllowed),
             };
-            let io = if shared_loopback {
+            let io = if agent.shared_loopback.load(Ordering::Relaxed) {
                 reach_own(agent, address, port).await?
             } else {
                 reach(address, port, false, agent.uid).await?
@@ -277,17 +274,13 @@ async fn open_local(
             }
             // The server knows the product by this name alone. The port of one
             // that has no socket stands in the plan, which the agent holds.
-            if let Some(listen @ Listen::Port(_)) = listen
+            if let Some(Listen::Port(port)) = listen
                 && path == agent.runtime_dir.join(PRODUCT_SOCKET)
             {
-                return match product::connect(listen).await {
-                    Ok(io) => Ok(Local {
-                        io,
-                        is_product: true,
-                    }),
-                    Err(e) if e.raw_os_error().is_none() => Err(RefusalReason::TargetNotAllowed),
-                    Err(_) => Err(RefusalReason::ConnectFailed),
-                };
+                return Ok(Local {
+                    io: Box::new(reach_product(agent, *port).await?),
+                    is_product: true,
+                });
             }
             let real = path
                 .canonicalize()
@@ -332,6 +325,19 @@ async fn reach_own(
     // The port could have changed hands before the connection.
     agent.holders.may_reach(address, port, agent.uid).await?;
     Ok(io)
+}
+
+/// Connects to the port that the plan gave the product.
+pub(crate) async fn reach_product(
+    agent: &Agent,
+    port: u16,
+) -> std::result::Result<TcpStream, RefusalReason> {
+    let address = std::net::Ipv4Addr::LOCALHOST.into();
+    if agent.shared_loopback.load(Ordering::Relaxed) {
+        reach_own(agent, address, port).await
+    } else {
+        reach(address, port, true, agent.uid).await
+    }
 }
 
 /// Connects to a port of this account on a loopback address. A person who

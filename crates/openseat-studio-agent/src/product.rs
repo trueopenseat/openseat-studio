@@ -5,6 +5,7 @@ use crate::http::{self, Injection};
 use crate::processes::{Exit, end_all, first_to_go, signal_of};
 use crate::session::{Accepted, Agent, Phase};
 use crate::sockets::Tables;
+use crate::streams;
 use openseat_studio_types::agent::{AgentLogStream, ExitReason, MAX_DETAIL};
 use openseat_studio_types::launcher::{BusyRule, Listen, Plan, ReadinessKind};
 use openseat_studio_types::names::BOOTSTRAP_ENV;
@@ -20,7 +21,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
 use tokio::net::unix::pipe;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout, timeout_at};
@@ -88,7 +88,7 @@ pub(crate) async fn supervise(agent: Arc<Agent>) {
     let deadline = Instant::now() + plan.readiness.timeout.std();
     let ready = tokio::select! {
         ended = &mut exit => return phase(ended_by_itself(ended)),
-        ready = timeout_at(deadline, first_ready(accepted)) => ready,
+        ready = timeout_at(deadline, first_ready(&agent, accepted)) => ready,
     };
     let failed = match ready {
         Ok(Ok(())) => None,
@@ -233,7 +233,7 @@ fn pipe_to_ring() -> io::Result<(Stdio, pipe::Receiver)> {
 
 /// Waits until the first probe passes. An error is a socket that can never
 /// be served.
-async fn first_ready(accepted: &Accepted) -> io::Result<()> {
+async fn first_ready(agent: &Agent, accepted: &Accepted) -> io::Result<()> {
     if let Listen::Socket(path) = &accepted.plan.listen {
         loop {
             match OwnSocket::open(path) {
@@ -252,7 +252,7 @@ async fn first_ready(accepted: &Accepted) -> io::Result<()> {
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         every.tick().await;
-        if probe(accepted).await.is_ok() {
+        if probe(agent, accepted).await.is_ok() {
             return Ok(());
         }
     }
@@ -265,7 +265,7 @@ async fn watch_readiness(agent: &Agent, accepted: &Accepted) {
     let mut failures = 0;
     loop {
         tokio::time::sleep(interval).await;
-        match probe(accepted).await {
+        match probe(agent, accepted).await {
             Ok(()) => {
                 if failures >= FAILURES {
                     tracing::info!("The product answers again.");
@@ -289,33 +289,24 @@ async fn watch_readiness(agent: &Agent, accepted: &Accepted) {
     }
 }
 
-/// Connects to the listener of the product, which has to be of this account.
-pub(crate) async fn connect(listen: &Listen) -> io::Result<Box<dyn Io>> {
+/// Connects to the listener of the product, and to nobody else's: a probe
+/// presents the secret of the bridge.
+async fn connect(agent: &Agent, listen: &Listen) -> io::Result<Box<dyn Io>> {
     Ok(match listen {
         Listen::Socket(path) => Box::new(OwnSocket::open(path)?.connect().await?),
         Listen::Port(port) => {
-            let io = TcpStream::connect((Ipv4Addr::LOCALHOST, *port)).await?;
-            io.set_nodelay(true)?;
-            let uid = rustix::process::geteuid().as_raw();
-            let tables = Tables::read()?;
-            let mut behind = tables.behind(Ipv4Addr::LOCALHOST.into(), *port);
-            if !behind.all(|l| l.uid == uid) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "another account listens on the port",
-                ));
-            }
-            Box::new(io)
+            let io = streams::reach_product(agent, *port).await;
+            Box::new(io.map_err(|r| io::Error::other(r.as_str()))?)
         }
     })
 }
 
 /// Asks the product once whether it is ready.
-async fn probe(accepted: &Accepted) -> Result<(), String> {
+async fn probe(agent: &Agent, accepted: &Accepted) -> Result<(), String> {
     let readiness = &accepted.plan.readiness;
     let ask = async {
         let ReadinessKind::Http = readiness.kind;
-        let io = connect(&readiness.target).await?;
+        let io = connect(agent, &readiness.target).await?;
         http::get(
             io,
             &accepted.plan.session_host,
@@ -335,10 +326,10 @@ async fn probe(accepted: &Accepted) -> Result<(), String> {
 
 /// Asks the product whether it is busy. `None` where the plan has no such
 /// probe or the answer cannot be read.
-pub(crate) async fn busy(accepted: &Accepted) -> Option<bool> {
+pub(crate) async fn busy(agent: &Agent, accepted: &Accepted) -> Option<bool> {
     let busy = accepted.plan.busy_probe.as_ref()?;
     let ask = async {
-        let io = connect(&accepted.plan.listen).await?;
+        let io = connect(agent, &accepted.plan.listen).await?;
         let host = &accepted.plan.session_host;
         http::get(io, host, &busy.path, accepted.injection.get(), MAX_BUSY).await
     };

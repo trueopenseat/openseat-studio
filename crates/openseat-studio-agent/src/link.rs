@@ -321,6 +321,9 @@ impl Link {
             welcome,
         } = self;
         tracing::info!("The agent is connected.");
+        agent
+            .shared_loopback
+            .store(welcome.shared_loopback, Ordering::Relaxed);
         for ring in [&agent.lines, &agent.output] {
             ring.resize(welcome.log_ring_bytes.get());
         }
@@ -470,7 +473,6 @@ async fn accept(
     let limit = usize::try_from(welcome.limits.max_streams).unwrap_or(usize::MAX);
     let terms = Arc::new(streams::Terms {
         places: Semaphore::new(limit.min(Semaphore::MAX_PERMITS)),
-        shared_loopback: welcome.shared_loopback,
         ssh: welcome.ssh.clone().map(|rules| ssh::Offer {
             rules: Arc::new(rules),
             shared_loopback: welcome.shared_loopback,
