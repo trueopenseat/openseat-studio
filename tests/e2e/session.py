@@ -421,6 +421,25 @@ class Laptop:
         check("the held connection", held.stdout.readline() == "here\n")
         return held
 
+    def pauses(self, seconds):
+        """Stops `ssh`, and not the command behind it, while a program of the
+        session writes more than all pipes between take (AT-SSHX-01-18)."""
+        self.put("reads.sh", 'ssh "$1" "seq 3000000" >out.txt & echo $!; wait $!\n')
+        shell = self.begin("sh", "reads.sh", self.name)
+        ssh = int(shell.stdout.readline())
+        got = self.home / "out.txt"
+        until("the first of the output", lambda: got.stat().st_size, 30)
+        os.kill(ssh, signal.SIGSTOP)
+        had = got.stat().st_size
+        time.sleep(seconds)
+        check("it stands still", got.stat().st_size == had)
+        os.kill(ssh, signal.SIGCONT)
+        _, err = shell.communicate(timeout=300)
+        check(f"ssh ends well: {err}", shell.returncode == 0)
+        whole = "".join(f"{n}\n" for n in range(1, 3000001))
+        check(f"the output is whole and was not when it stood: {had}", had < len(whole) == got.stat().st_size)
+        check("the output is right", got.read_text() == whole)
+
     def uses(self):
         out, _ = self.run("ssh", self.name, "id -un; pwd; cat; exit 7", status=7, text="carried")
         check(f"a command over SSH: {out}", out == "studio-ana\n/home/studio-ana\ncarried")

@@ -4,11 +4,12 @@
 # an editor over HTTPS and WebSocket, `ssh`, `scp` and `sftp`, stop, resume,
 # delete, a restart of the server and the end of the helper in between, and
 # shared ports. AT-LNCH-03-3, -03-6, AT-SSHX-01-1, -01-3, -01-5, -01-7,
-# -02-1 to -02-3, and AT-PORT-07-9.
+# -01-18, -02-1 to -02-3, and AT-PORT-07-9 and -07-11.
 #
 # usage: session.sh PRODUCTS
 #   PRODUCTS is a directory with the program `ttyd` and the unpacked release
-#   of code-server as `code-server`. The package has to be installed, on a
+#   of code-server as `code-server`. With `julia-env`, a directory that has
+#   `bin/julia` with Pluto, the notebooks are real. The package has to be installed, on a
 #   host without users of the Studio. See lib.sh for the host.
 #   It needs the packages tmux, dnsmasq-base, openssl, ca-certificates and
 #   openssh-client, and python3.
@@ -32,6 +33,14 @@ cp -r "$products/code-server" /opt/code-server
 chown -R root:root /opt/code-server
 chmod -R u=rwX,go=rX /opt/code-server
 ln -sf /opt/code-server/bin/code-server /usr/local/bin/code-server
+
+if [ -d "$products/julia-env" ]; then
+    # Its packages are below it, so it stays where it is.
+    ln -sf "$products/julia-env/bin/julia" /usr/local/bin/julia
+else
+    rm -f /usr/local/bin/julia
+    install -m 755 "$here/julia" /usr/local/bin/julia
+fi
 
 step "the accounts"
 for name in studio-ana studio-ben; do
@@ -95,7 +104,10 @@ tls_cert = "$tls/content.pem"
 tls_key_file = "$tls/content.key"
 
 [session_types]
-enabled = ["terminal", "code-server"]
+enabled = ["terminal", "code-server", "pluto"]
+
+[lifecycle]
+max_active_per_user = 4
 
 [sharing]
 default_ceiling = "public_link"
@@ -112,7 +124,7 @@ processes = 512
 name = "standard"
 title = "Standard"
 base = "host"
-session_types = ["terminal", "code-server"]
+session_types = ["terminal", "code-server", "pluto"]
 resource_profiles = ["small"]
 
 [[identity.mapping]]
