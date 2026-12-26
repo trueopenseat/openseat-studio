@@ -1,0 +1,94 @@
+Sat Dec 26 13:36:34 UTC 2026
+controller nginx, 200 agents
+127.0.0.1:5000/nginx:1
+  Release:       v1.15.1
+  nginx version: nginx/1.27.1
+E1226 13:37:24.677500   29338 websocket.go:297] Unknown stream id 1, discarding message
+      2 			proxy_http_version                      1.1;
+      2 			proxy_read_timeout                      60s;
+      2 			proxy_send_timeout                      60s;
+      1 		keepalive_timeout  60s;
+      1 		keepalive_timeout 0;
+      1 	keepalive_timeout  75s;
+      1 	worker_connections  16384;
+      1 worker_processes 2;
+      1 worker_shutdown_timeout 240s ;
+
+== all connect
+  fleet-nginx: Running
+13:39:01 all 200 stand after 94 s
+studio-cf8488f79-46s99-88756 holder=true live=200 peak=1000 accepted=1202 browsers=20 refused_not_holder=0 refused_already=0 ended={"no control stream": 73, "connection lost": 1002} VmRSS:    32240 kB
+  nginx-7fd79f9dd4-2qdsc     1/1     Running   0          59m   10.42.0.115   node1   <none>           <none>
+  /openseat-studio-agent serve --lease /lease/holder: VmRSS: 32224 kB cpu 00:12:07
+  /openseat-studio-agent serve --lease /lease/holder: VmRSS: 2684 kB cpu 00:00:15
+  traefik traefik --entrypoints.websecure.address=:8: VmRSS: 100496 kB cpu 00:00:28
+  nginx: worker process                   : VmRSS: 26744 kB cpu 00:03:26
+  nginx: worker process                   : VmRSS: 27048 kB cpu 00:03:27
+
+== idle for 60 s, a heartbeat every 10 s
+  dropped since then: 0
+studio-cf8488f79-46s99-88756 holder=true live=200 peak=1000 accepted=1202 browsers=20 refused_not_holder=0 refused_already=0 ended={"no control stream": 73, "connection lost": 1002} VmRSS:    32240 kB
+  nginx-7fd79f9dd4-2qdsc     1/1     Running   0          60m   10.42.0.115   node1   <none>           <none>
+  /openseat-studio-agent serve --lease /lease/holder: VmRSS: 32224 kB cpu 00:12:15
+  /openseat-studio-agent serve --lease /lease/holder: VmRSS: 2684 kB cpu 00:00:15
+  traefik traefik --entrypoints.websecure.address=:8: VmRSS: 100496 kB cpu 00:00:28
+  nginx: worker process                   : VmRSS: 26792 kB cpu 00:03:30
+  nginx: worker process                   : VmRSS: 27096 kB cpu 00:03:32
+
+== traffic over 5 percent for 60 s, and a new configuration in the middle
+  before: traffic: 10 agents, 200 streams opened, 0 failed, open p50 25 ms p99 304 ms, 819200 bytes echoed, 0 steady streams broken
+  during: traffic: 10 agents, 600 streams opened, 0 failed, open p50 19 ms p99 220 ms, 2457600 bytes echoed, 0 steady streams broken
+  after the reload, until now:
+  dropped since then: 0
+  I1226 13:41:28.930420       7 controller.go:217] "Configuration changes detected, backend reload required"
+  I1226 13:41:31.256491       7 controller.go:231] "Backend successfully reloaded"
+  I1226 13:41:31.280838       7 event.go:377] Event(v1.ObjectReference{Kind:"Pod", Namespace:"ingress", Name:"nginx-7fd79f9dd4-2qdsc", UID:"5215e0a4-9545-475f-8f3
+  5 minutes later:
+  dropped since then: 200, first after 251 s, last after 254 s
+    123 The session's agent is not connected.
+    77 the connection ended
+  1798292744.29 live 67 of 200, drops 200, back 67: p50 9.5 s p99 10.6 s longest 10.6 s
+  1798292759.323 live 200 of 200, drops 200, back 133: p50 12.6 s p99 14.1 s longest 14.2 s
+studio-cf8488f79-46s99-88756 holder=true live=200 peak=1000 accepted=1402 browsers=20 refused_not_holder=0 refused_already=0 ended={"no control stream": 73, "connection lost": 1202} VmRSS:    32244 kB
+
+== 200 agents: the server is rolled to new replicas
+error: timed out waiting for the condition
+Waiting for deployment "studio" rollout to finish: 1 of 2 updated replicas are available...
+13:57:38 the wait ended
+  dropped since then: 200, first after 22 s, last after 29 s
+    138 The session's agent is not connected.
+    62 the connection ended
+  1798292939.666 live 175 of 200, drops 400, back 175: p50 62.5 s p99 70.7 s longest 72.1 s
+  1798292954.718 live 200 of 200, drops 400, back 25: p50 70.6 s p99 86.5 s longest 86.5 s
+  studio-5ff9ff49d-b8ghz       1 1798292898.925 studio-5ff9ff49d-b8ghz-92898 takes the lease
+studio-5ff9ff49d-b8ghz-92898 holder=true live=200 peak=200 accepted=200 browsers=0 refused_not_holder=0 refused_already=0 ended={} VmRSS:    32068 kB
+
+== 200 agents: the holder is killed
+13:58:03 killed studio-5ff9ff49d-b8ghz
+13:59:05 the wait ended
+  dropped since then: 200, first after 1 s, last after 3 s
+    138 The session's agent is not connected.
+    62 the connection ended
+  1798293525.271 live 83 of 200, drops 600, back 83: p50 38.9 s p99 41.8 s longest 41.8 s
+  1798293540.317 live 200 of 200, drops 600, back 117: p50 46.2 s p99 50.7 s longest 51.0 s
+  studio-5ff9ff49d-b8ghz 1798293514.501 studio-5ff9ff49d-b8ghz-93504 takes the lease
+  killed at 1798293482.458159660
+studio-5ff9ff49d-b8ghz-93504 holder=true live=200 peak=200 accepted=200 browsers=0 refused_not_holder=35 refused_already=0 ended={} VmRSS:    32072 kB
+
+== other intervals: 100 agents each, 5 minutes, and one new configuration
+  five-nginx: Running
+  twenty-nginx: Running
+  fifty-nginx: Running
+  none-nginx: Running
+ five
+  dropped since then: 0
+ twenty
+  dropped since then: 0
+ fifty
+  dropped since then: 0
+ none
+  dropped since then: 100, first after 58 s, last after 312 s
+    57 The session's agent is not connected.
+    43 the connection ended
+    1798293808.104 agent 8001 dropped after 60.1 s: the connection ended
+    1798293808.136 agent 8017 dropped after 60.0 s: the connection ended

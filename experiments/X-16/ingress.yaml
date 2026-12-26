@@ -1,0 +1,75 @@
+# ingress-nginx and Traefik with their own defaults. Left out: the admission
+# webhook of ingress-nginx, the dashboard and the resources of Traefik.
+apiVersion: v1
+kind: Namespace
+metadata: {name: ingress}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: ingress, namespace: ingress}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: ingress}
+rules:
+- {apiGroups: [""], resources: [configmaps, endpoints, nodes, pods, secrets, namespaces, services], verbs: [get, list, watch]}
+- {apiGroups: [""], resources: [events], verbs: [create, patch]}
+- {apiGroups: [discovery.k8s.io], resources: [endpointslices], verbs: [get, list, watch]}
+- {apiGroups: [networking.k8s.io], resources: [ingresses, ingressclasses], verbs: [get, list, watch]}
+- {apiGroups: [networking.k8s.io], resources: [ingresses/status], verbs: [update]}
+- {apiGroups: [coordination.k8s.io], resources: [leases], verbs: [get, list, watch, create, update, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: ingress}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: ingress}
+subjects: [{kind: ServiceAccount, name: ingress, namespace: ingress}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: nginx, namespace: ingress}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: nginx, namespace: ingress}
+spec:
+  selector: {matchLabels: {app: nginx}}
+  template:
+    metadata: {labels: {app: nginx}}
+    spec:
+      serviceAccountName: ingress
+      terminationGracePeriodSeconds: 300
+      containers:
+      - name: controller
+        image: 127.0.0.1:5000/nginx:1
+        args: [/nginx-ingress-controller, --election-id=nginx, --controller-class=k8s.io/ingress-nginx, --ingress-class=nginx, --configmap=$(POD_NAMESPACE)/nginx]
+        env:
+        - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+        - {name: POD_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+        securityContext: {runAsUser: 101, allowPrivilegeEscalation: false, capabilities: {drop: [ALL], add: [NET_BIND_SERVICE]}}
+        readinessProbe: {httpGet: {path: /healthz, port: 10254}, periodSeconds: 10, timeoutSeconds: 10, failureThreshold: 30}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: nginx, namespace: ingress}
+spec: {clusterIP: 10.43.0.81, selector: {app: nginx}, ports: [{port: 443}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: traefik, namespace: ingress}
+spec:
+  selector: {matchLabels: {app: traefik}}
+  template:
+    metadata: {labels: {app: traefik}}
+    spec:
+      serviceAccountName: ingress
+      containers:
+      - name: traefik
+        image: 127.0.0.1:5000/traefik:1
+        args: [--entrypoints.websecure.address=:8443, --entrypoints.websecure.http.tls=true, --providers.kubernetesingress=true, --providers.kubernetesingress.ingressclass=traefik, --ping=true, --log.level=INFO, --global.checknewversion=false, --global.sendanonymoususage=false]
+        readinessProbe: {httpGet: {path: /ping, port: 8080}, periodSeconds: 10, timeoutSeconds: 10, failureThreshold: 30}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: traefik, namespace: ingress}
+spec: {clusterIP: 10.43.0.82, selector: {app: traefik}, ports: [{port: 443, targetPort: 8443}]}

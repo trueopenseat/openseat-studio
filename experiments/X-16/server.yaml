@@ -1,0 +1,59 @@
+# Two replicas of the endpoint with a lease between them, as the active and
+# the passive server. The lease is a file on the node.
+apiVersion: v1
+kind: Namespace
+metadata: {name: x16}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: studio, namespace: x16}
+spec:
+  replicas: 2
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 100%}}
+  selector: {matchLabels: {app: studio}}
+  template:
+    metadata: {labels: {app: studio}}
+    spec:
+      terminationGracePeriodSeconds: 60
+      automountServiceAccountToken: false
+      containers:
+      - name: studio
+        image: 127.0.0.1:5000/agent:1
+        imagePullPolicy: Always
+        command: [/openseat-studio-agent, serve, --lease, /lease/holder, --ttl, "30"]
+        ports: [{containerPort: 8490}]
+        readinessProbe: {httpGet: {path: /healthz, port: 8490}, periodSeconds: 2, failureThreshold: 2, timeoutSeconds: 4}
+        volumeMounts: [{name: lease, mountPath: /lease}]
+      volumes: [{name: lease, hostPath: {path: /srv/lease, type: DirectoryOrCreate}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: studio, namespace: x16}
+spec: {selector: {app: studio}, ports: [{port: 8490}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata: {name: nginx}
+spec: {controller: k8s.io/ingress-nginx}
+---
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata: {name: traefik}
+spec: {controller: traefik.io/ingress-controller}
+---
+# One ingress for each controller and no annotation: every timeout is the default.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: nginx, namespace: x16}
+spec:
+  ingressClassName: nginx
+  tls: [{hosts: [nginx.studio.example], secretName: tls}]
+  rules: [{host: nginx.studio.example, http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: studio, port: {number: 8490}}}}]}}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: traefik, namespace: x16}
+spec:
+  ingressClassName: traefik
+  tls: [{hosts: [traefik.studio.example], secretName: tls}]
+  rules: [{host: traefik.studio.example, http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: studio, port: {number: 8490}}}}]}}]

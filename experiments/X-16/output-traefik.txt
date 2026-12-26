@@ -1,0 +1,87 @@
+Sat Dec 26 14:10:33 UTC 2026
+controller traefik, 1000 agents
+127.0.0.1:5000/traefik:1
+Version:      3.7.8
+Codename:     langres
+Go version:   go1.26.5
+
+== all connect
+  fleet-traefik: Running
+14:17:49 all 1000 stand after 426 s
+studio-5ff9ff49d-b8ghz-93504 holder=true live=1000 peak=1000 accepted=1574 browsers=0 refused_not_holder=35 refused_already=0 ended={"lost in the greeting": 11, "connection lost": 574, "no control stream": 8} VmRSS:   147052 kB
+  traefik-5f97c44fb9-wc28t   1/1     Running   0          98m   10.42.0.116   node1   <none>           <none>
+  traefik traefik --entrypoints.websecure.address=:8: VmRSS: 222716 kB cpu 00:03:40
+  nginx: worker process                   : VmRSS: 21440 kB cpu 00:01:29
+  nginx: worker process                   : VmRSS: 21504 kB cpu 00:01:30
+  /openseat-studio-agent serve --lease /lease/holder: VmRSS: 2752 kB cpu 00:00:08
+  /openseat-studio-agent serve --lease /lease/holder: VmRSS: 147024 kB cpu 00:02:29
+
+== idle for 1800 s, a heartbeat every 10 s
+  dropped since then: 572, first after 20 s, last after 1311 s
+    35 The session's agent is not connected.
+    526 the server is silent
+    11 the connection ended
+studio-5ff9ff49d-b8ghz-93504 holder=true live=432 peak=1000 accepted=1578 browsers=18 refused_not_holder=35 refused_already=0 ended={"lost in the greeting": 11, "connection lost": 1008, "silent": 138, "no control stream": 8} VmRSS:    72052 kB
+  traefik-5f97c44fb9-wc28t   1/1     Running   0          129m   10.42.0.116   node1   <none>           <none>
+  traefik traefik --entrypoints.websecure.address=:8: VmRSS: 216972 kB cpu 00:15:52
+  nginx: worker process                   : VmRSS: 21596 kB cpu 00:01:31
+  nginx: worker process                   : VmRSS: 21664 kB cpu 00:01:33
+  /openseat-studio-agent serve --lease /lease/holder: VmRSS: 2740 kB cpu 00:00:16
+  /openseat-studio-agent serve --lease /lease/holder: VmRSS: 72036 kB cpu 00:09:43
+
+== traffic over 5 percent for 60 s, and a new configuration in the middle
+  before: traffic: 22 agents, 440 streams opened, 0 failed, open p50 1386 ms p99 4601 ms, 1802240 bytes echoed, 0 steady streams broken
+  during: traffic: 22 agents, 1320 streams opened, 0 failed, open p50 1672 ms p99 5809 ms, 5406720 bytes echoed, 0 steady streams broken
+  after the reload, until now:
+  dropped since then: 0
+  5 minutes later:
+  dropped since then: 0
+  1798297113.233 live 455 of 1000, drops 572, back 4: p50 1168.7 s p99 1169.4 s longest 1169.4 s
+  1798297128.239 live 456 of 1000, drops 572, back 1: p50 1179.7 s p99 1179.7 s longest 1179.7 s
+  1798297158.259 live 486 of 1000, drops 572, back 30: p50 1200.5 s p99 1223.0 s longest 1223.0 s
+  1798297173.299 live 496 of 1000, drops 572, back 10: p50 1216.1 s p99 1232.4 s longest 1232.4 s
+  1798297188.324 live 512 of 1000, drops 572, back 16: p50 1238.9 s p99 1246.5 s longest 1246.5 s
+  1798297203.369 live 544 of 1000, drops 572, back 32: p50 1252.5 s p99 1268.9 s longest 1268.9 s
+  1798297218.405 live 565 of 1000, drops 572, back 21: p50 1261.9 s p99 1273.5 s longest 1273.5 s
+  1798297233.422 live 566 of 1000, drops 572, back 1: p50 1273.8 s p99 1273.8 s longest 1273.8 s
+studio-5ff9ff49d-b8ghz-93504 holder=true live=566 peak=1000 accepted=1808 browsers=18 refused_not_holder=35 refused_already=0 ended={"lost in the greeting": 71, "connection lost": 1104, "silent": 138, "no control stream": 541} VmRSS:    88688 kB
+  fleet-traefik: Running
+
+== 200 agents: the server is rolled to new replicas
+error: timed out waiting for the condition
+Waiting for deployment "studio" rollout to finish: 1 of 2 updated replicas are available...
+15:14:11 the wait ended
+  dropped since then: 200, first after 23 s, last after 28 s
+    134 The session's agent is not connected.
+    66 the connection ended
+  1798297543.282 live 62 of 200, drops 200, back 62: p50 81.2 s p99 86.6 s longest 86.6 s
+  1798297558.303 live 139 of 200, drops 200, back 77: p50 92.3 s p99 100.1 s longest 100.1 s
+  1798297573.324 live 200 of 200, drops 200, back 61: p50 104.5 s p99 108.7 s longest 108.7 s
+  studio-576d566cc6-rgkm4       1 1798297475.263 studio-576d566cc6-rgkm4-97475 takes the lease
+studio-576d566cc6-rgkm4-97475 holder=true live=200 peak=200 accepted=200 browsers=0 refused_not_holder=0 refused_already=0 ended={} VmRSS:    32044 kB
+
+== 200 agents: the holder is killed
+15:14:36 killed studio-576d566cc6-rgkm4
+15:17:07 the wait ended
+  dropped since then: 200, first after 1 s, last after 4 s
+    141 The session's agent is not connected.
+    59 the connection ended
+  1798298203.741 live 59 of 200, drops 400, back 59: p50 118.7 s p99 125.0 s longest 125.0 s
+  1798298218.771 live 200 of 200, drops 400, back 141: p50 133.7 s p99 141.1 s longest 141.2 s
+  studio-576d566cc6-q5hpg 1798298110.787 studio-576d566cc6-q5hpg-97510 takes the lease
+  killed at 1798298075.797185480
+studio-576d566cc6-q5hpg-97510 holder=true live=200 peak=200 accepted=200 browsers=0 refused_not_holder=0 refused_already=0 ended={} VmRSS:    32052 kB
+
+== other intervals: 100 agents each, 5 minutes, and one new configuration
+  five-traefik: Running
+  twenty-traefik: Running
+  fifty-traefik: Running
+  none-traefik: Running
+ five
+  dropped since then: 0
+ twenty
+  dropped since then: 0
+ fifty
+  dropped since then: 0
+ none
+  dropped since then: 0

@@ -1,0 +1,52 @@
+Sat Dec 26 12:41:55 UTC 2026
+controller nginx, 1000 agents
+127.0.0.1:5000/nginx:1
+  Release:       v1.15.1
+  nginx version: nginx/1.27.1
+      2 			proxy_http_version                      1.1;
+      2 			proxy_read_timeout                      60s;
+      2 			proxy_send_timeout                      60s;
+      1 		keepalive_timeout  60s;
+      1 		keepalive_timeout 0;
+      1 	keepalive_timeout  75s;
+      1 	worker_connections  16384;
+      1 worker_processes 2;
+      1 worker_shutdown_timeout 240s ;
+
+== all connect
+  fleet-nginx: Running
+12:49:09 all 1000 stand after 416 s
+studio-cf8488f79-46s99-88756 holder=true live=1000 peak=1000 accepted=1000 browsers=0 refused_not_holder=0 refused_already=0 ended={} VmRSS:   146976 kB
+  nginx-7fd79f9dd4-2qdsc     1/1     Running   0          9m54s   10.42.0.115   node1   <none>           <none>
+  /openseat-studio-agent serve --lease /lease/holder: VmRSS: 146960 kB cpu 00:01:29
+  /openseat-studio-agent serve --lease /lease/holder: VmRSS: 2684 kB cpu 00:00:03
+  traefik traefik --entrypoints.websecure.address=:8: VmRSS: 98980 kB cpu 00:00:09
+  nginx: worker process                   : VmRSS: 46192 kB cpu 00:00:53
+  nginx: worker process                   : VmRSS: 46148 kB cpu 00:00:52
+
+== idle for 1800 s, a heartbeat every 10 s
+  dropped since then: 2, first after 1645 s, last after 1650 s
+    2 the server is silent
+studio-cf8488f79-46s99-88756 holder=true live=1000 peak=1000 accepted=1002 browsers=20 refused_not_holder=0 refused_already=0 ended={"connection lost": 2} VmRSS:   146988 kB
+  nginx-7fd79f9dd4-2qdsc     1/1     Running   0          40m   10.42.0.115   node1   <none>           <none>
+  /openseat-studio-agent serve --lease /lease/holder: VmRSS: 146972 kB cpu 00:09:52
+  /openseat-studio-agent serve --lease /lease/holder: VmRSS: 2684 kB cpu 00:00:10
+  traefik traefik --entrypoints.websecure.address=:8: VmRSS: 99844 kB cpu 00:00:20
+  nginx: worker process                   : VmRSS: 46756 kB cpu 00:05:01
+  nginx: worker process                   : VmRSS: 46584 kB cpu 00:04:57
+
+== traffic over 5 percent for 60 s, and a new configuration in the middle
+  before: traffic: 50 agents, 1000 streams opened, 0 failed, open p50 444 ms p99 9014 ms, 4096000 bytes echoed, 0 steady streams broken
+  during: traffic: 50 agents, 3000 streams opened, 0 failed, open p50 314 ms p99 2756 ms, 12288000 bytes echoed, 0 steady streams broken
+  after the reload, until now:
+  dropped since then: 0
+  I1226 13:21:32.392214       7 controller.go:217] "Configuration changes detected, backend reload required"
+  I1226 13:21:39.173294       7 controller.go:231] "Backend successfully reloaded"
+  I1226 13:21:39.218290       7 event.go:377] Event(v1.ObjectReference{Kind:"Pod", Namespace:"ingress", Name:"nginx-7fd79f9dd4-2qdsc", UID:"5215e0a4-9545-475f-8f3
+  5 minutes later:
+  dropped since then: 1000, first after 260 s, last after 283 s
+    699 The session's agent is not connected.
+    301 the connection ended
+studio-cf8488f79-46s99-88756 holder=true live=0 peak=1000 accepted=1002 browsers=20 refused_not_holder=0 refused_already=0 ended={"no control stream": 53, "connection lost": 1002} VmRSS:     3524 kB
+
+== 1000 agents: the server is rolled to new replicas
