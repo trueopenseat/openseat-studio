@@ -424,12 +424,14 @@ class Laptop:
     def pauses(self, seconds):
         """Stops `ssh`, and not the command behind it, while a program of the
         session writes more than all pipes between take (AT-SSHX-01-18)."""
-        self.put("reads.sh", 'ssh "$1" "seq 3000000" >out.txt & echo $!; wait $!\n')
+        self.put("reads.sh", 'ssh "$1" "seq 1000; sleep 5; seq 1001 3000000" >out.txt & echo $!; wait $!\n')
+        got = self.home / "out.txt"
+        got.unlink(missing_ok=True)
         shell = self.begin("sh", "reads.sh", self.name)
         ssh = int(shell.stdout.readline())
-        got = self.home / "out.txt"
-        until("the first of the output", lambda: got.stat().st_size, 30)
+        until("the first of the output", lambda: got.exists() and got.stat().st_size, 30)
         os.kill(ssh, signal.SIGSTOP)
+        time.sleep(1)
         had = got.stat().st_size
         time.sleep(seconds)
         check("it stands still", got.stat().st_size == had)
