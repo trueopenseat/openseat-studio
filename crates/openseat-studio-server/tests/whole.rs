@@ -4,31 +4,20 @@
 mod common;
 
 use common::broker::Broker;
-use common::running::{Jar, Running, SESSIONS, follow, run, start_body, state, until};
-use common::{Ask, Person, Reply, Studio, browser, program};
+use common::running::{Jar, Running, SESSIONS, run, start_body, state, until};
+use common::{Ask, Person, Studio, browser, program};
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
-use openseat_studio_agent::channel::{
-    ChannelStream, Mux, Role, VERSION, WsByteStream, read_body, read_control, websocket_config,
-    write_all, write_control,
-};
-use openseat_studio_types::agent::{
-    AgentFrame, Hello, ReadyReport, Seq, ServerFrame, StreamOpen, StreamResult,
-};
 use openseat_studio_types::audit::{AuditEvent, Outcome};
 use openseat_studio_types::authz::Scope;
 use openseat_studio_types::config::Level;
 use openseat_studio_types::handle::Handle;
-use openseat_studio_types::id::SessionId;
-use openseat_studio_types::time::Clock;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UnixStream};
-use tokio::task::JoinHandle;
+use tokio::net::TcpStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role as WsRole;
 
 /// From the sign-in to the deletion, over the port of the server.
