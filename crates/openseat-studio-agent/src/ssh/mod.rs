@@ -55,6 +55,9 @@ const REPORTS: u32 = 60;
 /// makes a step of 4 KiB at the least, and what can wait is a few MiB. The
 /// places take memory only when they are used, about 2 MiB for all of them.
 const WAITING: usize = 16 * 1024;
+/// The most text in the requests of one channel. No window bounds them, and
+/// the library keeps each until the channel is read. No client needs it.
+const ASKED: usize = 1 << 20;
 /// What a copy holds at a time.
 const PART: usize = 32 * 1024;
 
@@ -166,6 +169,8 @@ impl Reports {
 #[derive(Default)]
 struct Open {
     channel: Option<Channel<Msg>>,
+    /// The bytes of text in its requests.
+    asked: usize,
     terminal: Option<pty::Request>,
     agent_socket: Option<AgentSocket>,
     /// The terminal of the program, for later sizes.
@@ -297,6 +302,19 @@ impl Server {
     fn refuse(&self, id: ChannelId, what: &str, session: &mut Session) -> Result<(), russh::Error> {
         self.refused(what);
         session.channel_failure(id)
+    }
+
+    /// Counts the text of a request, and ends the connection of a client that
+    /// sends too much of it.
+    fn asks(&self, id: ChannelId, bytes: usize) -> Result<(), russh::Error> {
+        if let Some(open) = self.channels.lock().get_mut(&id) {
+            open.asked = open.asked.saturating_add(bytes);
+            if open.asked > ASKED {
+                tracing::info!("An SSH client sent too long requests.");
+                return Err(russh::Error::Inconsistent);
+            }
+        }
+        Ok(())
     }
 
     /// Whether the connection has all the channels that it may have.
@@ -469,6 +487,7 @@ impl Handler for Server {
         modes: &[(russh::Pty, u32)],
         session: &mut Session,
     ) -> Result<(), russh::Error> {
+        self.asks(id, term.len() + size_of_val(modes))?;
         // A client that has no terminal itself, as with `ssh -tt` in a script.
         let term = if term.is_empty() { "dumb" } else { term };
         let request = pty::Request {
@@ -519,6 +538,7 @@ impl Handler for Server {
         command: &[u8],
         session: &mut Session,
     ) -> Result<(), russh::Error> {
+        self.asks(id, command.len())?;
         self.start(id, Some(command), session)
     }
 
@@ -528,6 +548,7 @@ impl Handler for Server {
         name: &str,
         session: &mut Session,
     ) -> Result<(), russh::Error> {
+        self.asks(id, name.len())?;
         if name != "sftp" {
             return self.refuse(id, "subsystem", session);
         }
@@ -613,10 +634,11 @@ impl Handler for Server {
     async fn env_request(
         &mut self,
         id: ChannelId,
-        _: &str,
-        _: &str,
+        name: &str,
+        value: &str,
         session: &mut Session,
     ) -> Result<(), russh::Error> {
+        self.asks(id, name.len() + value.len())?;
         tracing::info!(
             request_id = %self.reports.request_id,
             code = ErrorCode::SshChannelRefused.as_str(),
@@ -630,11 +652,12 @@ impl Handler for Server {
         &mut self,
         id: ChannelId,
         _: bool,
-        _: &str,
-        _: &str,
+        protocol: &str,
+        cookie: &str,
         _: u32,
         session: &mut Session,
     ) -> Result<(), russh::Error> {
+        self.asks(id, protocol.len() + cookie.len())?;
         self.refuse(id, "x11-req", session)
     }
 

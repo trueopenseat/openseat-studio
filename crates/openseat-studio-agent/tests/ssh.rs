@@ -832,17 +832,14 @@ async fn three_failed_sign_ins_end_the_connection() {
     assert_eq!(ssh.refusal().await, limit);
 }
 
-/// AT-SSHX-01-12: a client that sends 256 MiB without a window, to a program
-/// that reads nothing, does not fill the memory of the agent.
-#[tokio::test]
-async fn a_client_that_ignores_the_window_fills_no_memory() {
-    if !has_paramiko() {
-        return;
-    }
-    let ssh = Ssh::start(|_| {}).await;
+/// What a client of paramiko could send, in MiB, and what the agent held
+/// before it and at the most.
+async fn flooded(ssh: &Ssh, script: &str) -> (u32, u64, u64) {
     ssh.run("true").await;
     let before = ssh.memory();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ignores-the-window.py");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(script);
     let mut client = Command::new("python3")
         .arg(script)
         .args([&ssh.port.to_string(), USER])
@@ -864,9 +861,33 @@ async fn a_client_that_ignores_the_window_fills_no_memory() {
     // It takes most of a minute with a program that is not optimised.
     let patient = tokio::time::timeout(Duration::from_secs(300), sending);
     let (sent, most) = patient.await.expect("the client ends");
-    let sent: u32 = sent.unwrap().parse().unwrap();
-    assert!(sent > 0);
+    let sent = sent.unwrap().parse().unwrap();
     eprintln!("the agent held {before} to {most} MiB while {sent} MiB came");
+    (sent, before, most)
+}
+
+/// AT-SSHX-01-12: a client that sends 256 MiB without a window, to a program
+/// that reads nothing, does not fill the memory of the agent.
+#[tokio::test]
+async fn a_client_that_ignores_the_window_fills_no_memory() {
+    if !has_paramiko() {
+        return;
+    }
+    let ssh = Ssh::start(|_| {}).await;
+    let (sent, before, most) = flooded(&ssh, "ignores-the-window.py").await;
+    assert!(sent > 0);
+    assert!(most - before < 32, "{before} to {most} MiB after {sent}");
+    assert_eq!(ssh.run("echo well").await, "well\n");
+}
+
+/// AT-SSHX-01-12: the same with requests, which no window holds back.
+#[tokio::test]
+async fn long_requests_fill_no_memory() {
+    if !has_paramiko() {
+        return;
+    }
+    let ssh = Ssh::start(|_| {}).await;
+    let (sent, before, most) = flooded(&ssh, "sends-long-requests.py").await;
     assert!(most - before < 32, "{before} to {most} MiB after {sent}");
     assert_eq!(ssh.run("echo well").await, "well\n");
 }
