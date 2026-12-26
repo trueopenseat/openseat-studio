@@ -127,6 +127,10 @@ async fn a_program_without_its_lease_is_not_active() {
     let program = tokio::spawn(world.life.clone().run());
     let mut active = world.life.active();
     active.wait_for(|a| *a).await.unwrap();
+    // A start waits for the first pass. One that the loss of the lease cuts
+    // off would hold the start below until this instance has the lease again.
+    let mut passed = world.life.passed.subscribe();
+    passed.wait_for(|p| !p.is_empty()).await.unwrap();
     let other = SqliteStore::open_beside(&world.dir.join("studio.db"), seconds(5))
         .await
         .unwrap();
