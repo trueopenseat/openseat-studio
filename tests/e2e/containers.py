@@ -593,8 +593,10 @@ def lingering():
 
     for who in (ANA, BEN):
         run("loginctl", "disable-linger", who.pw_name)
+    # Somebody else of the host may linger already.
+    others = sorted(p.name for p in mark.parent.glob("*"))
     text = rule.read_text()
-    check(f"the helper sees the rule: {(seen := told())}", seen == {"accounts": [], "may": False})
+    check(f"the helper sees the rule: {(seen := told())}", seen == {"accounts": others, "may": False})
     run(*ask_for_it, status=1)
     check("he does not linger", not mark.exists())
     try:
@@ -613,7 +615,7 @@ def lingering():
         own.unlink(missing_ok=True)
     check(f"the rule counts again: {(seen := told())}", seen["may"] is False)
     run("loginctl", "enable-linger", BEN.pw_name)
-    check(f"root can: {(seen := told())}", mark.exists() and seen["accounts"] == [BEN.pw_name])
+    check(f"root can: {(seen := told())}", mark.exists() and sorted(seen["accounts"]) == sorted([*others, BEN.pw_name]))
     run("loginctl", "disable-linger", BEN.pw_name)
 
 
