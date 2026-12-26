@@ -696,8 +696,15 @@ def main():
         until("the removal", lambda: not gone[0].exists())
         until("the event", lambda one=one: "success" in events("session.deleted", one.id))
         check("no unit is left", show(gone[1], "ActiveState")[0] == "inactive")
-        answer = browser.go(f"https://{one.host}:{PORT}/")[1]
-        check(f"it is gone: {answer.status}", answer.status in (403, 404))
+
+        def is_gone(browser=browser, one=one):
+            answer = browser.go(f"https://{one.host}:{PORT}/")[1]
+            check("no product answers", "ttyd" not in answer.text and "vscode" not in answer.text)
+            return answer.status in (403, 404)
+
+        # Until then a page says that the session is being deleted: Podman
+        # removes its record after the unit is gone.
+        until("it is gone", is_gone, 60)
     check("the home stays", made.read_text() == "42\n")
     check("the editor kept the home", made.owner() == "studio-ana")
 

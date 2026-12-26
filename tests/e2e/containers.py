@@ -662,6 +662,8 @@ def lost_holder():
         if not three.nonce:
             check("a refused start leaves no directory", not three.dir.exists())
             three.start()
+        # It can have run before the kill, and then the next request repairs.
+        ask("list_containers", listing)
         names = podman(ANA, "ps", "-a", "--format", "{{.Names}}").splitlines()
         check(f"one container: {names}", names.count(f"openseat-studio-{three.name}") == 1)
         held(ANA)
