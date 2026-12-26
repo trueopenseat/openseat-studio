@@ -21,7 +21,7 @@ async fn store_status(app: &App) -> Result<StoreStatus> {
     let facts = app.store.facts().await?;
     let lease = facts.lease;
     Ok(StoreStatus {
-        kind: "sqlite".to_owned(),
+        kind: app.config.store.kind().to_owned(),
         schema_version: facts.schema_version,
         binary_schema_version: facts.binary_schema_version,
         min_binary_version: facts.min_binary_version,
@@ -30,7 +30,7 @@ async fn store_status(app: &App) -> Result<StoreStatus> {
         lease_expires_at: lease.as_ref().map(|l| l.expires_at),
         pending_migrations: (facts.schema_version + 1..=facts.binary_schema_version).collect(),
         drain_opened_at: facts.drain_opened_at,
-        // SQLite has no limit of connections that a server shares.
-        max_connections_used: false,
+        // SQLite has one writer and no limit that an operator sets.
+        max_connections_used: app.config.store.url_file.is_some(),
     })
 }

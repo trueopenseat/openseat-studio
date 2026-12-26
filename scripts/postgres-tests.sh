@@ -57,6 +57,7 @@ export OPENSEAT_TEST_POSTGRES_TLS_URL="postgres://studio:$password@localhost:$po
 export OPENSEAT_TEST_POSTGRES_CA="$dir/ca.pem"
 export OPENSEAT_TEST_POSTGRES_REQUIRED=1
 if [ $# -eq 0 ]; then
-    set -- cargo test -p openseat-studio-store
+    cargo test -p openseat-studio-store
+    set -- cargo test -p openseat-studio-cli --test host -- postgres::
 fi
 "$@"

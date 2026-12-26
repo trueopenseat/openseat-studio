@@ -143,7 +143,11 @@ fn a_file_with_every_default_is_valid() {
         }
     }
     let text: String = sections.iter().map(|(s, k)| format!("{s}\n{k}")).collect();
-    assert_eq!(Config::parse(&text).unwrap(), Config::parse(SMALL).unwrap());
+    let mut whole = Config::parse(&text).unwrap();
+    // Setting it has no effect with SQLite, and `check` says so.
+    assert_eq!(whole.store.unused, ["store.max_connections"]);
+    whole.store.unused.clear();
+    assert_eq!(whole, Config::parse(SMALL).unwrap());
 }
 
 #[test]
@@ -159,7 +163,7 @@ fn every_error_is_reported_in_line_order() {
             ConfigMissingKey,
             ConfigMissingKey,
             ConfigBadValue,
-            ConfigBadValue,
+            ConfigMissingKey,
             ConfigUnknownKey,
             ConfigBadValue
         ]
@@ -180,7 +184,6 @@ fn text_that_is_not_toml_is_one_error() {
 #[test]
 fn a_part_of_a_later_stage_is_refused_by_name() {
     for (more, stage) in [
-        ("[store]\nkind = \"postgres\"", 4),
         ("[auth]\nmethods = [\"local\", \"saml\"]", 6),
         ("[auth]\nmethods = [\"ldap\"]", 6),
         ("[telemetry]\notlp_endpoint = \"http://localhost:4317\"", 6),
@@ -420,6 +423,34 @@ fn a_wrong_value_is_not_quoted() {
     )) {
         assert!(!error.1.contains("MARKER"), "{error:?}");
     }
+}
+
+/// DATA-01: the address of a database is a secret, so it is in a file, and
+/// only the keys of the chosen kind count.
+#[test]
+fn a_store_is_a_file_or_a_database() {
+    let store = |more: &str| Config::parse(&format!("{SMALL}{more}")).unwrap().store;
+    let sqlite = store("[store]\nmax_connections = 5\n");
+    assert_eq!((sqlite.kind(), sqlite.url_file), ("sqlite", None));
+    assert_eq!(sqlite.unused, ["store.max_connections"]);
+    let config = Config::parse(&format!(
+        "{SMALL}[store]\nkind = \"postgres\"\nurl_file = \"/etc/x/url\"\nbusy_timeout = \"1s\"\n"
+    ))
+    .unwrap();
+    assert_eq!(config.store.kind(), "postgres");
+    assert_eq!(config.store.unused, ["store.busy_timeout"]);
+    let files: Vec<_> = config
+        .secret_files()
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(files, ["store.url_file"]);
+
+    let (code, message) = only("[store]\nkind = \"postgres\"\n");
+    assert_eq!(code, ErrorCode::ConfigMissingKey);
+    assert!(message.contains("store.url_file"), "{message}");
+    let (code, _) = only("[store]\nkind = \"mysql\"\n");
+    assert_eq!(code, ErrorCode::ConfigBadValue);
 }
 
 /// The ranges that the sections of the lifecycle, the agent, the

@@ -19,6 +19,7 @@
 mod dry_run;
 mod helper_events;
 mod idle;
+mod lease;
 mod logs;
 mod people;
 mod reconcile;
@@ -37,10 +38,11 @@ pub use reconcile::Class;
 
 use crate::agents::Agents;
 use crate::catalogue::Catalogue;
+pub(crate) use lease::Keeper;
 use openseat_studio_auth::identity::Accounts;
 use openseat_studio_launch::{Backends, Capabilities};
 use openseat_studio_store::Store;
-use openseat_studio_store::model::{Finding, Page, SessionChange, SessionFilter, Step};
+use openseat_studio_store::model::{Finding, Lease, Page, SessionChange, SessionFilter, Step};
 use openseat_studio_types::agent::PortListener;
 use openseat_studio_types::api::PolicyWarning;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
@@ -132,6 +134,8 @@ pub struct Lifecycle {
     running: watch::Sender<bool>,
     /// A write found another holder of the lease.
     lost: Notify,
+    /// The lease that the start took, until the run goes on with it.
+    begun: Mutex<Option<(Keeper, Lease)>>,
     /// Who is told of a session that runs no more.
     left_running: OnceLock<Box<dyn Fn(SessionId) + Send + Sync>>,
     memory: Mutex<Memory>,
@@ -257,6 +261,7 @@ impl Lifecycle {
             ending: watch::Sender::new(false),
             running: watch::Sender::new(false),
             lost: Notify::new(),
+            begun: Mutex::default(),
             left_running: OnceLock::new(),
             memory: Mutex::default(),
             counting: tokio::sync::Mutex::default(),
@@ -267,6 +272,12 @@ impl Lifecycle {
             queued: tokio::sync::Mutex::new(queued),
             hints,
         }
+    }
+
+    /// Goes on with a lease that the start has taken (DATA-03). A store that
+    /// several servers reach needs it before anything reads the store.
+    pub(crate) fn go_on_with(&self, keeper: Keeper, lease: Lease) {
+        *lock(&self.begun) = Some((keeper, lease));
     }
 
     /// Whether this instance holds the lease. While it does not, nothing of

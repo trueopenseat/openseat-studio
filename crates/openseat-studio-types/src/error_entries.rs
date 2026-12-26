@@ -742,9 +742,9 @@ const fn text(code: ErrorCode) -> Text {
             "Start the newer release, or restore a backup that the older one made.",
             "No. The program and the store have to fit first."),
         C::StoreUnavailable => Text(
-            "Check the space on the disk, the rights on the file of the store and the load of the host.",
+            "Check the space on the disk, the rights on the file of the store and the load of the host. With Postgres, check that the database runs and takes connections.",
             "Try again in a minute. Nothing was changed.",
-            "Look at the log of the server and at `store.path`, and run `openseat-studio check`.",
+            "Look at the log of the server and at `store.path` or the file of `store.url_file`, and run `openseat-studio check`.",
             "Yes, once the store answers."),
         C::UserDeleted => Text(
             "Check the id. A person who was added again is a new user with a new id.",

@@ -96,13 +96,16 @@ jobs:
         env:
           OPENSEAT_TEST_POSTGRES_URL: postgres://postgres:throwaway@localhost:5432/postgres
           OPENSEAT_TEST_POSTGRES_REQUIRED: "1"
-        run: cargo test -p openseat-studio-store --locked
+        run: |
+          cargo test -p openseat-studio-store --locked
+          sudo apt-get update -q && sudo apt-get install -y -q libpam0g-dev
+          cargo test -p openseat-studio-cli --locked --test host -- postgres::
       # The images have no TLS. This starts a server of the distribution that
       # has it, the same way as at home.
       - name: The store over TLS
         if: matrix.version == '16'
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q postgresql-16
+          sudo apt-get install -y -q postgresql-16
           scripts/postgres-tests.sh
 
   # The pages in Chromium: without scripts, with the keyboard, in the light

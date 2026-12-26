@@ -17,12 +17,14 @@
     reason = "the files of `src/sql` are compiled once for each engine"
 )]
 
+mod any;
 pub mod model;
 mod postgres;
 pub mod repo;
 mod sqlite;
 mod throttle;
 
+pub use any::AnyStore;
 pub use postgres::{Address, PostgresStore};
 pub use repo::Store;
 pub use sqlite::{SqliteStore, options_for_check};

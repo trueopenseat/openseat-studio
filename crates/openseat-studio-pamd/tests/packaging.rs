@@ -84,7 +84,14 @@ fn the_shown_values_are_the_defaults() {
         .map(|l| format!("{l}\n"))
         .collect();
     assert!(less.len() < whole.len() / 2);
-    assert_eq!(of(&whole), of(&less));
+    let mut shown = of(&whole);
+    // The file shows the keys of both kinds of store, and SQLite uses its own.
+    assert_eq!(
+        shown.store.unused,
+        ["store.url_file", "store.max_connections"]
+    );
+    shown.store.unused.clear();
+    assert_eq!(shown, of(&less));
 
     for (method, own) in [("oidc", 3), ("header", 1), ("pam", 0)] {
         let table = whole.split(&format!("[auth.{method}]\n")).nth(1).unwrap();

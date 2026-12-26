@@ -1,11 +1,12 @@
 //! `openseat-studio serve`: the start-up order, the listeners and the end.
 
+use crate::lifecycle::Keeper;
 use crate::listener::{self, Site};
 use crate::{App, keys, lifecycle};
 use openseat_studio_auth::Methods;
 use openseat_studio_auth::identity::{Accounts, ChildLookup};
 use openseat_studio_launch::Backends;
-use openseat_studio_store::{SqliteStore, Store};
+use openseat_studio_store::{Address, AnyStore, PostgresStore, SqliteStore};
 use openseat_studio_types::config::{Config, Log, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::names::HELPER_SOCKET;
@@ -39,7 +40,11 @@ pub async fn run(file: &Path) -> Result<(), Vec<Error>> {
     }
     // Asked for first, so that a stop during the start is heard.
     let stop = stop_requested().map_err(|e| vec![e])?;
-    let (app, store) = assemble(config).await?;
+    tokio::pin!(stop);
+    let Some((app, store)) = assemble(config, &mut stop).await? else {
+        tracing::info!("the server has stopped");
+        return Ok(());
+    };
     let ended = drive(app, stop, None).await;
     store.close().await;
     ended.map_err(|e| vec![e])
@@ -96,8 +101,12 @@ fn more_files() {
 }
 
 /// Checks what the configuration names on this host, opens the store and
-/// joins the parts. Nothing runs yet.
-async fn assemble(config: Config) -> Result<(App, SqliteStore), Vec<Error>> {
+/// joins the parts. Nothing runs yet. It gives none where `stop` completes
+/// while this server waits for another one (RECN-02).
+async fn assemble(
+    config: Config,
+    stop: impl Future<Output = ()>,
+) -> Result<Option<(App, AnyStore)>, Vec<Error>> {
     let mut wrong = Vec::new();
     for (key, dir) in [
         ("server.data_dir", &config.server.data_dir),
@@ -118,19 +127,47 @@ async fn assemble(config: Config) -> Result<(App, SqliteStore), Vec<Error>> {
     }
 
     let one = |e| vec![e];
-    // Before the store, which stands for the keys once it is there.
-    let keys = keys::open(&config).map_err(one)?;
+    // The keys are made before the store, which stands for them once it is
+    // there. A place that cannot be looked at may have a store.
+    let database = match &config.store.url_file {
+        Some(file) => Some(database(&config, file).await.map_err(one)?),
+        None => None,
+    };
+    let made = match &database {
+        Some(database) => database.exists().await.map_err(one)?,
+        None => config.store.path.try_exists().unwrap_or(true),
+    };
+    let keys = keys::open(&config, made).map_err(one)?;
     let methods = Methods::open(&config, keys.sealer()).map_err(one)?;
     let config = Arc::new(config);
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let store = SqliteStore::open(
-        &config.store.path,
-        config.store.busy_timeout.std(),
-        clock.now(),
-    )
-    .await
-    .map_err(one)?;
-    let shared: Arc<dyn Store> = Arc::new(store.clone());
+    let (store, begun) = match database {
+        None => {
+            let store = SqliteStore::open(
+                &config.store.path,
+                config.store.busy_timeout.std(),
+                clock.now(),
+            );
+            (AnyStore::Sqlite(store.await.map_err(one)?), None)
+        }
+        Some(database) => {
+            let store = AnyStore::Postgres(Box::new(database));
+            let ttl = config.lifecycle.lease_ttl.std();
+            let keeper = Keeper::new(store.shared(), clock.clone(), ttl);
+            match keeper.begin(stop).await {
+                Ok(Some(lease)) => (store, Some((keeper, lease))),
+                Ok(None) => {
+                    store.close().await;
+                    return Ok(None);
+                }
+                Err(error) => {
+                    store.close().await;
+                    return Err(one(error));
+                }
+            }
+        }
+    };
+    let shared = store.shared();
     let installation = shared.installation_id().await.map_err(one)?;
     let program = std::env::current_exe().map_err(|e| {
         one(Error::new(
@@ -146,7 +183,19 @@ async fn assemble(config: Config) -> Result<(App, SqliteStore), Vec<Error>> {
     let backends = Backends::from_config(&config, installation, HELPER_SOCKET.into());
     let mut app = App::new(config, shared, clock, accounts, backends);
     app.auth = app.auth.with_methods(methods);
-    Ok((app, store))
+    if let Some((keeper, lease)) = begun {
+        app.lifecycle.go_on_with(keeper, lease);
+    }
+    Ok(Some((app, store)))
+}
+
+/// Reaches the database that `store.url_file` names. Nothing is made yet.
+async fn database(config: &Config, file: &Path) -> Result<PostgresStore> {
+    let address = Address::read(file)?;
+    if let Some(weak) = address.warning() {
+        tracing::warn!("{weak}");
+    }
+    PostgresStore::connect(&address, config.store.max_connections).await
 }
 
 /// Makes a directory that only the Studio reads, where there is none.

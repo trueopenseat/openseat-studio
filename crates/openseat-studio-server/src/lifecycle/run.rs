@@ -1,17 +1,18 @@
 //! The lease, and what runs while this instance holds it (RECN-02, RECN-06).
 
+use super::lease::Keeper;
 use super::worker::{Next, Progress};
 use super::{Lifecycle, Memory};
 use futures_util::FutureExt;
 use openseat_studio_store::model::{Lease, Retention};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
-use openseat_studio_types::id::{InstanceId, SessionId};
+use openseat_studio_types::id::SessionId;
 use openseat_studio_types::launcher::LauncherEvent;
 use openseat_studio_types::session::SessionState;
 use std::collections::hash_map::Entry;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
@@ -38,8 +39,8 @@ const IN_PROGRESS: [SessionState; 4] = [
 enum End {
     /// Somebody else may hold the lease now.
     Lost,
-    /// The store could not be read.
-    Failed,
+    /// The store could not be read or brought to this version.
+    Failed(Error),
     Asked,
 }
 
@@ -49,36 +50,86 @@ impl Lifecycle {
     /// [`Self::shut_down`].
     pub async fn run(self: Arc<Self>) -> Result<()> {
         self.running.send_replace(true);
-        let holder = InstanceId::new();
-        while let Some(lease) = self.take_lease(holder).await {
-            let end = match self.begin_run().await {
-                Ok(()) => tokio::select! {
-                    () = self.hold(&lease) => End::Lost,
-                    () = self.clone().drive() => End::Asked,
+        let ended = self.waiting().await;
+        self.running.send_replace(false);
+        ended
+    }
+
+    async fn waiting(self: &Arc<Self>) -> Result<()> {
+        let begun = super::lock(&self.begun).take();
+        let (keeper, mut begun) = match begun {
+            Some((keeper, lease)) => (keeper, Some(lease)),
+            None => {
+                let (parts, ttl) = (&self.parts, self.parts.config.lifecycle.lease_ttl.std());
+                let keeper = Keeper::new(parts.store.clone(), parts.clock.clone(), ttl);
+                (keeper, None)
+            }
+        };
+        loop {
+            // One that the start took may be some seconds old.
+            let still = match begun.take() {
+                Some(lease) if self.renewed(&keeper, &lease).await => Some(lease),
+                _ => None,
+            };
+            let lease = match still {
+                Some(lease) => lease,
+                None => match keeper.take(self.ended()).await {
+                    Some(lease) => lease,
+                    None => return Ok(()),
                 },
-                Err(error) => {
-                    tracing::error!(%error, "the sessions could not be read");
-                    End::Failed
-                }
+            };
+            let run = async {
+                // Another instance may have brought the store to another
+                // version since this one had it.
+                self.parts.store.prepare(self.now()).await?;
+                self.begin_run().await?;
+                self.clone().drive().await;
+                Ok(())
+            };
+            let end = tokio::select! {
+                () = keeper.hold(&lease, &self.lost) => End::Lost,
+                ran = run => match ran {
+                    Ok(()) => End::Asked,
+                    Err(error) => End::Failed(error),
+                },
             };
             self.end_run();
+            // Said before the next question to a store that may not answer.
+            if matches!(end, End::Lost) {
+                tracing::error!(
+                    "this instance lost the lease and serves nothing until it has it again"
+                );
+            }
             // This touches the lease only while it is still this one.
-            if let Err(error) = self.release(lease).await {
+            if let Err(error) = keeper.release(lease).await {
                 tracing::warn!(%error, "the lease was not released and has to expire");
             }
             match end {
-                End::Asked => break,
-                End::Lost => tracing::error!(
-                    "this instance lost the lease and serves nothing until it has it again"
-                ),
-                End::Failed => tokio::select! {
-                    () = tokio::time::sleep(RECOVER) => {}
-                    () = self.ended() => break,
-                },
+                End::Asked => return Ok(()),
+                End::Lost => {}
+                End::Failed(error)
+                    if matches!(
+                        error.code,
+                        ErrorCode::StoreSchemaNewer | ErrorCode::StoreMigrationFailed
+                    ) =>
+                {
+                    return Err(error);
+                }
+                End::Failed(error) => {
+                    tracing::error!(%error, "the sessions could not be read");
+                    tokio::select! {
+                        () = tokio::time::sleep(RECOVER) => {}
+                        () = self.ended() => return Ok(()),
+                    }
+                }
             }
         }
-        self.running.send_replace(false);
-        Ok(())
+    }
+
+    async fn renewed(&self, keeper: &Keeper, lease: &Lease) -> bool {
+        let store = &self.parts.store;
+        let renewal = store.renew_lease(lease.clone(), keeper.ttl, self.now());
+        matches!(renewal.await, Ok(true))
     }
 
     /// Ends [`Self::run`]: no step begins any more, the calls in flight get a
@@ -92,102 +143,6 @@ impl Lifecycle {
     async fn ended(&self) {
         // The sender lives as long as this value.
         let _ = self.ending.subscribe().wait_for(|end| *end).await;
-    }
-
-    async fn release(&self, lease: Lease) -> Result<()> {
-        self.parts.store.release_lease(lease, self.now()).await
-    }
-
-    /// Waits for the lease, and gives none where the server ends before.
-    ///
-    /// The end of a lease is a time of the host, and that clock can be set
-    /// back. So a lease is free too when nobody has renewed it for its whole
-    /// life, by the monotonic clock of this instance (DL-382).
-    async fn take_lease(&self, holder: InstanceId) -> Option<Lease> {
-        let ttl = self.parts.config.lifecycle.lease_ttl.std();
-        let mut told: Option<Instant> = None;
-        let mut still: Option<(Lease, Instant)> = None;
-        loop {
-            if *self.ending.borrow() {
-                return None;
-            }
-            match self.ask_for_lease(holder, ttl, &mut still).await {
-                Ok(Some(lease)) => return Some(lease),
-                Ok(None) => {
-                    if told.is_none_or(|at| at.elapsed() >= ttl) {
-                        let error = Error::of(ErrorCode::StoreLeaseHeld);
-                        tracing::warn!(code = %error.code, "{}", error.message);
-                        told = Some(Instant::now());
-                    }
-                }
-                Err(error) => tracing::warn!(%error, "the lease could not be asked for"),
-            }
-            tokio::select! {
-                () = tokio::time::sleep(ttl / 3) => {}
-                () = self.ended() => return None,
-            }
-        }
-    }
-
-    /// Asks once for the lease. `still` is the lease of somebody else as it was
-    /// read, and since when it has not changed.
-    async fn ask_for_lease(
-        &self,
-        holder: InstanceId,
-        ttl: Duration,
-        still: &mut Option<(Lease, Instant)>,
-    ) -> Result<Option<Lease>> {
-        let store = &self.parts.store;
-        if let Some(lease) = store.take_lease(holder, ttl, self.now()).await? {
-            return Ok(Some(lease));
-        }
-        // The time of a reading is from before it when it ends the wait, and
-        // from after it when it begins one: the wait is never too short.
-        let asked = Instant::now();
-        let Some(found) = store.facts().await?.lease else {
-            return Ok(None);
-        };
-        match still {
-            Some((seen, since)) if *seen == found => {
-                if asked.saturating_duration_since(*since) < ttl {
-                    return Ok(None);
-                }
-                tracing::warn!(
-                    "nobody has renewed the lease for its whole life, so this instance takes it"
-                );
-                store.take_still_lease(found, holder, ttl, self.now()).await
-            }
-            _ => {
-                *still = Some((found, Instant::now()));
-                Ok(None)
-            }
-        }
-    }
-
-    /// Renews the lease, and returns when it is lost or may soon be. The time
-    /// since the last good renewal is of the monotonic clock, so that no jump
-    /// of the wall clock keeps two instances active.
-    async fn hold(&self, lease: &Lease) {
-        let ttl = self.parts.config.lifecycle.lease_ttl.std();
-        let mut good = Instant::now();
-        loop {
-            tokio::select! {
-                () = tokio::time::sleep(ttl / 3) => {}
-                // The renewal says whether it is so. The word may be old.
-                () = self.lost.notified() => {}
-            }
-            let began = Instant::now();
-            let renewal = self.parts.store.renew_lease(lease.clone(), ttl, self.now());
-            match tokio::time::timeout(ttl / 3, renewal).await {
-                Ok(Ok(true)) => good = began,
-                Ok(Ok(false)) => return,
-                Ok(Err(error)) => tracing::warn!(%error, "the lease was not renewed"),
-                Err(_) => tracing::warn!("the renewal of the lease takes too long"),
-            }
-            if good.elapsed() >= ttl * 2 / 3 {
-                return;
-            }
-        }
     }
 
     /// The first steps of a run: from when its times count, and which

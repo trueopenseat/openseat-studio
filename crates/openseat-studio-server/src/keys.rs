@@ -20,10 +20,10 @@ const KEY: &str = "server.keys_dir";
 const SIGNING: &str = "signing.key";
 
 /// The keys of this installation, made if this is its first start. The
-/// directory has to be there.
-pub fn open(config: &Config) -> Result<Keys> {
+/// directory has to be there. `store` says whether there is a store already.
+pub fn open(config: &Config, store: bool) -> Result<Keys> {
     let dir = &config.server.keys_dir;
-    match look(config)? {
+    match look(config, store)? {
         State::Complete => Keys::load(dir).map_err(|e| unusable(dir, &e)),
         State::New => {
             // Of two servers that start at once, each writes what the other
@@ -36,8 +36,8 @@ pub fn open(config: &Config) -> Result<Keys> {
 }
 
 /// What a start would refuse about the keys. Makes nothing.
-pub fn check(config: &Config) -> Result<()> {
-    match look(config)? {
+pub fn check(config: &Config, store: bool) -> Result<()> {
+    match look(config, store)? {
         State::Complete => {
             let dir = &config.server.keys_dir;
             Keys::load(dir).map(drop).map_err(|e| unusable(dir, &e))
@@ -52,10 +52,7 @@ enum State {
     New,
 }
 
-fn look(config: &Config) -> Result<State> {
-    // Before the keys: another server that starts now makes them first. A
-    // place that cannot be looked at may have a store.
-    let store = config.store.path.try_exists().unwrap_or(true);
+fn look(config: &Config, store: bool) -> Result<State> {
     let dir = &config.server.keys_dir;
     let files = key_files(dir)?;
     let uid = rustix::process::geteuid().as_raw();
@@ -161,6 +158,18 @@ mod tests {
             std::fs::write(self.0.join("data/studio.db"), "a store").unwrap();
         }
 
+        fn has_store(&self) -> bool {
+            self.0.join("data/studio.db").exists()
+        }
+
+        fn open(&self) -> Result<Keys> {
+            open(&self.config(), self.has_store())
+        }
+
+        fn check(&self) -> Result<()> {
+            check(&self.config(), self.has_store())
+        }
+
         /// The names in the directory with what is in them.
         fn files(&self) -> BTreeMap<String, Vec<u8>> {
             let files = std::fs::read_dir(self.0.join("keys")).unwrap();
@@ -176,7 +185,7 @@ mod tests {
         /// Both refuse with `code`, name `word`, and change nothing.
         fn is_refused(&self, code: ErrorCode, word: &str) {
             let before = self.files();
-            for error in [check(&self.config()), open(&self.config()).map(drop)] {
+            for error in [self.check(), self.open().map(drop)] {
                 let error = error.unwrap_err();
                 assert_eq!(error.code, code, "{error:?}");
                 assert!(error.message.contains(word), "{word}: {}", error.message);
@@ -205,10 +214,10 @@ mod tests {
     #[test]
     fn at_depl_01_1_the_first_start_makes_the_keys() {
         let place = Place::new();
-        check(&place.config()).unwrap();
+        place.check().unwrap();
         assert!(place.files().is_empty());
 
-        let first = open(&place.config()).unwrap();
+        let first = place.open().unwrap();
         let made = place.files();
         assert_eq!(
             made.keys().collect::<Vec<_>>(),
@@ -221,9 +230,9 @@ mod tests {
         }
 
         place.make_store();
-        let second = open(&place.config()).unwrap();
+        let second = place.open().unwrap();
         assert!(first.likeness() == second.likeness());
-        check(&place.config()).unwrap();
+        place.check().unwrap();
         assert!(made == place.files());
     }
 
@@ -231,11 +240,11 @@ mod tests {
     #[test]
     fn a_first_start_that_was_cut_off_is_completed() {
         let place = Place::new();
-        open(&place.config()).unwrap();
+        place.open().unwrap();
         let sealing = std::fs::read(place.key("secret-1.key")).unwrap();
         std::fs::remove_file(place.key("signing.key")).unwrap();
-        check(&place.config()).unwrap();
-        open(&place.config()).unwrap();
+        place.check().unwrap();
+        place.open().unwrap();
         assert_eq!(place.files().len(), 2);
         assert!(place.files()["secret-1.key"] == sealing);
     }
@@ -248,7 +257,7 @@ mod tests {
             &["signing.key", "secret-1.key"],
         ] {
             let place = Place::new();
-            open(&place.config()).unwrap();
+            place.open().unwrap();
             place.make_store();
             for name in gone {
                 std::fs::remove_file(place.key(name)).unwrap();
@@ -264,7 +273,7 @@ mod tests {
         let place = Place::new();
         place.make_store();
         std::fs::remove_dir(place.0.join("keys")).unwrap();
-        let error = open(&place.config()).unwrap_err();
+        let error = place.open().unwrap_err();
         assert_eq!(error.code, ErrorCode::ConfigSecretFileMissing);
     }
 
@@ -273,13 +282,13 @@ mod tests {
         for name in ["signing.key", "secret-1.key"] {
             for bits in [0o640, 0o604, 0o660] {
                 let place = Place::new();
-                open(&place.config()).unwrap();
+                place.open().unwrap();
                 mode(&place.key(name), bits);
                 place.is_refused(ErrorCode::ConfigSecretFileMode, name);
             }
         }
         let place = Place::new();
-        open(&place.config()).unwrap();
+        place.open().unwrap();
         mode(&place.0.join("keys"), 0o770);
         place.is_refused(ErrorCode::ConfigBadValue, "group or others");
     }
@@ -287,12 +296,12 @@ mod tests {
     #[test]
     fn a_file_that_holds_no_key_is_refused() {
         let place = Place::new();
-        open(&place.config()).unwrap();
+        place.open().unwrap();
         std::fs::write(place.key("signing.key"), "c2hvcnQ=\n").unwrap();
         place.is_refused(ErrorCode::ConfigBadValue, "does not hold a key");
 
         let place = Place::new();
-        open(&place.config()).unwrap();
+        place.open().unwrap();
         std::fs::rename(place.key("signing.key"), place.0.join("elsewhere")).unwrap();
         std::os::unix::fs::symlink(place.0.join("elsewhere"), place.key("signing.key")).unwrap();
         place.is_refused(ErrorCode::ConfigBadValue, "symbolic link");
@@ -309,7 +318,7 @@ mod tests {
                     .map(|_| {
                         scope.spawn(|| {
                             start.wait();
-                            open(&config).unwrap().likeness()
+                            open(&config, false).unwrap().likeness()
                         })
                     })
                     .collect();

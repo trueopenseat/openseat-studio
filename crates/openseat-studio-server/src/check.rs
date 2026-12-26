@@ -24,9 +24,8 @@ use openseat_studio_auth::identity::{ChildLookup, Lookup};
 use openseat_studio_launch::Backends;
 use openseat_studio_launch::systemd::HelperClient;
 use openseat_studio_proxy::ladder::SuffixList;
-use openseat_studio_store::repo::Installation;
-use openseat_studio_store::{SqliteStore, Store};
-use openseat_studio_types::config::Config;
+use openseat_studio_store::{AnyStore, Store};
+use openseat_studio_types::config::{Config, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::helper::Ping;
 use openseat_studio_types::id::InstallationId;
@@ -87,7 +86,7 @@ pub async fn run(options: Options) -> Report {
     let opened = open_store(&config).await;
     // Without a store there is no installation yet, and so no object of it.
     let installation = match &opened {
-        Ok(Some(store)) => store.installation_id().await.ok(),
+        Ok(Some(store)) => store.shared().installation_id().await.ok(),
         _ => None,
     };
     let around = Surroundings {
@@ -107,7 +106,7 @@ pub async fn run(options: Options) -> Report {
         resolve: content::addresses,
         clock: Arc::new(SystemClock),
         store: match &opened {
-            Ok(Some(store)) => Ok(Some(Arc::new(store.clone()))),
+            Ok(Some(store)) => Ok(Some(store.shared())),
             Ok(None) => Ok(None),
             Err(error) => Err(error.clone()),
         },
@@ -137,9 +136,9 @@ pub async fn reconcile(file: &Path, only: Option<&str>) -> Result<DryRun, Vec<Er
         return Err(vec![Error::new(ErrorCode::StoreUnavailable, what)]);
     };
     let run = async {
-        let installation = store.installation_id().await?;
+        let installation = store.shared().installation_id().await?;
         let backends = Backends::from_config(&config, installation, HELPER_SOCKET.into());
-        dry_run(&config, &store, &SystemClock, &backends, only).await
+        dry_run(&config, &*store.shared(), &SystemClock, &backends, only).await
     };
     let run = run.await.map_err(|e| vec![e]);
     store.close().await;
@@ -189,14 +188,13 @@ pub async fn wrong_peer() -> Option<WrongPeer> {
     }
 }
 
-async fn open_store(config: &Config) -> Result<Option<SqliteStore>> {
-    if config.store.path.exists() {
-        SqliteStore::open_for_check(&config.store.path)
-            .await
-            .map(Some)
-    } else {
-        Ok(None)
+async fn open_store(config: &Config) -> Result<Option<AnyStore>> {
+    // Who can read the address is told by a probe of its own, and nothing is
+    // sent from a file that others may have written.
+    if let Some(file) = &config.store.url_file {
+        check_secret_file("store.url_file", file, rustix::process::geteuid().as_raw())?;
     }
+    AnyStore::open_for_check(&config.store).await
 }
 
 /// A file that cannot be used is the only thing that the report is about.

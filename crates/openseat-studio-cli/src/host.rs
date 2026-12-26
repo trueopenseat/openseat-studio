@@ -8,11 +8,10 @@ use openseat_studio_auth::{Auth, By, NewUser};
 use openseat_studio_server::lifecycle::DryRun;
 use openseat_studio_server::{check, serve};
 use openseat_studio_store::model::{IdentityPin, LoginIdentity, User as StoredUser};
-use openseat_studio_store::repo::{Pins, Users};
-use openseat_studio_store::{SqliteStore, Store};
+use openseat_studio_store::{AnyStore, Store};
 use openseat_studio_types::api::{LoginIdentityView, OneTimePassword, PinView, UserView};
 use openseat_studio_types::authz::Role;
-use openseat_studio_types::config::Config;
+use openseat_studio_types::config::{Config, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::id::{LoginIdentityId, UserId};
 use openseat_studio_types::identity::SignInMethod;
@@ -252,7 +251,7 @@ pub async fn run(command: Command, json: bool) -> Result<()> {
         }) => {
             let studio = Studio::open(&file).await?;
             let done = studio.clear_pin(&user, &backend, &reason, form).await;
-            studio.store.close().await;
+            studio.opened.close().await;
             done
         }
         Command::ResolveIdentity { name } => {
@@ -307,7 +306,8 @@ fn dry_run(run: &DryRun) -> String {
 struct Studio {
     config: Arc<Config>,
     auth: Auth,
-    store: SqliteStore,
+    store: Arc<dyn Store>,
+    opened: AnyStore,
 }
 
 impl Studio {
@@ -315,7 +315,8 @@ impl Studio {
         let config = Config::load(&file.config).map_err(Failure::Local)?;
         // Files of another owner beside the store would shut out the server.
         let path = &config.store.path;
-        if let Ok(owner) = std::fs::metadata(path).map(|m| m.uid())
+        if config.store.url_file.is_none()
+            && let Ok(owner) = std::fs::metadata(path).map(|m| m.uid())
             && owner != rustix::process::geteuid().as_raw()
         {
             return Err(Failure::usage(format!(
@@ -323,13 +324,19 @@ impl Studio {
                 path.display()
             )));
         }
-        let store = SqliteStore::open_beside(path, config.store.busy_timeout.std()).await?;
-        let shared: Arc<dyn Store> = Arc::new(store.clone());
+        for (key, file) in config.secret_files() {
+            if key == "store.url_file" {
+                check_secret_file(key, file, rustix::process::geteuid().as_raw())?;
+            }
+        }
+        let opened = AnyStore::open_beside(&config.store).await?;
+        let store = opened.shared();
         let config = Arc::new(config);
         Ok(Self {
-            auth: Auth::new(config.clone(), shared, Arc::new(SystemClock)),
+            auth: Auth::new(config.clone(), store.clone(), Arc::new(SystemClock)),
             config,
             store,
+            opened,
         })
     }
 
@@ -343,7 +350,7 @@ impl Studio {
         };
         let accounts = Accounts::new(
             self.config.clone(),
-            Arc::new(self.store.clone()),
+            self.store.clone(),
             Arc::new(SystemClock),
             Arc::new(lookup),
         );
@@ -448,7 +455,7 @@ pub async fn user(command: User, json: bool) -> Result<()> {
     }
     let studio = Studio::open(file).await?;
     let done = change(&studio, command, form).await;
-    studio.store.close().await;
+    studio.opened.close().await;
     done
 }
 

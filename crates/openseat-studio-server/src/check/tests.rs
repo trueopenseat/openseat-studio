@@ -5,6 +5,7 @@ use super::*;
 use crate::catalogue::products::Products;
 use openseat_studio_launch::fake::FakeHost;
 use openseat_studio_launch::{Established, ProbeOutcome, ProbeReason, ProbeResult, Protection};
+use openseat_studio_store::SqliteStore;
 use openseat_studio_store::repo::Sessions;
 use openseat_studio_types::helper::{HostFacts, Operation, Pong, Request, encode_reply};
 use openseat_studio_types::id::{SessionId, UserId};
@@ -730,7 +731,7 @@ async fn an_address_in_use_is_told_apart() {
 async fn a_store_is_read_beside_its_server() {
     let mut host = Host::new().await;
     let config = host.config(OPEN_CONTENT, "");
-    crate::keys::open(&config).unwrap();
+    crate::keys::open(&config, false).unwrap();
     let wait = std::time::Duration::from_secs(1);
     let server = SqliteStore::open(&config.store.path, wait, host.around.clock.now())
         .await
@@ -743,7 +744,7 @@ async fn a_store_is_read_beside_its_server() {
     };
     let before = files();
     let opened = open_store(&config).await.unwrap().unwrap();
-    host.around.store = Ok(Some(Arc::new(opened.clone())));
+    host.around.store = Ok(Some(opened.shared()));
     let report = host.report(OPEN_CONTENT, "").await;
     assert_eq!(report.to_fix(), [""; 0], "{}", report.text());
     assert_eq!(
@@ -752,6 +753,15 @@ async fn a_store_is_read_beside_its_server() {
     );
     let message = report.message("CHK-OPS-01");
     assert!(message.contains("no pending migrations"), "{message}");
+    assert!(!message.contains("unused"), "{message}");
+    // CFG-16: a key of the other kind of store has no effect, and that is said.
+    let mut other = (*config).clone();
+    other.store.unused = vec!["store.max_connections"];
+    let message = examine(&Arc::new(other), &host.around, false)
+        .await
+        .message("CHK-OPS-01");
+    let unused = "store.max_connections unused with store.kind = \"sqlite\"";
+    assert!(message.contains(unused), "{message}");
     opened.close().await;
     let files = || {
         let list = std::fs::read_dir(host.dir.join("data")).unwrap();
@@ -1092,7 +1102,7 @@ fn the_surfaces_are_held_against_each_other() {
 async fn the_dry_run_is_part_of_the_report() {
     let mut host = Host::new().await;
     let config = host.config(OPEN_CONTENT, "");
-    crate::keys::open(&config).unwrap();
+    crate::keys::open(&config, false).unwrap();
     let wait = std::time::Duration::from_secs(1);
     let store = SqliteStore::open(&config.store.path, wait, host.around.clock.now())
         .await
@@ -1410,7 +1420,7 @@ async fn at_port_06_6_the_ceiling_is_told_as_it_stands() {
 async fn at_port_06_6_the_standing_shares_are_held_against_the_ceiling() {
     let mut host = Host::new().await;
     let config = host.config(OPEN_CONTENT, "");
-    crate::keys::open(&config).unwrap();
+    crate::keys::open(&config, false).unwrap();
     let now = host.around.clock.now();
     let wait = std::time::Duration::from_secs(1);
     let store = SqliteStore::open(&config.store.path, wait, now).await;

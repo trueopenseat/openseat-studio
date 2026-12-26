@@ -228,8 +228,15 @@
 #public_link_requests_per_minute_per_source = 300
 
 #[store]
+# "sqlite" is a file on this host. "postgres" is a database that several
+# servers may share, of which one works and the others wait.
 #kind = "sqlite"
 #path = "/var/lib/openseat-studio/studio.db"
+# With "postgres" the file that holds postgres://user:password@host/database,
+# readable by the server alone. The account needs the right CREATE on the
+# database. Over a network the certificate of the database is checked;
+# ?sslrootcert= names the authority that signed it.
+#url_file = "/etc/openseat-studio/store-url"
 #busy_timeout = "5s"
 #max_connections = 10
 

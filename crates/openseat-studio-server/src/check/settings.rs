@@ -10,6 +10,7 @@ use crate::catalogue::products::Installed;
 use crate::catalogue::shares_loopback;
 use crate::keys;
 use openseat_studio_proxy::ladder::Certificate;
+use openseat_studio_store::Address;
 use openseat_studio_store::model::Page;
 use openseat_studio_types::config::{Config, OidcMode, Tls, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode};
@@ -66,7 +67,7 @@ pub(super) async fn probes(
     // What the agent reads of its session stands in the one hierarchy.
     let tells = Path::new("/sys/fs/cgroup/cgroup.controllers").exists();
     out.push(idle_policy(config, &around.catalogue, tells));
-    out.push(schema(around).await);
+    out.push(unused_keys(config, schema(config, around).await));
     out.push(retention(config));
     out.push(surfaces(&description::document()));
 }
@@ -414,7 +415,7 @@ fn directories(config: &Config, around: &Surroundings) -> Probe {
         ));
     }
     if wrong.is_empty()
-        && let Err(error) = keys::check(config)
+        && let Err(error) = keys::check(config, has_store(config, around))
     {
         let mut probe = Probe::problem(
             ID,
@@ -451,8 +452,54 @@ fn directories(config: &Config, around: &Surroundings) -> Probe {
     probe
 }
 
+/// Whether there is a store, for what is said of the keys. Of a database that
+/// does not answer nothing is known, and a probe of its own says so.
+fn has_store(config: &Config, around: &Surroundings) -> bool {
+    match config.store.url_file {
+        Some(_) => matches!(around.store, Ok(Some(_))),
+        None => config.store.path.try_exists().unwrap_or(true),
+    }
+}
+
+/// CHK-CFG-07 for a database that a server reaches over a socket.
+async fn database(file: &Path, around: &Surroundings) -> Probe {
+    const ID: &str = "CHK-CFG-07";
+    let refused = |error: &Error| {
+        // The usual sentence says less than what was tried.
+        let what = if error.message == ErrorCode::StoreUnavailable.title() {
+            format!(
+                "the database did not accept a connection ({})",
+                ErrorCode::StoreUnavailable
+            )
+        } else {
+            with_code(error)
+        };
+        Probe::problem(
+            ID,
+            Area::Store,
+            format!("store postgres: {what}"),
+            "start the database, or correct the address in the file that store.url_file names",
+        )
+    };
+    let line = match &around.store {
+        Ok(None) => "store postgres: will be created at first start",
+        Ok(Some(store)) => match store.facts().await {
+            Ok(_) => "store postgres: reachable and writable",
+            Err(error) => return refused(&error),
+        },
+        Err(error) => return refused(error),
+    };
+    match Address::read(file).ok().and_then(|a| a.warning()) {
+        Some(weak) => Probe::warning(ID, Area::Store, line).and(weak),
+        None => Probe::ok(ID, Area::Store, line),
+    }
+}
+
 async fn store(config: &Config, around: &Surroundings) -> Probe {
     const ID: &str = "CHK-CFG-07";
+    if let Some(file) = &config.store.url_file {
+        return database(file, around).await;
+    }
     let path = &config.store.path;
     let fix = "give the file of store.path and its directory to the account of the server";
     let unavailable = |what: &str| {
@@ -945,14 +992,29 @@ async fn installed(config: &Config, around: &Surroundings) -> Probe {
     Probe::ok(ID, Area::SessionTypes, line)
 }
 
-async fn schema(around: &Surroundings) -> Probe {
+/// Names the keys that this kind of store does not use, so that nobody waits
+/// for their effect.
+fn unused_keys(config: &Config, mut probe: Probe) -> Probe {
+    let unused = &config.store.unused;
+    if !unused.is_empty() {
+        probe.lines.push(format!(
+            "store: {} unused with store.kind = \"{}\"",
+            unused.join(" and "),
+            config.store.kind()
+        ));
+    }
+    probe
+}
+
+async fn schema(config: &Config, around: &Surroundings) -> Probe {
     const ID: &str = "CHK-OPS-01";
+    let kind = config.store.kind();
     let facts = match &around.store {
         Ok(None) => {
             return Probe::ok(
                 ID,
                 Area::Operations,
-                "store: sqlite, will be created at first start",
+                format!("store: {kind}, will be created at first start"),
             );
         }
         Ok(Some(store)) => store.facts().await,
@@ -964,7 +1026,7 @@ async fn schema(around: &Surroundings) -> Probe {
             return Probe::not_run(
                 ID,
                 Area::Operations,
-                format!("store: sqlite, {}", with_code(&error)),
+                format!("store: {kind}, {}", with_code(&error)),
                 "see CHK-CFG-07",
             );
         }
@@ -975,7 +1037,7 @@ async fn schema(around: &Surroundings) -> Probe {
         _ => "none",
     };
     let (found, own) = (facts.schema_version, facts.binary_schema_version);
-    let line = format!("store: sqlite, schema {found}, lease {lease}");
+    let line = format!("store: {kind}, schema {found}, lease {lease}");
     if found == own {
         Probe::ok(
             ID,

@@ -3,7 +3,7 @@
 #![cfg(feature = "server")]
 
 use openseat_studio_auth::{Auth, Browser, Origin, SignIn};
-use openseat_studio_store::{SqliteStore, Store};
+use openseat_studio_store::AnyStore;
 use openseat_studio_types::authz::Scope;
 use openseat_studio_types::config::Config;
 use openseat_studio_types::id::RequestId;
@@ -15,8 +15,13 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[path = "host/postgres.rs"]
+mod postgres;
+
 struct Host {
     dir: PathBuf,
+    /// The lines of `[store]`.
+    store: String,
     server: Option<Child>,
 }
 
@@ -24,7 +29,11 @@ impl Host {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("studio-host-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
-        let host = Self { dir, server: None };
+        let host = Self {
+            store: format!("path = \"{}/data/studio.db\"", dir.display()),
+            dir,
+            server: None,
+        };
         host.configure("");
         host
     }
@@ -35,9 +44,10 @@ impl Host {
 
     fn configure(&self, more: &str) {
         let dir = self.dir.display();
+        let store = &self.store;
         let text = format!(
             "[server]\nhost = \"studio.localhost\"\nlisten = \"127.0.0.1:0\"\ndata_dir = \"{dir}/data\"\n\
-             keys_dir = \"{dir}/keys\"\n[store]\npath = \"{dir}/data/studio.db\"\n\
+             keys_dir = \"{dir}/keys\"\n[store]\n{store}\n\
              [agent]\nunix_socket = \"{dir}/data/agent.sock\"\n\
              [content]\ndomain = \"sessions.example.net\"\n\
              [[backends]]\nname = \"host\"\nkind = \"systemd\"\ndefault = true\n{more}"
@@ -67,8 +77,8 @@ impl Host {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
-    /// Starts the server and gives its address when it listens.
-    fn serve(&mut self) -> String {
+    /// Starts the server.
+    fn begin(&mut self) {
         let log = std::fs::File::create(self.dir.join("log")).unwrap();
         let child = self
             .command(&["serve"])
@@ -76,6 +86,11 @@ impl Host {
             .stderr(log)
             .spawn();
         self.server = Some(child.unwrap());
+    }
+
+    /// Starts the server and gives its address when it listens.
+    fn serve(&mut self) -> String {
+        self.begin();
         let end = Instant::now() + Duration::from_secs(30);
         loop {
             let address = std::fs::read_to_string(self.dir.join("data/serve.lock"));
@@ -112,10 +127,8 @@ impl Host {
     /// A token of a user that has a one-time password, made as the pages do.
     async fn token(&self, name: &str, password: &str, scopes: &[Scope]) -> String {
         let config = Config::load(&self.file()).unwrap();
-        let wait = Duration::from_secs(5);
-        let store = SqliteStore::open_beside(&config.store.path, wait).await;
-        let store = store.unwrap();
-        let shared: Arc<dyn Store> = Arc::new(store.clone());
+        let store = AnyStore::open_beside(&config.store).await.unwrap();
+        let shared = store.shared();
         let auth = Auth::new(Arc::new(config), shared, Arc::new(SystemClock));
         let from = Origin {
             address: [127, 0, 0, 1].into(),

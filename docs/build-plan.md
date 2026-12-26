@@ -38,7 +38,7 @@ specification, [spec-findings.md](spec-findings.md) says so.
    `Error::unfinished`, and a test double lives in a test or behind the
    feature `test-support`.
 3. A change and its audit event are written in one transaction:
-   `SqliteStore::begin`, the statements, then `finish`. Lifecycle and agent
+   `begin`, the statements, then `finish`. Lifecycle and agent
    writes use `begin_under_lease`. The queries stand in
    `crates/openseat-studio-store/src/sql/`, which SQLite and Postgres both
    compile, with `$1` for a parameter; `scripts/postgres-tests.sh` runs their

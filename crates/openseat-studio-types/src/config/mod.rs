@@ -103,14 +103,29 @@ pub struct Tls {
     pub key_file: PathBuf,
 }
 
-/// `[store]`. This build has SQLite only.
+/// `[store]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct Store {
     pub path: PathBuf,
+    /// The file with the address of the database, and none for SQLite.
+    pub url_file: Option<PathBuf>,
     pub busy_timeout: Duration,
-    /// Used by PostgreSQL alone; `check` says so.
+    /// Used by Postgres alone.
     pub max_connections: u32,
+    /// The keys that are set and that this kind of store does not use.
+    pub unused: Vec<&'static str>,
+}
+
+impl Store {
+    /// The word of `store.kind`.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self.url_file {
+            Some(_) => "postgres",
+            None => "sqlite",
+        }
+    }
 }
 
 /// `[log]`.
@@ -409,7 +424,17 @@ impl Config {
                 h.proxy_secret_file.as_path(),
             )
         });
-        server.chain(content).chain(auth).chain(header).collect()
+        let store = self
+            .store
+            .url_file
+            .iter()
+            .map(|file| ("store.url_file", file.as_path()));
+        server
+            .chain(store)
+            .chain(content)
+            .chain(auth)
+            .chain(header)
+            .collect()
     }
 
     /// Whether a session can be reached over SSH: the operator allows it, and
@@ -499,15 +524,25 @@ fn server(d: &mut Document<'_>) -> Server {
 }
 
 fn store(d: &mut Document<'_>) -> Store {
-    match d.text("store.kind").as_str() {
-        "postgres" => d.later("store.kind", 4),
-        "sqlite" | "" => {}
-        _ => d.wrong("store.kind", "has to be one of \"sqlite\", \"postgres\""),
+    let postgres = d.text("store.kind") == "postgres";
+    if postgres && !d.is_set("store.url_file") {
+        d.refuse(
+            ErrorCode::ConfigMissingKey,
+            "store.url_file",
+            "is missing: with store.kind = \"postgres\" it names the file with the address of the database",
+        );
     }
+    let others: &[_] = if postgres {
+        &["store.path", "store.busy_timeout"]
+    } else {
+        &["store.url_file", "store.max_connections"]
+    };
     Store {
         path: d.path("store.path"),
+        url_file: postgres.then(|| d.path("store.url_file")),
         busy_timeout: d.span("store.busy_timeout"),
         max_connections: d.number("store.max_connections"),
+        unused: others.iter().copied().filter(|key| d.is_set(key)).collect(),
     }
 }
 

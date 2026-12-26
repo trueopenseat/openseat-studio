@@ -1,0 +1,334 @@
+//! The built program with its state in Postgres.
+//!
+//! These need a server, as the tests of the store do:
+//! `OPENSEAT_TEST_POSTGRES_URL` holds the address of an account that may make
+//! databases and roles, and `scripts/postgres-tests.sh` starts one. Without it
+//! each test says that it was skipped, and with
+//! `OPENSEAT_TEST_POSTGRES_REQUIRED` it fails.
+
+use super::*;
+use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+
+/// The shortest life of a lease, so that a crash is noticed soon.
+const SHORT: &str = "[lifecycle]\nlease_ttl = \"6s\"\n";
+
+/// A database with an owner that has no other right, and a password that must
+/// be shown nowhere.
+struct Database {
+    admin: String,
+    name: String,
+    password: String,
+}
+
+impl Database {
+    async fn new() -> Option<Self> {
+        let Ok(admin) = std::env::var("OPENSEAT_TEST_POSTGRES_URL") else {
+            assert!(
+                std::env::var_os("OPENSEAT_TEST_POSTGRES_REQUIRED").is_none(),
+                "OPENSEAT_TEST_POSTGRES_URL has to name a Postgres server"
+            );
+            // Past the capture of the test runner.
+            let test = std::thread::current();
+            let line = format!(
+                "SKIPPED, no Postgres in OPENSEAT_TEST_POSTGRES_URL: {}\n",
+                test.name().unwrap_or("?")
+            );
+            let _ = std::io::stderr().write_all(line.as_bytes());
+            return None;
+        };
+        let made = Self {
+            admin,
+            name: format!("studio_{}", uuid::Uuid::now_v7().simple()),
+            password: format!("marker{}", uuid::Uuid::new_v4().simple()),
+        };
+        let Self { name, password, .. } = &made;
+        made.run(&format!("CREATE ROLE {name} LOGIN PASSWORD '{password}'"))
+            .await;
+        made.run(&format!(
+            "CREATE DATABASE {name} OWNER {name} TEMPLATE template0 ENCODING 'UTF8'"
+        ))
+        .await;
+        Some(made)
+    }
+
+    async fn run(&self, sql: &str) {
+        let mut admin = PgConnection::connect(&self.admin).await.unwrap();
+        admin.execute(AssertSqlSafe(sql.to_owned())).await.unwrap();
+        admin.close().await.unwrap();
+    }
+
+    fn url(&self) -> String {
+        let (base, query) = self.admin.split_once('?').unwrap_or((&self.admin, ""));
+        let host = &base[base.rfind('@').unwrap() + 1..base.rfind('/').unwrap()];
+        let Self { name, password, .. } = self;
+        format!("postgres://{name}:{password}@{host}/{name}?{query}")
+    }
+
+    /// Ends every connection, and takes new ones or not.
+    async fn cut(&self, open: bool) {
+        let name = &self.name;
+        self.run(&format!("ALTER DATABASE {name} ALLOW_CONNECTIONS {open}"))
+            .await;
+        self.run(&format!(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{name}'"
+        ))
+        .await;
+    }
+
+    /// A host of a server that keeps its state here.
+    fn host(&self, more: &str) -> Host {
+        let mut host = Host::new();
+        let file = host.dir.join("store-url");
+        write_secret(&file, &self.url());
+        host.store = format!("kind = \"postgres\"\nurl_file = \"{}\"", file.display());
+        host.configure(more);
+        host
+    }
+
+    /// Nothing that a program said has the password in it.
+    fn is_not_in(&self, said: &str) {
+        assert!(!said.contains(&self.password), "the password is shown");
+    }
+}
+
+impl Drop for Database {
+    fn drop(&mut self) {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let runtime = tokio::runtime::Runtime::new().unwrap();
+                runtime.block_on(async {
+                    let name = &self.name;
+                    self.run(&format!("DROP DATABASE {name} WITH (FORCE)"))
+                        .await;
+                    self.run(&format!("DROP ROLE {name}")).await;
+                });
+            });
+        });
+    }
+}
+
+fn write_secret(file: &std::path::Path, text: &str) {
+    std::fs::write(file, text).unwrap();
+    std::fs::set_permissions(file, PermissionsExt::from_mode(0o600)).unwrap();
+}
+
+fn log(host: &Host) -> String {
+    std::fs::read_to_string(host.dir.join("log")).unwrap()
+}
+
+fn listens(host: &Host) -> Option<String> {
+    let address = std::fs::read_to_string(host.dir.join("data/serve.lock")).ok()?;
+    let address = address.trim().to_owned();
+    std::net::TcpStream::connect(&address).ok().map(|_| address)
+}
+
+/// Waits for `what`, and gives how long it took.
+fn until(what: &str, host: &Host, limit: u64, done: impl Fn() -> bool) -> Duration {
+    let began = Instant::now();
+    while !done() {
+        assert!(
+            began.elapsed() < Duration::from_secs(limit),
+            "{what}: {}",
+            log(host)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    began.elapsed()
+}
+
+fn stop(host: &mut Host, signal: rustix::process::Signal) {
+    let mut server = host.server.take().unwrap();
+    let pid = rustix::process::Pid::from_child(&server);
+    rustix::process::kill_process(pid, signal).unwrap();
+    server.wait().unwrap();
+}
+
+fn name_of(server: &str, host: &Host, token: &str) -> Option<String> {
+    let output = host
+        .command(&["whoami", "--server", server, "--json"])
+        .env("OPENSEAT_STUDIO_TOKEN", token)
+        .output()
+        .unwrap();
+    let body: Value = serde_json::from_slice(&output.stdout).ok()?;
+    body["name"].as_str().map(str::to_owned)
+}
+
+/// The parts of AT-DEPL-05-2, AT-DEPL-05-3 and AT-DEPL-05-4 that are of the
+/// store: of two servers one serves, and the other opens no port, says why
+/// and takes over after a stop and after a crash. A token of the one is good
+/// at the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_depl_05_2_of_two_servers_one_serves_and_the_other_takes_over() {
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let mut one = database.host(SHORT);
+    let first = named(one.serve());
+    let made = one.json(&["user", "add", "ana", "--admin", "--json"]);
+    let password = made["one_time_password"].as_str().unwrap().to_owned();
+    let token = one
+        .token("ana", &password, &[Scope::Read, Scope::Admin])
+        .await;
+    assert_eq!(name_of(&first, &one, &token).as_deref(), Some("ana"));
+
+    // One that has other keys than the first does not make any beside the
+    // store. It needs those of the first.
+    let mut two = database.host(SHORT);
+    let refused = two.run(&["serve"]);
+    assert_eq!(status(&refused), 1);
+    assert!(text(&refused.stderr).contains("config.secret_file_missing"));
+    for key in ["signing.key", "secret-1.key"] {
+        let key = PathBuf::from("keys").join(key);
+        write_secret(
+            &two.dir.join(&key),
+            &std::fs::read_to_string(one.dir.join(&key)).unwrap(),
+        );
+    }
+
+    two.begin();
+    // It says so at once, and again after each life of a lease.
+    let told = |host: &Host| log(host).matches("store.lease_held").count();
+    until("the first word", &two, 10, || told(&two) == 1);
+    until("the second word", &two, 12, || told(&two) == 2);
+    assert!(listens(&two).is_none(), "a server that waits opens no port");
+    assert!(!two.dir.join("data/agent.sock").exists());
+    assert_eq!(name_of(&first, &one, &token).as_deref(), Some("ana"));
+
+    // An orderly stop gives the lease back: the next look is a third of its
+    // life away at most.
+    stop(&mut one, rustix::process::Signal::TERM);
+    assert!(listens(&one).is_none());
+    until("the takeover", &two, 5, || listens(&two).is_some());
+    let second = named(listens(&two).unwrap());
+    assert_eq!(name_of(&second, &two, &token).as_deref(), Some("ana"));
+
+    // A crash does not, so the lease has to run out first.
+    one.begin();
+    until("the wait", &one, 10, || told(&one) == 1);
+    stop(&mut two, rustix::process::Signal::KILL);
+    let took = until("the second takeover", &one, 12, || listens(&one).is_some());
+    assert!(took > Duration::from_secs(1), "{took:?}");
+    let third = named(listens(&one).unwrap());
+    assert_eq!(name_of(&third, &one, &token).as_deref(), Some("ana"));
+
+    // A server that waits ends when it is asked to.
+    two.begin();
+    until("the last wait", &two, 10, || told(&two) == 1);
+    stop(&mut two, rustix::process::Signal::TERM);
+    assert!(log(&two).contains("the server has stopped"));
+    database.is_not_in(&(log(&one) + &log(&two)));
+}
+
+/// A server whose connections end goes on with new ones. While there is no
+/// database it stops serving before its lease ends, and serves again after.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_database_is_found_again() {
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let mut host = database.host(SHORT);
+    let server = named(host.serve());
+    let made = host.json(&["user", "add", "ana", "--admin", "--json"]);
+    let password = made["one_time_password"].as_str().unwrap().to_owned();
+    let token = host.token("ana", &password, &[Scope::Read]).await;
+
+    database.cut(true).await;
+    until("a new connection", &host, 5, || {
+        name_of(&server, &host, &token).is_some()
+    });
+    assert!(!log(&host).contains("lost the lease"));
+
+    database.cut(false).await;
+    until("the end of serving", &host, 10, || listens(&host).is_none());
+    until("the reason", &host, 15, || {
+        log(&host).contains("lost the lease")
+    });
+    assert!(host.server.as_mut().unwrap().try_wait().unwrap().is_none());
+    database.cut(true).await;
+    until("serving again", &host, 15, || listens(&host).is_some());
+    let server = named(listens(&host).unwrap());
+    assert_eq!(name_of(&server, &host, &token).as_deref(), Some("ana"));
+    database.is_not_in(&log(&host));
+}
+
+/// CHK-CFG-02, CHK-CFG-07 and CHK-OPS-01, and what a start says of the same
+/// mistakes. The password is in no output, argument or variable.
+#[tokio::test(flavor = "multi_thread")]
+async fn check_tells_what_a_start_would_find() {
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let mut host = database.host("");
+    let check = |host: &Host| {
+        let output = host.run(&["check", "--json"]);
+        database.is_not_in(&(text(&output.stdout) + &text(&output.stderr)));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let message = |report: &Value, id: &str| {
+        let probe = probe(report, id);
+        format!("{}: {}", probe["outcome"], probe["message"])
+    };
+    let start_fails = |host: &Host, code: &str| {
+        let output = host.run(&["serve"]);
+        let said = text(&output.stderr);
+        assert_eq!(status(&output), 1, "{said}");
+        assert!(said.contains(code), "{code}: {said}");
+        database.is_not_in(&said);
+    };
+
+    let report = check(&host);
+    assert_eq!(
+        message(&report, "CHK-CFG-07"),
+        "\"ok\": \"store postgres: will be created at first start\""
+    );
+    assert!(message(&report, "CHK-CFG-02").contains("secret store.url_file: ok"));
+    let output = host.run(&["user", "add", "ana"]);
+    assert_eq!(status(&output), 1);
+    assert!(text(&output.stderr).contains("store."), "there is no store");
+
+    host.serve();
+    let server = host.server.as_ref().unwrap().id();
+    for file in ["cmdline", "environ"] {
+        let shown = std::fs::read(format!("/proc/{server}/{file}")).unwrap();
+        database.is_not_in(&String::from_utf8_lossy(&shown));
+    }
+    let report = check(&host);
+    assert_eq!(
+        message(&report, "CHK-CFG-07"),
+        "\"ok\": \"store postgres: reachable and writable\""
+    );
+    assert!(message(&report, "CHK-OPS-01").contains("store: postgres, schema"));
+    stop(&mut host, rustix::process::Signal::TERM);
+    database.is_not_in(&log(&host));
+
+    // The wrong mode: nothing is sent.
+    let file = host.dir.join("store-url");
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o640)).unwrap();
+    let report = check(&host);
+    assert!(message(&report, "CHK-CFG-02").starts_with("\"problem\""));
+    assert!(message(&report, "CHK-CFG-07").starts_with("\"problem\""));
+    start_fails(&host, "config.secret_file_mode");
+    let output = host.run(&["user", "add", "ana"]);
+    assert!(text(&output.stderr).contains("config.secret_file_mode"));
+
+    // A database that answers nobody.
+    write_secret(&file, &database.url());
+    database.cut(false).await;
+    let report = check(&host);
+    assert_eq!(
+        message(&report, "CHK-CFG-07"),
+        "\"problem\": \"store postgres: the database did not accept a connection (store.unavailable)\""
+    );
+    assert!(message(&report, "CHK-OPS-01").starts_with("\"not_attempted\""));
+    start_fails(&host, "store.unavailable");
+
+    // A word that is no address.
+    write_secret(
+        &file,
+        &format!("mysql://ana:{}@db/studio", database.password),
+    );
+    assert!(message(&check(&host), "CHK-CFG-07").contains("config.bad_value"));
+    start_fails(&host, "config.bad_value");
+}
