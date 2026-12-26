@@ -302,7 +302,7 @@ mod tests {
             .query(&[("name", "a&disabled=true".into())]);
         assert_eq!(list.path, "/api/v1/users?name=a%26disabled%3Dtrue");
         assert!(!Request::new("error.get", &["x"]).unwrap().needs_token);
-        assert!(Request::new("port.share", &[]).is_err());
+        assert!(Request::new("repository_credential.store", &[]).is_err());
     }
 
     #[test]

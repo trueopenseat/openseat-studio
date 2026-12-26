@@ -9,14 +9,16 @@ pub mod show;
 use crate::output::{Failure, Form, Result, can_ask, confirm, say, say_json};
 use files::{Credentials, token_of_env};
 use http::{Client, Request};
-use openseat_studio_types::api::{LogSource, MAX_LIMIT, SessionView, StartSession};
+use openseat_studio_types::api::{LogSource, MAX_LIMIT, SessionView, SharePort, StartSession};
 use openseat_studio_types::audit::{AuditKind, Outcome, SubjectKind};
 use openseat_studio_types::authz::Scope;
 use openseat_studio_types::error::{Error, ErrorCode};
-use openseat_studio_types::id::{AuditEventId, SessionId, SignInSessionId, UserId};
+use openseat_studio_types::id::{AuditEventId, PortGrantId, SessionId, SignInSessionId, UserId};
 use openseat_studio_types::secret::ApiTokenId;
 use openseat_studio_types::session::{Environment, SessionState};
+use openseat_studio_types::sharing::{Audience, parse_port};
 use openseat_studio_types::time::Timestamp;
+use openseat_studio_types::units::Duration;
 use serde::de::DeserializeOwned;
 use std::io::{IsTerminal, Write};
 
@@ -94,6 +96,14 @@ fn time(text: &str) -> std::result::Result<Timestamp, String> {
     Timestamp::parse(text).map_err(|e| e.message)
 }
 
+fn port(text: &str) -> std::result::Result<u16, String> {
+    parse_port(text).map_err(|_| "a port is a number from 1 to 65535".to_owned())
+}
+
+fn duration(text: &str) -> std::result::Result<Duration, String> {
+    Duration::parse(text).ok_or_else(|| "a time looks like 30m, 8h or 7d".to_owned())
+}
+
 /// Where a list begins and how long it is.
 #[derive(clap::Args)]
 pub struct Page {
@@ -153,6 +163,9 @@ pub enum Command {
     /// Work with sessions.
     #[command(subcommand)]
     Session(Session),
+    /// See the ports of a session and share them.
+    #[command(subcommand)]
+    Port(Port),
     /// Work with API tokens.
     #[command(subcommand)]
     Token(Token),
@@ -309,6 +322,45 @@ pub enum Session {
         /// Print new lines as they come.
         #[arg(long)]
         follow: bool,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub enum Port {
+    /// List what listens in a session, and who gets in. [port.list]
+    List {
+        /// The id of the session.
+        #[arg(value_parser = SessionId::parse)]
+        session: SessionId,
+    },
+    /// Let others open a port of a session. They reach the program itself,
+    /// and whatever else listens on the port later. [port.share]
+    Share {
+        /// The id of the session.
+        #[arg(value_parser = SessionId::parse)]
+        session: SessionId,
+        /// The port.
+        #[arg(value_parser = port)]
+        port: u16,
+        /// named, signed_in or public_link. Without it: named.
+        #[arg(long, value_parser = word::<Audience>, default_value = "named")]
+        audience: Audience,
+        /// Who gets in: user:<name>, group:<name>, or the name of a user.
+        /// Can be given more than once.
+        #[arg(long = "with", value_name = "WHO")]
+        with: Vec<String>,
+        /// How long the share lasts, such as 8h.
+        #[arg(long, value_parser = duration)]
+        expires_in: Option<Duration>,
+    },
+    /// End a share. Who is connected by it is cut off. [port.unshare]
+    Unshare {
+        /// The id of the share, from the list.
+        #[arg(value_parser = PortGrantId::parse)]
+        id: PortGrantId,
+        /// Do not ask.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -522,6 +574,7 @@ pub async fn run(command: Command, options: &Options) -> Result<()> {
         }
         Command::Backend(ListBackends::List) => list(options, "backend.list", show::backends).await,
         Command::Session(command) => session(command, options).await,
+        Command::Port(command) => ports(command, options).await,
         Command::Token(Token::List { owner, page }) => {
             let members = Members::default().add("owner", owner).page(page);
             read(options, "token.list", &[], members, show::tokens).await
@@ -707,6 +760,41 @@ async fn session(command: Session, options: &Options) -> Result<()> {
                 return stream(&options.client()?, request).await;
             }
             read(options, "session.logs", &[&id], members, show::log).await
+        }
+    }
+}
+
+async fn ports(command: Port, options: &Options) -> Result<()> {
+    match command {
+        Port::List { session } => {
+            let (id, none) = (session.to_string(), Members::default());
+            read(options, "port.list", &[&id], none, show::ports).await
+        }
+        Port::Share {
+            session,
+            port,
+            audience,
+            with,
+            expires_in,
+        } => {
+            let share = SharePort {
+                audience,
+                principals: with,
+                expires_in,
+                expires_at: None,
+            };
+            let body = serde_json::to_value(share)
+                .map_err(|_| Failure::usage("the request could not be written"))?;
+            let client = options.client()?;
+            let values = [&*session.to_string(), &*port.to_string()];
+            let request = Request::new("port.share", &values)?.body(body);
+            let answer = client.ask(request).await?;
+            print(&client, &answer, options.form(), show::shared)
+        }
+        Port::Unshare { id, yes } => {
+            let id = id.to_string();
+            confirm(&format!("End the share {id}"), &[&id], yes)?;
+            act(options, "port.unshare", &id, "The share is over").await
         }
     }
 }

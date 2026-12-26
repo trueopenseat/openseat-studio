@@ -311,6 +311,7 @@ fn a_destructive_command_is_not_done_without_a_yes() {
         &["session", "force-delete", SESSION],
         &["session", "revoke-agent", SESSION],
         &["token", "revoke", "AbCdEfGh"],
+        &["port", "unshare", SESSION],
         &["user", "disable", "ada"],
         &["user", "delete", "ada"],
     ] {
@@ -329,6 +330,48 @@ fn a_destructive_command_is_not_done_without_a_yes() {
     let seen = studio.seen();
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[1].line, "DELETE /api/v1/tokens/-bCdEfGh HTTP/1.1");
+}
+
+/// The link of a share is printed once, to the one who made it.
+#[test]
+fn a_port_is_shared_and_its_link_is_shown() {
+    let link = "https://x-p8080.example.net/link/secret";
+    let answer = json!({
+        "id": SESSION, "session": SESSION, "generation": 1, "port": 8080,
+        "audience": "public_link", "created_at": "2026-01-02T03:04:05.000Z",
+        "expires_at": "2026-01-02T05:04:05.000Z", "expired": false,
+        "url": "https://x-p8080.example.net/", "public_link": link,
+    });
+    let answers = vec![(201, answer.to_string(), ""); 2];
+    let studio = Studio::with(answers);
+    let share = ["port", "share", SESSION, "8080", "--audience"];
+    let args = [&share[..], &["public_link", "--expires-in", "2h"]].concat();
+    let output = studio.run(&args);
+    assert_eq!(status(&output), 0, "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains(link));
+    let args = [
+        &share[..],
+        &["named", "--with", "bob", "--with", "group:lab"],
+    ]
+    .concat();
+    studio.run(&args);
+    let seen = studio.seen();
+    let line = format!("POST /api/v1/sessions/{SESSION}/ports/8080/grants HTTP/1.1");
+    assert_eq!(seen[0].line, line);
+    let body = |i: usize| serde_json::from_str::<Value>(&seen[i].body).unwrap();
+    assert_eq!(
+        body(0),
+        json!({"audience": "public_link", "expires_in": "2h"})
+    );
+    assert_eq!(
+        body(1),
+        json!({"audience": "named", "principals": ["bob", "group:lab"]})
+    );
+    for wrong in ["0", "65536", "080", "x"] {
+        let output = studio.run(&["port", "share", SESSION, wrong]);
+        assert_eq!(status(&output), 2);
+    }
+    assert_eq!(studio.seen().len(), 2);
 }
 
 #[test]

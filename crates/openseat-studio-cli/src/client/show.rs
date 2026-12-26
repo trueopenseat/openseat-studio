@@ -176,6 +176,66 @@ pub fn log(log: &LogView) -> String {
     lines.join("\n")
 }
 
+/// Who gets in by a share, until when.
+fn share(g: &GrantView) -> String {
+    let mut text = word(&g.audience);
+    if !g.principals.is_empty() {
+        let who = g.principals.iter().map(|p| match &p.name {
+            Some(name) if word(&p.principal).starts_with("user:") => format!("user:{name}"),
+            _ => word(&p.principal),
+        });
+        text.push_str(&format!(" ({})", who.collect::<Vec<_>>().join(", ")));
+    }
+    match g.expires_at {
+        Some(at) if g.expired => text.push_str(&format!(", expired at {at}")),
+        Some(at) => text.push_str(&format!(", until {at}")),
+        None => text.push_str(", until the session stops"),
+    }
+    text
+}
+
+pub fn ports(view: &PortsView) -> String {
+    let mut rows = Vec::new();
+    for p in &view.ports {
+        let name = p.path.clone().unwrap_or_else(|| opt(p.port));
+        let why = p.reason.map(|r| r.text().to_owned());
+        let address = p.url.clone().or(why).unwrap_or_default();
+        rows.push(vec![name, word(&p.audience), address, String::new()]);
+        for g in &p.grants {
+            let id = g.id.to_string();
+            rows.push(vec![String::new(), String::new(), share(g), id]);
+        }
+    }
+    let mut text = if rows.is_empty() {
+        "Nothing listens in the session.".to_owned()
+    } else {
+        table(&["PORT", "OPEN TO", "ADDRESS OR SHARE", "SHARE ID"], &rows)
+    };
+    if view.stale {
+        text.push_str(&format!(
+            "\nwarning: this is the state of {}. The session has said nothing since.",
+            view.reported_at
+        ));
+    }
+    text
+}
+
+pub fn shared(s: &SharedPort) -> String {
+    let mut text = facts(&[
+        ("share", s.grant.id.to_string()),
+        ("port", s.grant.port.to_string()),
+        ("open to", share(&s.grant)),
+        ("address", s.url.clone()),
+    ]);
+    if let Some(link) = &s.public_link {
+        text.push_str(&format!(
+            "\npublic link: {}\nWhoever has the link gets in. It is shown this once.",
+            clean(link.expose())
+        ));
+    }
+    text
+}
+
 pub fn tokens(list: &List<TokenView>) -> String {
     let headers = ["ID", "LABEL", "SCOPES", "EXPIRES", "LAST USED", "REVOKED"];
     page(list, &headers, |t| {
@@ -379,6 +439,46 @@ pub fn entry(entry: &ErrorEntry) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_share_says_who_gets_in_and_until_when() {
+        let user = "01920000-0000-7000-8000-000000000002";
+        let grant = |more: Value| {
+            let mut all = json!({
+                "id": "01920000-0000-7000-8000-000000000003",
+                "session": "01920000-0000-7000-8000-000000000001", "generation": 1,
+                "port": 8080, "audience": "named", "created_at": "2026-01-02T03:04:05.000Z",
+                "expires_at": null, "expired": false,
+            });
+            let all_of = all.as_object_mut().unwrap();
+            all_of.extend(more.as_object().unwrap().clone());
+            all
+        };
+        let named = grant(json!({"principals": [
+            {"principal": format!("user:{user}"), "name": "bob"},
+            {"principal": "group:lab", "name": "lab"}]}));
+        let link = grant(json!({"audience": "public_link", "expired": true,
+            "expires_at": "2026-01-02T05:04:05.000Z"}));
+        let view = json!({
+            "reported_at": "2026-01-02T03:04:05.000Z", "stale": true, "ceiling": "named",
+            "ports": [
+                {"port": 8080, "shareable": true, "audience": "named",
+                 "url": "https://x-p8080.example.net/", "grants": [named, link]},
+                {"path": "/run/a.sock", "shareable": false, "reason": "unix_socket",
+                 "audience": "owner", "grants": []},
+            ],
+        });
+        let shown = ports(&serde_json::from_value(view).unwrap());
+        for part in [
+            "https://x-p8080.example.net/",
+            "named (user:bob, group:lab), until the session stops",
+            "public_link, expired at 2026-01-02T05:04:05.000Z",
+            "only TCP ports can be shared",
+            "warning: this is the state of 2026-01-02T03:04:05.000Z",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+    }
 
     #[test]
     fn a_session_tells_its_warnings() {
