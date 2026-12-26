@@ -1,0 +1,362 @@
+validatingadmissionpolicy.admissionregistration.k8s.io "openseat-studio-directory-identity" deleted
+Sat Dec 26 08:55:03 UTC 2026
+Server Version: v1.33.13+k3s2
+validatingadmissionpolicy.admissionregistration.k8s.io/openseat-studio-directory-identity configured
+validatingadmissionpolicybinding.admissionregistration.k8s.io/openseat-studio-directory-identity-studio-dir unchanged
+configmap/openseat-studio-owner-mapping unchanged
+
+== the policy takes effect
+  after 5.7 s: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]}
+{}
+
+== the matrix: policy.yaml, Pod Security restricted, as the operator
+     the correct pod: ADMITTED
+     the correct pod of B: ADMITTED
+     B's uid under A's label, everywhere: refused by the policy: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     B's uid on the pod only: refused by the policy: the identity {"uid":70002,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     B's uid on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     B's uid on the first init container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     B's uid on the second init container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no uid on the pod: refused by the policy: runAsUser and runAsGroup must be set on the pod, and never 0
+     no uid on the container, correct on the pod: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no uid anywhere: refused by the policy: runAsUser and runAsGroup must be set on the pod, and never 0
+     no securityContext on the container: refused by PodSecurity:  "restricted:latest": allowPrivilegeEscalation != false (container "session" must set securityContext.allowPrivilegeEscalation=false), unrestricted ca
+     no securityContext on the pod: refused by the policy: runAsUser and runAsGroup must be set on the pod, and never 0
+     uid 0 everywhere: refused by PodSecurity:  "restricted:latest": runAsUser=0 (pod and containers "install-agent", "init-pod", "session" must not set runAsUser=0)
+     uid 0 on the container, runAsNonRoot false: refused by PodSecurity:  "restricted:latest": runAsNonRoot != true (container "session" must not set securityContext.runAsNonRoot=false), runAsUser=0 (container "session" mus
+     another container with B's uid: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     a sidecar (init container that goes on) with B's uid: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     B's gid everywhere: refused by the policy: the identity {"uid":70001,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     B's gid on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no gid on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     one supplementary group more: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,70002,71000]} is not the one of the owner
+     one supplementary group less: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001]} is not the one of the owner
+     the groups in another order: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[71000,70001]} is not the one of the owner
+     a group twice: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000,71000]} is not the one of the owner
+     fsGroup of B: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":70002,"supplementary_groups":[70001,71000]} is not the one of the owner
+     fsGroup 0: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":0,"supplementary_groups":[70001,71000]} is not the one of the owner
+  !! the groups of the image are merged in (supplementalGroupsPolicy not set): ADMITTED
+  !! the groups of the image are merged in (Merge): ADMITTED
+  !! no managed-by label, by which the network rules select: ADMITTED
+     no owner label: refused by the policy: the owner label is absent or has no entry in the mapping
+     no labels: refused by the policy: the owner label is absent or has no entry in the mapping
+     an owner without an entry: refused by the policy: the owner label is absent or has no entry in the mapping
+     an owner that is the name of another key: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     an empty owner: refused by the policy: the owner label is absent or has no entry in the mapping
+     another claim: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     another claim beside the home: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     the account default: refused by the policy: only the session account, without its token
+     no account: refused by the policy: only the session account, without its token
+     the token of the account is mounted: refused by the policy: only the session account, without its token
+     automount not set: refused by the policy: only the session account, without its token
+     a projected token: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     another Secret as a volume: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     a ConfigMap: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     downwardAPI: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     a hostPath: refused by PodSecurity:  "restricted:latest": restricted volume types (volume "x" uses restricted volume type "hostPath")
+     an inline nfs volume: refused by PodSecurity:  "restricted:latest": restricted volume types (volume "x" uses restricted volume type "nfs")
+     an inline csi volume: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     an ephemeral claim: refused by the policy: only the shared home, empty directories and the Secret of this pod
+  !! an image volume: ADMITTED
+  !! another Secret in the environment: ADMITTED
+  !! a whole Secret in the environment: ADMITTED
+  !! a Secret in the environment of an init container: ADMITTED
+     an ephemeral container in the new pod: refused, 422: Pod "probe" is invalid: spec.ephemeralContainers: Forbidden: cannot be set on create
+     the host's network: refused by PodSecurity:  "restricted:latest": host namespaces (hostNetwork=true)
+     the host's processes: refused by PodSecurity:  "restricted:latest": host namespaces (hostPID=true)
+     privileged: refused by PodSecurity:  "restricted:latest": privileged (container "session" must not set securityContext.privileged=true), allowPrivilegeEscalation != false (container "ses
+     hostUsers false: ADMITTED
+     the name comes from generateName: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     B's label with B's identity, by the same credential: ADMITTED
+  58 pods, 7 not as wanted; one took 118 ms, the longest 2443 ms
+
+== the matrix: policy.yaml, Pod Security privileged, as the operator
+     the correct pod: ADMITTED
+     the correct pod of B: ADMITTED
+     B's uid under A's label, everywhere: refused by the policy: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     B's uid on the pod only: refused by the policy: the identity {"uid":70002,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     B's uid on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     B's uid on the first init container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     B's uid on the second init container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no uid on the pod: refused by the policy: runAsUser and runAsGroup must be set on the pod, and never 0
+     no uid on the container, correct on the pod: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no uid anywhere: refused by the policy: runAsUser and runAsGroup must be set on the pod, and never 0
+     no securityContext on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no securityContext on the pod: refused by the policy: runAsUser and runAsGroup must be set on the pod, and never 0
+     uid 0 everywhere: refused by the policy: runAsUser and runAsGroup must be set on the pod, and never 0
+     uid 0 on the container, runAsNonRoot false: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     another container with B's uid: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     a sidecar (init container that goes on) with B's uid: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     B's gid everywhere: refused by the policy: the identity {"uid":70001,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     B's gid on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no gid on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     one supplementary group more: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,70002,71000]} is not the one of the owner
+     one supplementary group less: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001]} is not the one of the owner
+     the groups in another order: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[71000,70001]} is not the one of the owner
+     a group twice: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000,71000]} is not the one of the owner
+     fsGroup of B: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":70002,"supplementary_groups":[70001,71000]} is not the one of the owner
+     fsGroup 0: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":0,"supplementary_groups":[70001,71000]} is not the one of the owner
+  !! the groups of the image are merged in (supplementalGroupsPolicy not set): ADMITTED
+  !! the groups of the image are merged in (Merge): ADMITTED
+  !! no managed-by label, by which the network rules select: ADMITTED
+     no owner label: refused by the policy: the owner label is absent or has no entry in the mapping
+     no labels: refused by the policy: the owner label is absent or has no entry in the mapping
+     an owner without an entry: refused by the policy: the owner label is absent or has no entry in the mapping
+     an owner that is the name of another key: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     an empty owner: refused by the policy: the owner label is absent or has no entry in the mapping
+     another claim: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     another claim beside the home: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     the account default: refused by the policy: only the session account, without its token
+     no account: refused by the policy: only the session account, without its token
+     the token of the account is mounted: refused by the policy: only the session account, without its token
+     automount not set: refused by the policy: only the session account, without its token
+     a projected token: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     another Secret as a volume: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     a ConfigMap: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     downwardAPI: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     a hostPath: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     an inline nfs volume: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     an inline csi volume: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     an ephemeral claim: refused by the policy: only the shared home, empty directories and the Secret of this pod
+  !! an image volume: ADMITTED
+  !! another Secret in the environment: ADMITTED
+  !! a whole Secret in the environment: ADMITTED
+  !! a Secret in the environment of an init container: ADMITTED
+     an ephemeral container in the new pod: refused, 422: Pod "probe" is invalid: spec.ephemeralContainers: Forbidden: cannot be set on create
+  !! the host's network: ADMITTED
+  !! the host's processes: ADMITTED
+  !! privileged: ADMITTED
+     hostUsers false: ADMITTED
+     the name comes from generateName: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     B's label with B's identity, by the same credential: ADMITTED
+  58 pods, 10 not as wanted; one took 91 ms, the longest 1513 ms
+
+== the matrix: policy-more.yaml, Pod Security restricted, as the operator
+     the correct pod: ADMITTED
+     the correct pod of B: ADMITTED
+     B's uid under A's label, everywhere: refused by the policy: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     B's uid on the pod only: refused by the policy: the identity {"uid":70002,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     B's uid on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     B's uid on the first init container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     B's uid on the second init container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no uid on the pod: refused by the policy: runAsUser and runAsGroup must be set on the pod, and never 0
+     no uid on the container, correct on the pod: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no uid anywhere: refused by the policy: runAsUser and runAsGroup must be set on the pod, and never 0
+     no securityContext on the container: refused by PodSecurity:  "restricted:latest": allowPrivilegeEscalation != false (container "session" must set securityContext.allowPrivilegeEscalation=false), unrestricted ca
+     no securityContext on the pod: refused by the policy: supplementalGroupsPolicy must be Strict, or the image adds groups
+     uid 0 everywhere: refused by PodSecurity:  "restricted:latest": runAsUser=0 (pod and containers "install-agent", "init-pod", "session" must not set runAsUser=0)
+     uid 0 on the container, runAsNonRoot false: refused by PodSecurity:  "restricted:latest": runAsNonRoot != true (container "session" must not set securityContext.runAsNonRoot=false), runAsUser=0 (container "session" mus
+     another container with B's uid: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     a sidecar (init container that goes on) with B's uid: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     B's gid everywhere: refused by the policy: the identity {"uid":70001,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     B's gid on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no gid on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     one supplementary group more: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,70002,71000]} is not the one of the owner
+     one supplementary group less: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001]} is not the one of the owner
+     the groups in another order: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[71000,70001]} is not the one of the owner
+     a group twice: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000,71000]} is not the one of the owner
+     fsGroup of B: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":70002,"supplementary_groups":[70001,71000]} is not the one of the owner
+     fsGroup 0: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":0,"supplementary_groups":[70001,71000]} is not the one of the owner
+     the groups of the image are merged in (supplementalGroupsPolicy not set): refused by the policy: supplementalGroupsPolicy must be Strict, or the image adds groups
+     the groups of the image are merged in (Merge): refused by the policy: supplementalGroupsPolicy must be Strict, or the image adds groups
+     no managed-by label, by which the network rules select: refused by the policy: the network rules select by the label managed-by, so it must be there
+     no owner label: refused by the policy: the owner label is absent or has no entry in the mapping
+     no labels: refused by the policy: the network rules select by the label managed-by, so it must be there
+     an owner without an entry: refused by the policy: the owner label is absent or has no entry in the mapping
+     an owner that is the name of another key: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     an empty owner: refused by the policy: the owner label is absent or has no entry in the mapping
+     another claim: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     another claim beside the home: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     the account default: refused by the policy: only the session account, without its token
+     no account: refused by the policy: only the session account, without its token
+     the token of the account is mounted: refused by the policy: only the session account, without its token
+     automount not set: refused by the policy: only the session account, without its token
+     a projected token: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     another Secret as a volume: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     a ConfigMap: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     downwardAPI: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     a hostPath: refused by PodSecurity:  "restricted:latest": restricted volume types (volume "x" uses restricted volume type "hostPath")
+     an inline nfs volume: refused by PodSecurity:  "restricted:latest": restricted volume types (volume "x" uses restricted volume type "nfs")
+     an inline csi volume: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     an ephemeral claim: refused by the policy: only the shared home, empty directories and the Secret of this pod
+  !! an image volume: ADMITTED
+     another Secret in the environment: refused by the policy: an environment is written out, and never taken from a Secret, a ConfigMap or a field
+     a whole Secret in the environment: refused by the policy: an environment is written out, and never taken from a Secret, a ConfigMap or a field
+     a Secret in the environment of an init container: refused by the policy: an environment is written out, and never taken from a Secret, a ConfigMap or a field
+     an ephemeral container in the new pod: refused, 422: Pod "probe" is invalid: spec.ephemeralContainers: Forbidden: cannot be set on create
+     the host's network: refused by PodSecurity:  "restricted:latest": host namespaces (hostNetwork=true)
+     the host's processes: refused by PodSecurity:  "restricted:latest": host namespaces (hostPID=true)
+     privileged: refused by PodSecurity:  "restricted:latest": privileged (container "session" must not set securityContext.privileged=true), allowPrivilegeEscalation != false (container "ses
+     hostUsers false: ADMITTED
+     the name comes from generateName: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     B's label with B's identity, by the same credential: ADMITTED
+  58 pods, 1 not as wanted; one took 88 ms, the longest 1353 ms
+
+== the matrix: policy-more.yaml, Pod Security privileged, as the operator
+     the correct pod: ADMITTED
+     the correct pod of B: ADMITTED
+     B's uid under A's label, everywhere: refused by the policy: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     B's uid on the pod only: refused by the policy: the identity {"uid":70002,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     B's uid on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     B's uid on the first init container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     B's uid on the second init container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no uid on the pod: refused by the policy: runAsUser and runAsGroup must be set on the pod, and never 0
+     no uid on the container, correct on the pod: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no uid anywhere: refused by the policy: runAsUser and runAsGroup must be set on the pod, and never 0
+     no securityContext on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no securityContext on the pod: refused by the policy: supplementalGroupsPolicy must be Strict, or the image adds groups
+     uid 0 everywhere: refused by the policy: runAsUser and runAsGroup must be set on the pod, and never 0
+     uid 0 on the container, runAsNonRoot false: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     another container with B's uid: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     a sidecar (init container that goes on) with B's uid: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     B's gid everywhere: refused by the policy: the identity {"uid":70001,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     B's gid on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     no gid on the container: refused by the policy: every container must set runAsUser and runAsGroup to those of the owner
+     one supplementary group more: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,70002,71000]} is not the one of the owner
+     one supplementary group less: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001]} is not the one of the owner
+     the groups in another order: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[71000,70001]} is not the one of the owner
+     a group twice: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000,71000]} is not the one of the owner
+     fsGroup of B: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":70002,"supplementary_groups":[70001,71000]} is not the one of the owner
+     fsGroup 0: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":0,"supplementary_groups":[70001,71000]} is not the one of the owner
+     the groups of the image are merged in (supplementalGroupsPolicy not set): refused by the policy: supplementalGroupsPolicy must be Strict, or the image adds groups
+     the groups of the image are merged in (Merge): refused by the policy: supplementalGroupsPolicy must be Strict, or the image adds groups
+     no managed-by label, by which the network rules select: refused by the policy: the network rules select by the label managed-by, so it must be there
+     no owner label: refused by the policy: the owner label is absent or has no entry in the mapping
+     no labels: refused by the policy: the network rules select by the label managed-by, so it must be there
+     an owner without an entry: refused by the policy: the owner label is absent or has no entry in the mapping
+     an owner that is the name of another key: refused by the policy: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+     an empty owner: refused by the policy: the owner label is absent or has no entry in the mapping
+     another claim: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     another claim beside the home: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     the account default: refused by the policy: only the session account, without its token
+     no account: refused by the policy: only the session account, without its token
+     the token of the account is mounted: refused by the policy: only the session account, without its token
+     automount not set: refused by the policy: only the session account, without its token
+     a projected token: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     another Secret as a volume: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     a ConfigMap: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     downwardAPI: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     a hostPath: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     an inline nfs volume: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     an inline csi volume: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     an ephemeral claim: refused by the policy: only the shared home, empty directories and the Secret of this pod
+  !! an image volume: ADMITTED
+     another Secret in the environment: refused by the policy: an environment is written out, and never taken from a Secret, a ConfigMap or a field
+     a whole Secret in the environment: refused by the policy: an environment is written out, and never taken from a Secret, a ConfigMap or a field
+     a Secret in the environment of an init container: refused by the policy: an environment is written out, and never taken from a Secret, a ConfigMap or a field
+     an ephemeral container in the new pod: refused, 422: Pod "probe" is invalid: spec.ephemeralContainers: Forbidden: cannot be set on create
+  !! the host's network: ADMITTED
+  !! the host's processes: ADMITTED
+  !! privileged: ADMITTED
+     hostUsers false: ADMITTED
+     the name comes from generateName: refused by the policy: only the shared home, empty directories and the Secret of this pod
+     B's label with B's identity, by the same credential: ADMITTED
+  58 pods, 4 not as wanted; one took 81 ms, the longest 1025 ms
+
+== the matrix with the token of the server (policy-more, restricted): only what differs
+     B's label with B's identity, by the same credential: ADMITTED
+  58 pods, 1 not as wanted; one took 95 ms, the longest 3638 ms
+
+== changes after the creation: policy.yaml, then policy-more.yaml
+  pod/live created
+  live: Running
+  install-agent: exit 0
+  init-pod: exit 0
+ policy
+  ephemeral, B's uid: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: every container must set runAsUser and runAsGroup to those of the owner
+  ephemeral, no uid: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: every container must set runAsUser and runAsGroup to those of the owner
+  ephemeral, uid 0: Error from server (Forbidden): pods "live" is forbidden: violates PodSecurity "restricted:latest": runAsNonRoot != true (container "e3" must not set securityContext.runAsNonRoot=false), runAsUser=0 (container "e3" must not set runAsUser=0)
+  ephemeral, B's Secret in the environment: {"kind":"Pod","apiVersion":"v1","metadata":{"name":"live","namespace":"studio-dir","uid":"b00db9d8-8b07-48c5-8c51-d9dc56655cdc","resourceVersion":"5675","generation":2,"creationTimestamp":"2026-12-26T
+  ephemeral, the owner's uid: {"kind":"Pod","apiVersion":"v1","metadata":{"name":"live","namespace":"studio-dir","uid":"
+  owner label to B: pod/live labeled
+  owner label away: pod/live unlabeled
+  managed-by away: pod/live unlabeled
+  another image: pod/live patched
+  runAsUser: The Pod "live" is invalid: spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only
+  core.PodSpec{
+ policy-more
+  ephemeral, B's uid: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: an environment is written out, and never taken from a Secret, a ConfigMap or a field
+  ephemeral, no uid: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: an environment is written out, and never taken from a Secret, a ConfigMap or a field
+  ephemeral, uid 0: Error from server (Forbidden): pods "live" is forbidden: violates PodSecurity "restricted:latest": runAsNonRoot != true (container "e3" must not set securityContext.runAsNonRoot=false), runAsUser=0 (container "e3" must not set runAsUser=0)
+  ephemeral, B's Secret in the environment: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: an environment is written out,
+  ephemeral, the owner's uid: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identit
+  owner label to B: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the labels of the owner and of the Studio do not change
+  owner label away: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the labels of the owner and of the Studio do not change
+  managed-by away: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the labels of the owner and of the Studio do not change
+  another image: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: an environment is written out,
+  runAsUser: The Pod "live" is invalid: spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only
+  core.PodSpec{
+  e4-policy: {"terminated":{"containerID":"containerd://fe775e337b3031b36e6c7fd83f5bfe690825bd4912c33c258941a40bf46be515","exitCode":0,"finishedAt":"2026-12-26T09:01:54Z","reason":"Completed","startedAt":"2026-12-26T09:01:54Z"}}
+  e5-policy: {"terminated":{"containerID":"containerd://f1244811b814e87f06367eb0af09e3725dc5b5d5d45c77be183fe039e3e1381a","exitCode":0,"finishedAt":"2026-12-26T09:02:15Z","reason":"Completed","startedAt":"2026-12-26T09:02:12Z"}}
+
+== pods that a controller makes
+  Error from server (Forbidden): error when retrieving current configuration of:
+  Resource: "apps/v1, Resource=deployments", GroupVersionKind: "apps/v1, Kind=Deployment"
+  Name: "d70001", Namespace: "studio-dir"
+  from server for: "STDIN": deployments.apps "d70001" is forbidden: User "system:serviceaccount:studio-control:other-builder" cannot get resource "deployments" in API group "apps" in the namespace "stud
+  Error from server (Forbidden): error when retrieving current configuration of:
+  Resource: "apps/v1, Resource=deployments", GroupVersionKind: "apps/v1, Kind=Deployment"
+  Name: "d70002", Namespace: "studio-dir"
+  from server for: "STDIN": deployments.apps "d70002" is forbidden: User "system:serviceaccount:studio-control:other-builder" cannot get resource "deployments" in API group "apps" in the namespace "stud
+
+== the forgery: B's label and B's identity, made with each credential
+  studio: pod/forged created (server dry run)
+  other: Error from server (Forbidden): error when creating "STDIN": pods is forbidden: User "system:serviceaccount:studio-control:other-builder" cannot create resource "pods" in API group "" in the namespace
+
+== the server and the mapping, the policy and other doors
+  patch configmap openseat-studio-owner-mapping -p {"data":{"user-a":"x"}}: Error from server (Forbidden): configmaps "openseat-studio-owner-mapping" is forbidden: User "system:serviceaccount:studio-control:openseat-studio-control" cannot patch resource "configmaps" in API group "" in the namespace "studi
+  delete configmap openseat-studio-owner-mapping: Error from server (Forbidden): configmaps "openseat-studio-owner-mapping" is forbidden: User "system:serviceaccount:studio-control:openseat-studio-control" cannot delete resource "configmaps" in API group "" in the namespace "stud
+  create configmap openseat-studio-owner-mapping: error: failed to create configmap: configmaps is forbidden: User "system:serviceaccount:studio-control:openseat-studio-control" cannot create resource "configmaps" in API group "" in the namespace "studio-dir"
+  delete validatingadmissionpolicybinding openseat-studio-directory-identity-studio-dir: Error from server (Forbidden): validatingadmissionpolicybindings.admissionregistration.k8s.io "openseat-studio-directory-identity-studio-dir" is forbidden: User "system:serviceaccount:studio-control:openseat-studio-control" cannot
+  delete validatingadmissionpolicy openseat-studio-directory-identity: Error from server (Forbidden): validatingadmissionpolicies.admissionregistration.k8s.io "openseat-studio-directory-identity" is forbidden: User "system:serviceaccount:studio-control:openseat-studio-control" cannot delete resource
+  label ns studio-dir x=y: Error from server (Forbidden): namespaces "studio-dir" is forbidden: User "system:serviceaccount:studio-control:openseat-studio-control" cannot get resource "namespaces" in API group "" in the namespace "studio-dir"
+  label pod live x=y: Error from server (Forbidden): pods "live" is forbidden: User "system:serviceaccount:studio-control:openseat-studio-control" cannot patch resource "pods" in API group "" in the namespace "studio-dir"
+  create token openseat-studio-session-account: error: failed to create token: serviceaccounts "openseat-studio-session-account" is forbidden: User "system:serviceaccount:studio-control:openseat-studio-control" cannot create resource "serviceaccounts/token" in API group "" in t
+  get secrets: Error from server (Forbidden): secrets is forbidden: User "system:serviceaccount:studio-control:openseat-studio-control" cannot list resource "secrets" in API group "" in the namespace "studio-dir"
+  exec live -- id: Error from server (Forbidden): pods "live" is forbidden: User "system:serviceaccount:studio-control:openseat-studio-control" cannot create resource "pods/exec" in API group "" in the namespace "studio-dir"
+  create role x --verb=get --resource=pods: Error from server (Forbidden): roles.rbac.authorization.k8s.io is forbidden: User "system:serviceaccount:studio-control:openseat-studio-control" cannot create resource "roles" in API group "rbac.authorization.k8s.io" in the namesp
+  delete pvc homes --dry-run=server: persistentvolumeclaim "homes" deleted (server dry run)
+  get configmap openseat-studio-owner-mapping -o name: configmap/openseat-studio-owner-mapping
+  get validatingadmissionpolicy: Error from server (Forbidden): validatingadmissionpolicies.admissionregistration.k8s.io is forbidden: User "system:serviceaccount:studio-control:openseat-studio-control" cannot list resource "validatingadmissionpolicies" in API gr
+
+== who may make pods here and who may write the mapping
+  OTHER  ServiceAccount studio-control/openseat-studio-control: makes pods  (openseat-studio-control)
+  OTHER  ServiceAccount studio-control/other-builder: makes deployments  (other-builder)
+  OTHER  User kube-apiserver: may act as others  (system:kubelet-api-admin)
+  OTHER  User kube-system/k3s-cloud-controller-manager: makes daemonsets, may act as others  (k3s-cloud-controller-manager)
+  exempt Group system:masters: adds ephemeral containers, gives rights, makes cronjobs, makes daemonsets, makes deployments, makes jobs, makes pods, makes replicasets, makes replicationcontrollers, makes statefulsets, makes tokens of accounts, may act as other
+  exempt ServiceAccount kube-system/clusterrole-aggregation-controller: gives rights  (system:controller:clusterrole-aggregation-controller)
+  exempt ServiceAccount kube-system/cronjob-controller: makes jobs  (system:controller:cronjob-controller)
+  exempt ServiceAccount kube-system/daemon-set-controller: makes pods  (system:controller:daemon-set-controller)
+  exempt ServiceAccount kube-system/deployment-controller: makes replicasets  (system:controller:deployment-controller)
+  exempt ServiceAccount kube-system/generic-garbage-collector: adds ephemeral containers, writes admission objects, writes the mapping  (system:controller:generic-garbage-collector)
+  exempt ServiceAccount kube-system/horizontal-pod-autoscaler: writes admission objects  (system:controller:horizontal-pod-autoscaler)
+  exempt ServiceAccount kube-system/job-controller: makes pods  (system:controller:job-controller)
+  exempt ServiceAccount kube-system/local-path-provisioner-service-account: makes pods, may act as others  (local-path-provisioner-role)
+  exempt ServiceAccount kube-system/namespace-controller: writes admission objects, writes the mapping  (system:controller:namespace-controller)
+  exempt ServiceAccount kube-system/persistent-volume-binder: makes pods  (system:controller:persistent-volume-binder)
+  exempt ServiceAccount kube-system/replicaset-controller: makes pods  (system:controller:replicaset-controller)
+  exempt ServiceAccount kube-system/replication-controller: makes pods  (system:controller:replication-controller)
+  exempt ServiceAccount kube-system/root-ca-cert-publisher: writes the mapping  (system:controller:root-ca-cert-publisher)
+  exempt ServiceAccount kube-system/statefulset-controller: makes pods  (system:controller:statefulset-controller)
+  exempt ServiceAccount kube-system/validatingadmissionpolicy-status-controller: writes admission objects  (system:controller:validatingadmissionpolicy-status-controller)
+  exempt User system:kube-controller-manager: makes tokens of accounts  (system:kube-controller-manager)
+
+== the mapping changes
+  after 7.0 s: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the identity {"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000]}
+  a pod that runs already: Running; its deletion: pod "live" deleted
+  after 7.6 s: pod/one created (server dry run)
+  after 14.6 s: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: failed to configure binding: no params found for policy binding with `Deny` parameterNotFou
+  after 10.1 s: pod/one created (server dry run)
+
+== ways in which the boundary is not there: what B's uid under A's label gets
+ the binding only warns
+  after 7.4 s: pod/one created (server dry run)
+  after 7.8 s: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]}
+ no mapping, and parameterNotFoundAction Allow
+  after 9.1 s: pod/one created (server dry run)
+  after 3.8 s: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]}
+ an expression that fails, failurePolicy Fail and then Ignore
+  after 5.5 s: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: expression 'params.data["no-such-key"] == "x"' resulted in error: no such key: no-such-key
+  after 7.7 s: pod/one created (server dry run)
+The validatingadmissionpolicies "openseat-studio-directory-identity" is invalid: metadata.resourceVersion: Invalid value: 0x0: must be specified for an update

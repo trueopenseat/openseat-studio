@@ -1,0 +1,66 @@
+# The policy of policy.yaml with what the experiment found missing: updates of
+# a pod, Secrets that reach a container without a volume, the groups that an
+# image adds, and the label by which the network rules select.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: openseat-studio-directory-identity}
+spec:
+  failurePolicy: Fail
+  paramKind: {apiVersion: v1, kind: ConfigMap}
+  matchConstraints:
+    resourceRules:
+    - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods]}
+    - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods/ephemeralcontainers]}
+  variables:
+  - name: owner
+    expression: "'studio.openseat.eu/owner' in object.metadata.?labels.orValue({}) ? object.metadata.labels['studio.openseat.eu/owner'] : ''"
+  - name: entry
+    expression: "variables.owner in params.?data.orValue({}) ? params.data[variables.owner] : ''"
+  # The values and not the securityContext itself: an optional that is kept in a
+  # variable reads as absent, and nothing warns of it.
+  - name: uid
+    expression: "object.spec.?securityContext.?runAsUser.orValue(0)"
+  - name: gid
+    expression: "object.spec.?securityContext.?runAsGroup.orValue(0)"
+  - name: groups
+    expression: "object.spec.?securityContext.?supplementalGroups.orValue([])"
+  - name: boxes
+    expression: >-
+      object.spec.containers.map(c, [c.?securityContext.?runAsUser.orValue(0), c.?securityContext.?runAsGroup.orValue(0)])
+      + object.spec.?initContainers.orValue([]).map(c, [c.?securityContext.?runAsUser.orValue(0), c.?securityContext.?runAsGroup.orValue(0)])
+      + object.spec.?ephemeralContainers.orValue([]).map(c, [c.?securityContext.?runAsUser.orValue(0), c.?securityContext.?runAsGroup.orValue(0)])
+  - name: text
+    expression: >-
+      '{"uid":' + string(variables.uid) + ',"gid":' + string(variables.gid)
+      + ',"fs_group":' + (object.spec.?securityContext.?fsGroup.hasValue() ? string(object.spec.securityContext.fsGroup) : 'null')
+      + ',"supplementary_groups":[' + variables.groups.map(g, string(g)).join(',') + ']}'
+  - name: plain
+    expression: >-
+      object.spec.containers.all(c, !has(c.envFrom) && c.?env.orValue([]).all(e, !has(e.valueFrom)))
+      && object.spec.?initContainers.orValue([]).all(c, !has(c.envFrom) && c.?env.orValue([]).all(e, !has(e.valueFrom)))
+      && object.spec.?ephemeralContainers.orValue([]).all(c, !has(c.envFrom) && c.?env.orValue([]).all(e, !has(e.valueFrom)))
+  validations:
+  - expression: "request.operation != 'UPDATE' || (variables.owner == oldObject.metadata.?labels['studio.openseat.eu/owner'].orValue('') && object.metadata.?labels['studio.openseat.eu/managed-by'].orValue('') == oldObject.metadata.?labels['studio.openseat.eu/managed-by'].orValue(''))"
+    message: the labels of the owner and of the Studio do not change
+  - expression: "object.metadata.?labels['studio.openseat.eu/managed-by'].orValue('') == 'openseat-studio'"
+    message: the network rules select by the label managed-by, so it must be there
+  - expression: "object.spec.?securityContext.?supplementalGroupsPolicy.orValue('') == 'Strict'"
+    message: supplementalGroupsPolicy must be Strict, or the image adds groups
+  - expression: "variables.plain"
+    message: an environment is written out, and never taken from a Secret, a ConfigMap or a field
+  - expression: "variables.owner != '' && variables.entry != ''"
+    message: the owner label is absent or has no entry in the mapping
+  - expression: "variables.uid > 0 && variables.gid > 0"
+    message: runAsUser and runAsGroup must be set on the pod, and never 0
+  - expression: "variables.groups.isSorted() && variables.text == variables.entry"
+    messageExpression: "'the identity ' + variables.text + ' is not the one of the owner'"
+    message: the identity is not the one of the owner
+  - expression: "variables.boxes.all(b, b == [variables.uid, variables.gid])"
+    message: every container must set runAsUser and runAsGroup to those of the owner
+  - expression: "object.spec.?serviceAccountName.orValue('') == 'openseat-studio-session-account' && object.spec.?automountServiceAccountToken.orValue(true) == false"
+    message: only the session account, without its token
+  - expression: >-
+      object.spec.?volumes.orValue([]).all(v, has(v.emptyDir)
+      || (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == params.data['shared-home-claim'])
+      || (has(v.secret) && v.secret.?secretName.orValue('') == object.metadata.name + '-bootstrap'))
+    message: only the shared home, empty directories and the Secret of this pod

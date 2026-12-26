@@ -1,0 +1,27 @@
+Sat Dec 26 09:52:43 UTC 2026
+Server Version: v1.33.13+k3s2
+ after a start of the API server
+  the entry changes; not the one: after 0.7 s
+  it is right again; ADMITTED: after 0.4 s
+  the mapping is deleted; no params found: after 0.4 s
+  it is back; ADMITTED: after 0.4 s
+ after the binding was deleted and made again
+  the entry changes; not the one: NOT after 40 s: ADMITTED
+  it is right again; ADMITTED: after 0.9 s
+  the mapping is deleted; no params found: NOT after 40 s: ADMITTED
+  it is back; ADMITTED: after 0.7 s
+ after the policy was deleted and made again
+  the entry changes; not the one: NOT after 40 s: ADMITTED
+  it is right again; ADMITTED: after 0.4 s
+  the mapping is deleted; no params found: NOT after 40 s: ADMITTED
+  it is back; ADMITTED: after 0.5 s
+ five minutes later
+  the entry changes; not the one: NOT after 40 s: ADMITTED
+  it is right again; ADMITTED: after 1.2 s
+  the mapping is deleted; no params found: NOT after 40 s: ADMITTED
+  it is back; ADMITTED: after 4.1 s
+ after a start of the API server
+  the entry changes; not the one: after 3.7 s
+  it is right again; ADMITTED: after 3.4 s
+  the mapping is deleted; no params found: after 0.7 s
+  it is back; ADMITTED: after 0.5 s

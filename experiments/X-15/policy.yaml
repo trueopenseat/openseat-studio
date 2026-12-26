@@ -1,0 +1,73 @@
+# The admission policy of the directory mode, its binding for one namespace and
+# a mapping with two users. The first form, "literal", judges what the design
+# lists. policy-more.yaml adds the rules that this experiment found missing.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: openseat-studio-directory-identity}
+spec:
+  failurePolicy: Fail
+  paramKind: {apiVersion: v1, kind: ConfigMap}
+  matchConstraints:
+    resourceRules:
+    - {apiGroups: [""], apiVersions: [v1], operations: [CREATE], resources: [pods]}
+    - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods/ephemeralcontainers]}
+  variables:
+  - name: owner
+    expression: "'studio.openseat.eu/owner' in object.metadata.?labels.orValue({}) ? object.metadata.labels['studio.openseat.eu/owner'] : ''"
+  - name: entry
+    expression: "variables.owner in params.?data.orValue({}) ? params.data[variables.owner] : ''"
+  # The values and not the securityContext itself: an optional that is kept in a
+  # variable reads as absent, and nothing warns of it.
+  - name: uid
+    expression: "object.spec.?securityContext.?runAsUser.orValue(0)"
+  - name: gid
+    expression: "object.spec.?securityContext.?runAsGroup.orValue(0)"
+  - name: groups
+    expression: "object.spec.?securityContext.?supplementalGroups.orValue([])"
+  - name: boxes
+    expression: >-
+      object.spec.containers.map(c, [c.?securityContext.?runAsUser.orValue(0), c.?securityContext.?runAsGroup.orValue(0)])
+      + object.spec.?initContainers.orValue([]).map(c, [c.?securityContext.?runAsUser.orValue(0), c.?securityContext.?runAsGroup.orValue(0)])
+      + object.spec.?ephemeralContainers.orValue([]).map(c, [c.?securityContext.?runAsUser.orValue(0), c.?securityContext.?runAsGroup.orValue(0)])
+  - name: text
+    expression: >-
+      '{"uid":' + string(variables.uid) + ',"gid":' + string(variables.gid)
+      + ',"fs_group":' + (object.spec.?securityContext.?fsGroup.hasValue() ? string(object.spec.securityContext.fsGroup) : 'null')
+      + ',"supplementary_groups":[' + variables.groups.map(g, string(g)).join(',') + ']}'
+  validations:
+  - expression: "variables.owner != '' && variables.entry != ''"
+    message: the owner label is absent or has no entry in the mapping
+  - expression: "variables.uid > 0 && variables.gid > 0"
+    message: runAsUser and runAsGroup must be set on the pod, and never 0
+  - expression: "variables.groups.isSorted() && variables.text == variables.entry"
+    messageExpression: "'the identity ' + variables.text + ' is not the one of the owner'"
+    message: the identity is not the one of the owner
+  - expression: "variables.boxes.all(b, b == [variables.uid, variables.gid])"
+    message: every container must set runAsUser and runAsGroup to those of the owner
+  - expression: "object.spec.?serviceAccountName.orValue('') == 'openseat-studio-session-account' && object.spec.?automountServiceAccountToken.orValue(true) == false"
+    message: only the session account, without its token
+  - expression: >-
+      object.spec.?volumes.orValue([]).all(v, has(v.emptyDir)
+      || (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == params.data['shared-home-claim'])
+      || (has(v.secret) && v.secret.?secretName.orValue('') == object.metadata.name + '-bootstrap'))
+    message: only the shared home, empty directories and the Secret of this pod
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: openseat-studio-directory-identity-studio-dir}
+spec:
+  policyName: openseat-studio-directory-identity
+  validationActions: [Deny]
+  paramRef: {name: openseat-studio-owner-mapping, namespace: studio-dir, parameterNotFoundAction: Deny}
+  matchResources:
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: studio-dir}}
+---
+# The name of the shared claim stands in the mapping, because one policy serves
+# every namespace and has no other place to read it from.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: openseat-studio-owner-mapping, namespace: studio-dir}
+data:
+  shared-home-claim: homes
+  user-a: '{"uid":70001,"gid":70001,"fs_group":null,"supplementary_groups":[70001,71000]}'
+  user-b: '{"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70002]}'

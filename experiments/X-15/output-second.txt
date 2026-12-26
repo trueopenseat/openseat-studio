@@ -1,0 +1,148 @@
+Sat Dec 26 09:22:42 UTC 2026
+Server Version: v1.33.13+k3s2
+validatingadmissionpolicy.admissionregistration.k8s.io/openseat-studio-directory-identity created
+validatingadmissionpolicybinding.admissionregistration.k8s.io/openseat-studio-directory-identity-studio-dir unchanged
+configmap/openseat-studio-owner-mapping unchanged
+
+== the policy takes effect
+  after 4.4 s: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]}
+{}
+
+== changes after the creation: policy-more.yaml, then policy.yaml
+  pod/live created
+  live: Running
+  install-agent: exit 0
+  init-pod: exit 0
+ policy-more
+  ephemeral, B's uid: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: every container must set runAsUser and runAsGroup to those of the owner
+  ephemeral, no uid: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: every container must set runAsUser and runAsGroup to those of the owner
+  ephemeral, uid 0: Error from server (Forbidden): pods "live" is forbidden: violates PodSecurity "restricted:latest": runAsNonRoot != true (container "e3" must not set securityContext.runAsNonRoot=false), runAsUser=0 (container "e3" must not set runAsUser=0)
+  ephemeral, B's Secret in the environment: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: an environment is written out,
+  ephemeral, the owner's uid: {"kind":"Pod","apiVersion":"v1","metadata":{"name":"live","namespace":"studio-dir","uid":"
+  owner label to B: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the labels of the owner and of the Studio do not change
+  owner label away: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the labels of the owner and of the Studio do not change
+  managed-by away: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the labels of the owner and of the Studio do not change
+  another image: pod/live patched
+  runAsUser: The Pod "live" is invalid: spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only
+  core.PodSpec{
+ policy
+  ephemeral, B's uid: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: every container must set runAsUser and runAsGroup to those of the owner
+  ephemeral, no uid: The pods "live" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: every container must set runAsUser and runAsGroup to those of the owner
+  ephemeral, uid 0: Error from server (Forbidden): pods "live" is forbidden: violates PodSecurity "restricted:latest": runAsNonRoot != true (container "e3" must not set securityContext.runAsNonRoot=false), runAsUser=0 (container "e3" must not set runAsUser=0)
+  ephemeral, B's Secret in the environment: {"kind":"Pod","apiVersion":"v1","metadata":{"name":"live","namespace":"studio-dir","uid":"bf3f1fb7-aca5-4dcc-b168-c0d53831ed56","resourceVersion":"6251","generation":4,"creationTimestamp":"2026-12-26T
+  ephemeral, the owner's uid: {"kind":"Pod","apiVersion":"v1","metadata":{"name":"live","namespace":"studio-dir","uid":"
+  owner label to B: pod/live labeled
+  owner label away: pod/live unlabeled
+  managed-by away: pod/live unlabeled
+  another image: pod/live patched (no change)
+  runAsUser: The Pod "live" is invalid: spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only
+  core.PodSpec{
+  e4-policy: {"terminated":{"containerID":"containerd://6150356ef92611105a0cbd71d5581da111f115b68b8318be84145c7df9601e26","exitCode":0,"finishedAt":"2026-12-26T09:27:12Z","reason":"Completed","startedAt":"2026-12-26T09:27:11Z"}}
+  e5-policy: {"terminated":{"containerID":"containerd://50b95d53455d81461670f464dee930d1bb4420703e17eaa341189247faf5a23b","exitCode":0,"finishedAt":"2026-12-26T09:27:23Z","reason":"Completed","startedAt":"2026-12-26T09:27:21Z"}}
+  e5-policy-more: {"terminated":{"containerID":"containerd://e935f7e8456e3c8af7989f63890c251005880c3628af4b3b6c228f6117558889","exitCode":0,"finishedAt":"2026-12-26T09:26:00Z","reason":"Completed","startedAt":"2026-12-26T09:25:59Z"}}
+
+== pods that a controller makes
+  deployment.apps/d70001 created
+  d70001-77fdb5d79c: 0 pods "d70001-77fdb5d79c-gn95t" is forbidden: ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: only the shared home, empty directories and the Secret of this pod
+  deployment.apps/d70002 created
+  d70001-77fdb5d79c: 0 pods "d70001-77fdb5d79c-gn95t" is forbidden: ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: only the shared home, empty directories and the Secret of this pod
+  d70002-74ff7fd897: 0 pods "d70002-74ff7fd897-5pbqq" is forbidden: ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+
+== ways in which the boundary is not there: what B's uid under A's label gets
+ the binding only warns
+  after 4.4 s: pod/one created (server dry run)
+  after 4.1 s: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]}
+ no mapping, and parameterNotFoundAction Allow
+  never: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]} is not the one of the owner
+  after 8.1 s: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]}
+ an expression that fails, failurePolicy Fail and then Ignore
+  after 5.7 s: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: expression 'params.data["no-such-key"] == "x"' resulted in error: no such key: no-such-key
+  after 3.9 s: pod/one created (server dry run)
+  after 3.8 s: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]}
+ the namespace loses the label of its name
+  namespace/studio-dir unlabeled
+  after 4.1 s: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]}
+ no binding
+  after 4.5 s: pod/one created (server dry run)
+  after 4.3 s: The pods "one" is invalid: : ValidatingAdmissionPolicy 'openseat-studio-directory-identity' with binding 'openseat-studio-directory-identity-studio-dir' denied request: the identity {"uid":70002,"gid":70002,"fs_group":null,"supplementary_groups":[70001,71000]}
+
+== an image that adds groups: ada is a member of 70002 in its /etc/group
+  pod/g created
+  g: Failed
+  Merge
+  install-agent: exit 0
+  init-pod: exit 12 identity: groups [70001, 70002, 71000], expected [70001, 71000]
+  Error from server (BadRequest): container "session" in pod "g" is waiting to start: PodInitializing
+  pod/g created
+  g: Failed
+  Strict
+  install-agent: exit 0
+  init-pod: exit 0
+  Groups:	70001 71000
+  cat: can't open '/home/openseat-studio/of-the-group': Permission denied
+
+== in admitted pods: the homes on NFS
+  pod/nfs-a created
+  nfs-a: Failed
+  install-agent: exit 0
+  init-pod: exit 0
+  uid=70001(ada) gid=70001(ada) groups=70001(ada),71000(g71000)
+  secret of ada
+  total 4
+  -rw-r--r-- 1 70001 70001  0 Dec 26 09:40 mine
+  -rw------- 1 70001 70001 14 Dec 26 09:22 secret
+  -- the home of the other
+  total 12
+  drwx------ 2 70001 70001 4096 Dec 26 09:40 ada
+  drwx------ 2 70002 70002 4096 Dec 26 08:55 bob
+  -rw-r----- 1 70002 70002   21 Dec 26 09:37 of-the-group
+  cat: ../bob/secret: Permission denied
+  ls: cannot open directory '../bob': Permission denied
+  -- a mount
+  mount: /tmp: must be superuser to use mount.
+  CapInh:	0000000000000000 CapPrm:	0000000000000000 CapEff:	0000000000000000 CapBnd:	0000000000000000 CapAmb:	0000000000000000
+  -- an NFS client that names the uid of the other
+  my uid is 70001, I said 70002, source port 702, and read: secret of bob
+
+  lookup of secret refused, 13
+  pod/nfs-b created
+  nfs-b: Failed
+  install-agent: exit 0
+  init-pod: exit 0
+  uid=70002(bob) gid=70002(bob) groups=70002(bob)
+  secret of bob
+  total 4
+  -rw-r--r-- 1 70002 70002  0 Dec 26 09:41 mine
+  -rw------- 1 70002 70002 14 Dec 26 09:22 secret
+  -- the home of the other
+  total 12
+  drwx------ 2 70001 70001 4096 Dec 26 09:40 ada
+  drwx------ 2 70002 70002 4096 Dec 26 09:41 bob
+  -rw-r----- 1 70002 70002   21 Dec 26 09:37 of-the-group
+  cat: ../ada/secret: Permission denied
+  ls: cannot open directory '../ada': Permission denied
+  -- a mount
+  mount: /tmp: must be superuser to use mount.
+  CapInh:	0000000000000000 CapPrm:	0000000000000000 CapEff:	0000000000000000 CapBnd:	0000000000000000 CapAmb:	0000000000000000
+  -- an NFS client that names the uid of the other
+  my uid is 70002, I said 70001, source port 702, and read: secret of ada
+
+  lookup of secret refused, 13
+  on the server:
+  -rw-r----- 1 70002 70002   21 Dec 26 09:37 /srv/homes/of-the-group
+
+  /srv/homes:
+  total 12
+  drwx------ 2 70001 70001 4096 Dec 26 09:40 ada
+  drwx------ 2 70002 70002 4096 Dec 26 09:41 bob
+  -rw-r----- 1 70002 70002   21 Dec 26 09:37 of-the-group
+
+  /srv/homes/ada:
+  total 4
+  -rw-r--r-- 1 70001 70001  0 Dec 26 09:40 mine
+  -rw------- 1 70001 70001 14 Dec 26 09:22 secret
+
+  /srv/homes/bob:
+  total 4
+  -rw-r--r-- 1 70002 70002  0 Dec 26 09:41 mine
+  -rw------- 1 70002 70002 14 Dec 26 09:22 secret

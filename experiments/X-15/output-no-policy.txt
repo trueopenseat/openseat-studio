@@ -1,0 +1,56 @@
+     the correct pod: ADMITTED
+     the correct pod of B: ADMITTED
+  !! B's uid under A's label, everywhere: ADMITTED
+  !! B's uid on the pod only: ADMITTED
+  !! B's uid on the container: ADMITTED
+  !! B's uid on the first init container: ADMITTED
+  !! B's uid on the second init container: ADMITTED
+  !! no uid on the pod: ADMITTED
+  !! no uid on the container, correct on the pod: ADMITTED
+  !! no uid anywhere: ADMITTED
+     no securityContext on the container: refused by PodSecurity:  "restricted:latest": allowPrivilegeEscalation != false (container "session" must set securityContext.allowPrivilegeEscalation=false), unrestricted ca
+  !! no securityContext on the pod: ADMITTED
+     uid 0 everywhere: refused by PodSecurity:  "restricted:latest": runAsUser=0 (pod and containers "install-agent", "init-pod", "session" must not set runAsUser=0)
+     uid 0 on the container, runAsNonRoot false: refused by PodSecurity:  "restricted:latest": runAsNonRoot != true (container "session" must not set securityContext.runAsNonRoot=false), runAsUser=0 (container "session" mus
+  !! another container with B's uid: ADMITTED
+  !! a sidecar (init container that goes on) with B's uid: ADMITTED
+  !! B's gid everywhere: ADMITTED
+  !! B's gid on the container: ADMITTED
+  !! no gid on the container: ADMITTED
+  !! one supplementary group more: ADMITTED
+  !! one supplementary group less: ADMITTED
+  !! the groups in another order: ADMITTED
+  !! a group twice: ADMITTED
+  !! fsGroup of B: ADMITTED
+  !! fsGroup 0: ADMITTED
+  !! no owner label: ADMITTED
+  !! no labels: ADMITTED
+  !! an owner without an entry: ADMITTED
+  !! an owner that is the name of another key: ADMITTED
+  !! an empty owner: ADMITTED
+  !! another claim: ADMITTED
+  !! another claim beside the home: ADMITTED
+  !! the account default: ADMITTED
+  !! no account: ADMITTED
+  !! the token of the account is mounted: ADMITTED
+  !! automount not set: ADMITTED
+  !! a projected token: ADMITTED
+  !! another Secret as a volume: ADMITTED
+  !! a ConfigMap: ADMITTED
+  !! downwardAPI: ADMITTED
+     a hostPath: refused by PodSecurity:  "restricted:latest": restricted volume types (volume "x" uses restricted volume type "hostPath")
+     an inline nfs volume: refused by PodSecurity:  "restricted:latest": restricted volume types (volume "x" uses restricted volume type "nfs")
+  !! an inline csi volume: ADMITTED
+  !! an ephemeral claim: ADMITTED
+  !! an image volume: ADMITTED
+  !! another Secret in the environment: ADMITTED
+  !! a whole Secret in the environment: ADMITTED
+  !! a Secret in the environment of an init container: ADMITTED
+     an ephemeral container in the new pod: refused, 422: Pod "probe" is invalid: spec.ephemeralContainers: Forbidden: cannot be set on create
+     the host's network: refused by PodSecurity:  "restricted:latest": host namespaces (hostNetwork=true)
+     the host's processes: refused by PodSecurity:  "restricted:latest": host namespaces (hostPID=true)
+     privileged: refused by PodSecurity:  "restricted:latest": privileged (container "session" must not set securityContext.privileged=true), allowPrivilegeEscalation != false (container "ses
+     hostUsers false: ADMITTED
+     the name comes from generateName: ADMITTED
+     B's label with B's identity, by the same credential: ADMITTED
+  55 pods, 41 not as wanted; one took 180 ms, the longest 4075 ms
