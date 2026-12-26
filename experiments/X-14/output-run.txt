@@ -1,0 +1,181 @@
+Sat Dec 26 10:10:33 UTC 2026
+{"architecture":"amd64","bootID":"e6d5a895-b279-4966-93ef-04a113b9ecba","containerRuntimeVersion":"containerd://2.2.5-k3s1.33","kernelVersion":"6.8.0-155-generic","kubeProxyVersion":"","kubeletVersion":"v1.33.13+k3s2","machineID":"4f72c2f617e1460d8d5446c280ec3edd","operatingSystem":"linux","osImage":"Ubuntu 24.04.5 LTS","systemUUID":"4f72c2f617e1460d8d5446c280ec3edd"}
+[{"features":{"recursiveReadOnlyMounts":true,"userNamespaces":true},"name":""},{"features":{"recursiveReadOnlyMounts":true,"userNamespaces":true},"name":"runc"},{"features":{"recursiveReadOnlyMounts":false,"userNamespaces":false},"name":"runhcs-wcow-process"}]
+{"supplementalGroupsPolicy":true}
+
+== the mode of allocated ids: volume alloc, uid 2100000001, hostUsers unset
+  pod/cell-alloc-2100000001-unset created
+  cell-alloc-2100000001-unset: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  ids uid=2100000001(u2100000001) gid=2100000001(u2100000001) groups=2100000001(u2100000001)
+  uid_map          0          0 4294967295
+  -rw-r--r--    1 2100000001 2100000001         2 Dec 26 10:17 mine
+  -rw-r--r--    1 2100000001 2100000001         0 Dec 26 10:17 /run/openseat-studio/x
+  total 4
+  -r--r--r--    1 0        2100000001         2 Dec 26 10:16 bootstrap.json
+  /dev/root /home/openseat-studio ext4 rw,relatime,discard,errors=remount-ro,commit=30 0 0
+  on the node: -rw-r--r-- 1 2100000001 2100000001 2 Dec 26 10:17 /srv/v/alloc/home/mine
+
+== the mode of allocated ids: volume alloc, uid 2100000001, hostUsers false
+  pod/cell-alloc-2100000001-false created
+  cell-alloc-2100000001-false: Pending after 120 s
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "52e574089cda555505669e95bbd9b9a93a651d6cf9eb7fc320541f1f0184f52d": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "68cea70e9a1329a643d2b47185fc7c96e08771974bd8f5abb32a26bd9d5785b3": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "6ab87b7ef42168a0ab58e436673ff2e50babe41c02a0666c8e201af8f09a6b12": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "6f46b07449dd97e9a20499ba97663d59efd1bc15a26d84a4ce06e43d38afef01": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "c18a9252d25e555e501578607ddd7853f3fb2542d350f6c00618e506928a902c": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "d2c6c3d54860491b661179e6be314bb070a547a49f980b024e9805091f3c59a6": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  install-agent: exit
+  init-pod: exit
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "52e574089cda555505669e95bbd9b9a93a651d6cf9eb7fc320541f1f0184f52d": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "68cea70e9a1329a643d2b47185fc7c96e08771974bd8f5abb32a26bd9d5785b3": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "6ab87b7ef42168a0ab58e436673ff2e50babe41c02a0666c8e201af8f09a6b12": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "6f46b07449dd97e9a20499ba97663d59efd1bc15a26d84a4ce06e43d38afef01": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "c18a9252d25e555e501578607ddd7853f3fb2542d350f6c00618e506928a902c": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "d2c6c3d54860491b661179e6be314bb070a547a49f980b024e9805091f3c59a6": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  on the node: -rw-r--r-- 1 2100000001 2100000001 2 Dec 26 10:17 /srv/v/alloc/home/mine
+
+== directory ids: volume nfs, uid 5001, hostUsers unset
+  pod/cell-nfs-5001-unset created
+  cell-nfs-5001-unset: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  ids uid=5001(u5001) gid=5001(u5001) groups=5001(u5001)
+  uid_map          0          0 4294967295
+  -rw-r--r--    1 5001     5001             2 Dec 26 10:21 mine
+  -rw-r--r--    1 5001     5001             0 Dec 26 10:21 /run/openseat-studio/x
+  total 4
+  -r--r--r--    1 0        0                2 Dec 26 10:21 bootstrap.json
+  10.0.2.15:/srv/v/nfsdir /home/openseat-studio nfs4 rw,relatime,vers=4.2,rsize=524288,wsize=524288,namlen=255,soft,proto=tcp,timeo=100,retrans=2,sec=sys,clientaddr=10.0.2.15,local_lock=none,addr=10.0.2.15 0 0
+  on the node: -rw-r--r-- 1 5001 5001 2 Dec 26 10:21 /srv/v/nfs/u5001/mine
+
+== directory ids: volume nfs, uid 5001, hostUsers false
+  pod/cell-nfs-5001-false created
+  cell-nfs-5001-false: Failed
+  install-agent: exit 0
+  init-pod: exit 128 failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: failed to fulfil mount request: failed to set MOUNT_ATTR_IDMAP on /var/lib/kubelet/pods/7c8cfe34-6471-4a35-b68f-4c74fea222c5/volumes/kubernetes.io~nfs/v-nfs: invalid argument (maybe the filesystem used doesn't support idmap mounts on this kernel?)
+  event Warning Failed: Error: failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: failed to fulfil mount request: failed to set MOUNT_ATTR_IDMAP on /var/lib/kubelet/pods/7c8cfe34-6471-4a35-b68f-4c74fea222c5/volumes/kubernetes.io~nfs/v-nfs: invalid argument (maybe the filesystem used doesn't suppor
+  on the node: -rw-r--r-- 1 5001 5001 2 Dec 26 10:21 /srv/v/nfs/u5001/mine
+
+== directory ids: volume ext4, uid 5001, hostUsers false
+  pod/cell-ext4-5001-false created
+  cell-ext4-5001-false: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  ids uid=5001(u5001) gid=5001(u5001) groups=5001(u5001)
+  uid_map          0 4184670208      65536
+  -rw-r--r--    1 5001     5001             2 Dec 26 10:24 mine
+  -rw-r--r--    1 5001     5001             0 Dec 26 10:24 /run/openseat-studio/x
+  total 4
+  -r--r--r--    1 0        0                2 Dec 26 10:23 bootstrap.json
+  /dev/root /home/openseat-studio ext4 rw,relatime,idmapped,discard,errors=remount-ro,commit=30 0 0
+  on the node: -rw-r--r-- 1 5001 5001 2 Dec 26 10:24 /srv/v/ext4/u5001/mine
+
+== directory ids: volume xfs, uid 5001, hostUsers false
+  pod/cell-xfs-5001-false created
+  cell-xfs-5001-false: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  ids uid=5001(u5001) gid=5001(u5001) groups=5001(u5001)
+  uid_map          0 2071330816      65536
+  -rw-r--r--    1 5001     5001             2 Dec 26 10:25 mine
+  -rw-r--r--    1 5001     5001             0 Dec 26 10:25 /run/openseat-studio/x
+  total 4
+  -r--r--r--    1 0        0                2 Dec 26 10:24 bootstrap.json
+  /dev/loop0 /home/openseat-studio xfs rw,relatime,idmapped,attr2,inode64,logbufs=8,logbsize=32k,noquota 0 0
+  on the node: -rw-r--r-- 1 5001 5001 2 Dec 26 10:25 /srv/v/xfs/u5001/mine
+
+== directory ids: volume btrfs, uid 5001, hostUsers false
+  pod/cell-btrfs-5001-false created
+  cell-btrfs-5001-false: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  ids uid=5001(u5001) gid=5001(u5001) groups=5001(u5001)
+  uid_map          0 1574109184      65536
+  -rw-r--r--    1 5001     5001             2 Dec 26 10:26 mine
+  -rw-r--r--    1 5001     5001             0 Dec 26 10:26 /run/openseat-studio/x
+  total 4
+  -r--r--r--    1 0        0                2 Dec 26 10:25 bootstrap.json
+  /dev/loop1 /home/openseat-studio btrfs rw,relatime,idmapped,discard=async,space_cache=v2,subvolid=5,subvol=/ 0 0
+  on the node: -rw-r--r-- 1 5001 5001 2 Dec 26 10:26 /srv/v/btrfs/u5001/mine
+
+== directory ids: volume tmpfs, uid 5001, hostUsers false
+  pod/cell-tmpfs-5001-false created
+  cell-tmpfs-5001-false: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  ids uid=5001(u5001) gid=5001(u5001) groups=5001(u5001)
+  uid_map          0 4272357376      65536
+  -rw-r--r--    1 5001     5001             2 Dec 26 10:28 mine
+  -rw-r--r--    1 5001     5001             0 Dec 26 10:28 /run/openseat-studio/x
+  total 4
+  -r--r--r--    1 0        0                2 Dec 26 10:27 bootstrap.json
+  tmpfs /home/openseat-studio tmpfs rw,relatime,idmapped,size=10240k,inode64 0 0
+  on the node: -rw-r--r-- 1 5001 5001 2 Dec 26 10:28 /srv/v/tmpfs/u5001/mine
+
+== directory ids: volume fuse, uid 5001, hostUsers false
+  pod/cell-fuse-5001-false created
+  cell-fuse-5001-false: Failed
+  install-agent: exit 0
+  init-pod: exit 128 failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: failed to fulfil mount request: failed to set MOUNT_ATTR_IDMAP on /var/lib/kubelet/pods/ad959c77-c3b0-449b-af51-a1c8c9443de5/volumes/kubernetes.io~local-volume/v-fuse: invalid argument (maybe the filesystem used doesn't support idmap mounts on this kernel?)
+  event Warning Failed: Error: failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: failed to fulfil mount request: failed to set MOUNT_ATTR_IDMAP on /var/lib/kubelet/pods/ad959c77-c3b0-449b-af51-a1c8c9443de5/volumes/kubernetes.io~local-volume/v-fuse: invalid argument (maybe the filesystem used does
+  on the node:
+
+== directory ids: volume cifs, uid 5001, hostUsers false
+  pod/cell-cifs-5001-false created
+  cell-cifs-5001-false: Failed
+  install-agent: exit 0
+  init-pod: exit 128 failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: failed to fulfil mount request: failed to set MOUNT_ATTR_IDMAP on /var/lib/kubelet/pods/b442e911-f1ae-4da7-a046-b84819ff238c/volumes/kubernetes.io~local-volume/v-cifs: invalid argument (maybe the filesystem used doesn't support idmap mounts on this kernel?)
+  event Warning Failed: Error: failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: failed to fulfil mount request: failed to set MOUNT_ATTR_IDMAP on /var/lib/kubelet/pods/b442e911-f1ae-4da7-a046-b84819ff238c/volumes/kubernetes.io~local-volume/v-cifs: invalid argument (maybe the filesystem used does
+  on the node:
+
+== the highest id: volume ext4, uid 65535, hostUsers false
+  pod/cell-ext4-65535-false created
+  cell-ext4-65535-false: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  ids uid=65535(u65535) gid=65535(u65535) groups=65535(u65535)
+  uid_map          0 2480668672      65536
+  -rw-r--r--    1 65535    65535            2 Dec 26 10:32 mine
+  -rw-r--r--    1 65535    65535            0 Dec 26 10:32 /run/openseat-studio/x
+  total 4
+  -r--r--r--    1 0        0                2 Dec 26 10:31 bootstrap.json
+  /dev/root /home/openseat-studio ext4 rw,relatime,idmapped,discard,errors=remount-ro,commit=30 0 0
+  on the node: -rw-r--r-- 1 65535 65535 2 Dec 26 10:32 /srv/v/ext4/u65535/mine
+
+== one more: volume ext4, uid 65536, hostUsers false
+  pod/cell-ext4-65536-false created
+  cell-ext4-65536-false: Pending after 120 s
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "2428e72d97fe36dc773e97439175406d65c2c0ec34d31e6ca87df090b441a779": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "52b51cacb91f30934989402e28118135ab93826c583c7a6b4998f31df1aaaf11": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "9f5057a2c2f47786befe2f0711d67c5fb81aa7a819a784aa79c5192eec2a3fc5": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "c5c1dfe02c2d74d0b49ba9802f1831b032074d0e085aba51ae66fbb6a10bd499": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "d24170871bfae900c1220da04da0dda3817e15879e26cb2cad1c300b7656b935": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "d66a38304c0ae343cd6d87775f724a0b50b91c429564c2517b9f07cb3eacd8ce": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  install-agent: exit
+  init-pod: exit
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "52b51cacb91f30934989402e28118135ab93826c583c7a6b4998f31df1aaaf11": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "53837ad5ddf7d41ebb990b98e4140b8cdb99ef52cc0056cb75f76d6172b63494": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "9f5057a2c2f47786befe2f0711d67c5fb81aa7a819a784aa79c5192eec2a3fc5": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "c5c1dfe02c2d74d0b49ba9802f1831b032074d0e085aba51ae66fbb6a10bd499": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "d24170871bfae900c1220da04da0dda3817e15879e26cb2cad1c300b7656b935": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  event Warning FailedCreatePodSandBox: Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "d66a38304c0ae343cd6d87775f724a0b50b91c429564c2517b9f07cb3eacd8ce": failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  on the node:
+
+== a supplementary group above the range: volume ext4, uid 5001, hostUsers false groups=5001,71000
+  pod/cell-ext4-5001-false created
+  cell-ext4-5001-false: Failed
+  install-agent: exit 128 failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  init-pod: exit
+  event Warning Failed: Error: failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to setup user: setgroups: invalid argument
+  on the node: -rw-r--r-- 1  5001  5001 2 Dec 26 10:24 /srv/v/ext4/u5001/mine
+
+== Pod Security with hostUsers false: uid 0, and runAsNonRoot false
+  Error from server (Forbidden): error when creating "STDIN": pods "no" is forbidden: violates PodSecurity "restricted:latest": runAsUser=0 (pod and containers "install-agent", "init-pod", "session" must not set runAsUser=0)
+  Error from server (Forbidden): error when creating "STDIN": pods "no" is forbidden: violates PodSecurity "restricted:latest": runAsNonRoot != true (pod and containers "install-agent", "init-pod", "session" must not set securityContext.runAs
+  Error from server (Forbidden): error when creating "STDIN": pods "no" is forbidden: violates PodSecurity "restricted:latest": runAsNonRoot != true (pod and containers "install-agent", "init-pod", "session" must not set securityContext.runAs
+
+== admission of ids outside the range
+  pod/no created (server dry run)
+  pod/no created (server dry run)
