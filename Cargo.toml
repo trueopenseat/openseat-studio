@@ -91,3 +91,16 @@ all = { level = "warn", priority = -1 }
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
+# The tests send hundreds of MB over SSH.
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.cipher]
+opt-level = 3
+[profile.dev.package.ctr]
+opt-level = 3
+[profile.dev.package.russh]
+opt-level = 3
+[profile.dev.package.tungstenite]
+opt-level = 3

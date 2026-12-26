@@ -48,6 +48,13 @@ const GOODBYE: Duration = Duration::from_secs(5);
 /// The refusals that one connection may report in a minute. The session can
 /// make them without end, and each goes to the server.
 const REPORTS: u32 = 60;
+/// The messages that may wait for the reader of a channel. The library puts
+/// each step of the client's window among them, and a full queue stops the
+/// whole connection. With its own 100, `cat` with a slow reader stopped for
+/// ever: the input waited for the output, and that for the queue. OpenSSH
+/// makes a step of 4 KiB at the least, and what can wait is a few MiB. The
+/// places take memory only when they are used, about 2 MiB for all of them.
+const WAITING: usize = 16 * 1024;
 /// What a copy holds at a time.
 const PART: usize = 32 * 1024;
 
@@ -84,6 +91,7 @@ fn config(key: &HostKey) -> Config {
     // The channels are counted here, where a refusal can be reported. This
     // one only has to lie above every value of the configuration.
     config.max_channels = 4096;
+    config.channel_buffer_size = WAITING;
     // On by default, and it counts the keep-alives of the client.
     config.inactivity_timeout = None;
     config

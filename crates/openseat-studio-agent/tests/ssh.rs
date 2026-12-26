@@ -895,6 +895,27 @@ async fn a_program_that_does_not_read_stops_no_other_channel() {
     assert_eq!(text(&output.stdout).trim(), (20 << 20).to_string());
 }
 
+/// AT-SSHX-01-12: a client that opens its window in very small steps, as one
+/// does whose own reader is slow, does not stop the connection.
+#[tokio::test]
+async fn a_reader_in_small_steps_gets_everything() {
+    let ssh = Ssh::start(|_| {}).await;
+    let _shared = ssh.share().await;
+    let file = ssh.client.join("big");
+    std::fs::write(&file, vec![b'x'; 8 << 20]).unwrap();
+    let slow = "import os, time\ntime.sleep(1)\nn = 0\nwhile True:\n    \
+                part = os.read(0, 512)\n    n += len(part)\n    if not part: break\nprint(n)";
+    let script = format!(
+        "ssh -F {} s cat < {} | python3 -c '{slow}'",
+        ssh.client.join("config").display(),
+        file.display()
+    );
+    let mut copy = Command::new("sh");
+    let output = copy.args(["-c", &script]).kill_on_drop(true).output();
+    let output = within("the copy", output).await.unwrap();
+    assert_eq!(text(&output.stdout).trim(), (8 << 20).to_string());
+}
+
 /// AT-SSHX-01-14: what a connection gave its programs ends with it.
 #[tokio::test]
 async fn a_cut_connection_ends_its_programs() {
