@@ -4,6 +4,7 @@
 //! What cannot be written on is not read: nothing is held but one message in
 //! each direction.
 
+use crate::channel;
 use bytes::BytesMut;
 use futures_util::{SinkExt, StreamExt};
 use openseat_studio_types::ssh::MAX_MESSAGE;
@@ -51,9 +52,7 @@ impl End {
 /// The limits of the WebSocket.
 #[must_use]
 pub fn websocket_config() -> WebSocketConfig {
-    WebSocketConfig::default()
-        .max_message_size(Some(MAX_MESSAGE))
-        .max_frame_size(Some(MAX_MESSAGE))
+    channel::websocket_config(MAX_MESSAGE)
 }
 
 /// Carries bytes until a side ends or `stop` says why it must. A ping goes
@@ -252,5 +251,28 @@ mod tests {
         drop(b);
         let end = carry(a, held, sink(), PING, pending()).await;
         assert_eq!(end, End::LOST);
+    }
+
+    /// A peer that sends pings and reads nothing gets no memory for the
+    /// answers: they take the place of each other.
+    #[tokio::test(start_paused = true)]
+    async fn pings_of_a_peer_that_does_not_read_fill_no_memory() {
+        let (near, mut peer) = duplex(4096);
+        let socket =
+            WebSocketStream::from_raw_socket(near, Role::Server, Some(websocket_config())).await;
+        let (_held, silent) = duplex(1);
+        let one = tokio::spawn(carry(socket, silent, sink(), PING, pending()));
+        // A masked ping of 125 bytes.
+        let ping = [&[0x89, 0x80 | 125, 0, 0, 0, 0][..], &[7; 125]].concat();
+        let pings = ping.repeat(100);
+        for _ in 0..400 {
+            peer.write_all(&pings).await.unwrap();
+        }
+        // All that waits is written before the end of the stream.
+        let _ = peer.write_all(&[0x81, 0x80, 0, 0, 0, 0]).await;
+        let mut answers = Vec::new();
+        let _ = timeout(PING, peer.read_to_end(&mut answers)).await;
+        assert!(answers.len() < 3 * MAX_MESSAGE, "{} bytes", answers.len());
+        assert_eq!(one.await.unwrap().code, 1002);
     }
 }

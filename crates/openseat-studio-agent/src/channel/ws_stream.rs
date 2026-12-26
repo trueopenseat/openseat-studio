@@ -14,12 +14,19 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{self, Message};
 
+/// The room beside a message that waits to be written: more than the library
+/// gathers before it writes, and the answers to pings.
+const SPARE: usize = 1 << 20;
+
 /// The limits that both ends give to the WebSocket layer.
 #[must_use]
 pub fn websocket_config(max_message: usize) -> WebSocketConfig {
     WebSocketConfig::default()
         .max_message_size(Some(max_message))
         .max_frame_size(Some(max_message))
+        // Without it a peer that sends pings and reads nothing makes this end
+        // keep every answer. Now a new answer takes the place of the last.
+        .max_write_buffer_size(max_message + SPARE)
 }
 
 /// The code of the close message that a channel sends when it ends. Without
@@ -229,5 +236,33 @@ mod tests {
             assert!(stream.read_u8().await.is_err());
             assert_eq!(close_code(&mut peer).await, expected);
         }
+    }
+
+    /// A peer that sends pings and reads nothing gets no memory for the
+    /// answers, and one that reads again has lost nothing.
+    #[tokio::test]
+    async fn pings_of_a_peer_that_does_not_read_fill_no_memory() {
+        let (near, mut peer) = tokio::io::duplex(4096);
+        let config = Some(websocket_config(MAX));
+        let socket = WebSocketStream::from_raw_socket(near, Role::Server, config).await;
+        let mut stream = WsByteStream::new(socket, MAX);
+        let reading = tokio::spawn(async move {
+            let byte = stream.read_u8().await.unwrap();
+            stream.write_all(b"well").await.unwrap();
+            stream.flush().await.unwrap();
+            byte
+        });
+        // A masked ping of 125 bytes, and a message of one byte.
+        let ping = [&[0x89, 0x80 | 125, 0, 0, 0, 0][..], &[7; 125]].concat();
+        let pings = ping.repeat(100);
+        for _ in 0..400 {
+            peer.write_all(&pings).await.unwrap();
+        }
+        peer.write_all(&[0x82, 0x81, 0, 0, 0, 0, 9]).await.unwrap();
+        let mut answers = Vec::new();
+        peer.read_to_end(&mut answers).await.unwrap();
+        assert!(answers.len() < 2 * SPARE, "{} bytes", answers.len());
+        assert!(answers.ends_with(b"well"));
+        assert_eq!(reading.await.unwrap(), 9);
     }
 }
