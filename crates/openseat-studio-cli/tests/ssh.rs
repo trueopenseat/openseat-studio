@@ -1146,8 +1146,25 @@ async fn a_connection_ends_with_the_right_to_it() {
         assert!(since.elapsed() < Duration::from_secs(5), "{what}");
     };
 
-    let one = hold().await;
-    let two = hold().await;
+    let path = format!("/api/v1/sessions/{}", session.id);
+    let idle = async || {
+        let reply = studio.ask(browser(ana, "GET", &path)).await;
+        reply.json()["last_activity_at"].as_str().map(str::to_owned)
+    };
+    let held = async || {
+        let before = idle().await;
+        studio.time.advance(Duration::from_secs(60));
+        let held = hold().await;
+        within("the start as input", async {
+            while idle().await <= before {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        held
+    };
+    let one = held().await;
+    let two = held().await;
     computer.refused(session.id, "ssh.limit_reached").await;
     let reply = world.ask(&world.token, session.id).await;
     assert_eq!(
@@ -1165,12 +1182,7 @@ async fn a_connection_ends_with_the_right_to_it() {
     })
     .await;
 
-    // Presence is no input.
-    let path = format!("/api/v1/sessions/{}", session.id);
-    let idle = async || {
-        let reply = studio.ask(browser(ana, "GET", &path)).await;
-        reply.json()["last_activity_at"].clone()
-    };
+    // Presence is no input. The start of each command was one.
     let before = idle().await;
     studio.time.advance(Duration::from_secs(60));
     tokio::time::sleep(Duration::from_millis(300)).await;
