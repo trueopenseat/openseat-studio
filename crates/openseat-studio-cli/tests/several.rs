@@ -136,6 +136,7 @@ fn agent_process() {
         places,
         bootstrap,
         lines: Ring::default(),
+        stops: session::Stops::new().unwrap(),
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

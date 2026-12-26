@@ -215,6 +215,7 @@ impl Cleanup {
                 backend: backend.name.clone(),
                 canary_user_a: None,
                 canary_user_b: None,
+                container_mode: backend.container_mode(),
             };
             let limit = Instant::now() + JUDGE_LIMIT;
             let facts = helper
