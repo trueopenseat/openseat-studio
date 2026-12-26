@@ -9,13 +9,15 @@ use crate::authz::Access;
 /// page and no command.
 pub const STAGE: u8 = 2;
 
-/// The operations of the next stage that this build has already.
+/// The operations of later stages that this build has already.
 const AHEAD: &[&str] = &[
     "port.list",
     "port.share",
     "port.unshare",
     "ssh.connect",
     "storage.cleanup",
+    "policy.get",
+    "policy.explain",
 ];
 
 /// An HTTP method.

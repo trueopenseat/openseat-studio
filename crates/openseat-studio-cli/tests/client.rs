@@ -374,6 +374,22 @@ fn a_port_is_shared_and_its_link_is_shown() {
     assert_eq!(studio.seen().len(), 2);
 }
 
+/// POLC-03: a denial is an answer, not a failure of the command.
+#[test]
+fn the_policy_is_asked_about_one_start() {
+    let decision = json!({ "configured": true, "effect": "deny" });
+    let studio = Studio::with(vec![ok(&decision)]);
+    let output = studio.run(&["policy", "explain", "--user", "ada", "--preset", "team"]);
+    assert_eq!(status(&output), 0, "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout).trim(), decision.to_string());
+    let seen = &studio.seen()[0];
+    assert_eq!(seen.line, "POST /api/v1/policy/explain HTTP/1.1");
+    assert_eq!(
+        serde_json::from_str::<Value>(&seen.body).unwrap(),
+        json!({ "user": "ada", "environment": { "kind": "preset", "name": "team" } })
+    );
+}
+
 #[test]
 fn a_wrong_command_line_is_2_and_sends_nothing() {
     let studio = Studio::with(vec![]);

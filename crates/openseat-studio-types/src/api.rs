@@ -102,6 +102,82 @@ pub struct StartSession {
     pub home: Option<Value>,
 }
 
+/// The body of `policy.explain`: a start, and the person whom it is asked
+/// for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExplainPolicy {
+    /// The sign-in name of the person.
+    pub user: String,
+    /// The type. Without it the default of the preset is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_type: Option<String>,
+    /// What to start from.
+    pub environment: Environment,
+    /// The profile. Without it the default of the preset is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_profile: Option<String>,
+    /// The backend. Without it the default of the person is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+}
+
+/// The policy as it was loaded. Without one, only `configured` is there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyView {
+    /// Whether a policy stands.
+    pub configured: bool,
+    /// What it says.
+    #[serde(flatten)]
+    pub policy: Option<LoadedPolicy>,
+}
+
+/// The rules of the operator, for administrators.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadedPolicy {
+    /// The version of the file.
+    pub policy_version: i64,
+    /// The rules as they stand in the file, in its order.
+    pub rules: Vec<Value>,
+    /// What tells this policy from every other, with its algorithm.
+    pub policy_digest: String,
+}
+
+/// What the policy would say about a start. Without one, only `configured`
+/// is there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyAnswer {
+    /// Whether a policy stands.
+    pub configured: bool,
+    /// The decision.
+    #[serde(flatten)]
+    pub decision: Option<ExplainedDecision>,
+}
+
+/// A decision with what led to it, for administrators.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainedDecision {
+    /// `permit` or `deny`.
+    pub effect: String,
+    /// Why.
+    pub reason_code: String,
+    /// The rules that decided, in the order of the file.
+    pub determining_rules: Vec<DeterminingRule>,
+    /// The facts of the start, and null where one could not be told.
+    pub facts: Option<Value>,
+    /// The digest of the policy, with its algorithm.
+    pub policy_digest: String,
+}
+
+/// A rule that decided.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeterminingRule {
+    /// Its name.
+    pub id: String,
+    /// The text of the operator.
+    pub reason: String,
+}
+
 /// A session, as every answer shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(missing_docs)]

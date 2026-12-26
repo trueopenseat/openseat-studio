@@ -424,6 +424,74 @@ pub fn orphans(list: &OrphanList) -> String {
     text
 }
 
+pub fn policy(view: &PolicyView) -> String {
+    let Some(policy) = &view.policy else {
+        return NO_POLICY.to_owned();
+    };
+    let member = |rule: &serde_json::Value, name: &str| {
+        let text = rule[name].as_str().unwrap_or("-");
+        clean(text).to_string()
+    };
+    let rows: Vec<Vec<String>> = policy
+        .rules
+        .iter()
+        .map(|rule| {
+            let fields = rule.as_object().into_iter().flatten();
+            let fields: Vec<String> = fields
+                .filter(|(name, _)| !["id", "effect", "reason"].contains(&name.as_str()))
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect();
+            let fields = match fields.as_slice() {
+                [] => "every launch".to_owned(),
+                some => clean(&some.join(" ")).to_string(),
+            };
+            let of = |name| member(rule, name);
+            vec![of("id"), of("effect"), fields, of("reason")]
+        })
+        .collect();
+    let rules = if rows.is_empty() {
+        "No rules, so every launch is denied.".to_owned()
+    } else {
+        table(&["RULE", "EFFECT", "WHERE", "REASON"], &rows)
+    };
+    format!(
+        "Version {}, digest {}\n\n{rules}",
+        policy.policy_version,
+        clean(&policy.policy_digest)
+    )
+}
+
+const NO_POLICY: &str = "There is no launch policy. The access lists and the presets decide.";
+
+pub fn decision(answer: &PolicyAnswer) -> String {
+    let Some(decision) = &answer.decision else {
+        return NO_POLICY.to_owned();
+    };
+    let rules: Vec<String> = decision
+        .determining_rules
+        .iter()
+        .map(|r| format!("{} ({})", r.id, r.reason))
+        .collect();
+    let mut rows = vec![
+        ("effect", decision.effect.clone()),
+        ("reason code", decision.reason_code.clone()),
+        (
+            "rules",
+            if rules.is_empty() {
+                "none".into()
+            } else {
+                rules.join(", ")
+            },
+        ),
+        ("digest", decision.policy_digest.clone()),
+    ];
+    let known = decision.facts.as_ref().and_then(|f| f.as_object());
+    for (name, value) in known.into_iter().flatten() {
+        rows.push((name, value.to_string()));
+    }
+    facts(&rows)
+}
+
 pub fn entry(entry: &ErrorEntry) -> String {
     facts(&[
         ("code", entry.code.to_string()),
@@ -438,6 +506,47 @@ pub fn entry(entry: &ErrorEntry) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_policy_and_its_decision_are_shown() {
+        let of = |more: Value| {
+            let mut all = json!({ "configured": true, "policy_digest": "sha256:00" });
+            all.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            all
+        };
+        let view = of(json!({
+            "policy_version": 1,
+            "rules": [
+                { "id": "all", "effect": "permit", "reason": "everybody" },
+                { "id": "no", "effect": "forbid", "groups": ["guests"], "reason": "r" },
+            ],
+        }));
+        let shown = policy(&serde_json::from_value(view).unwrap());
+        for part in [
+            "every launch",
+            "groups=[\"guests\"]",
+            "sha256:00",
+            "everybody",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        let answer = of(json!({
+            "effect": "deny",
+            "reason_code": "policy.forbidden",
+            "determining_rules": [{ "id": "no", "reason": "r" }],
+            "facts": { "user": "ada" },
+        }));
+        let shown = decision(&serde_json::from_value(answer).unwrap());
+        assert!(shown.contains("no (r)") && shown.contains("ada"), "{shown}");
+        let none = json!({ "configured": false });
+        let none = [
+            policy(&serde_json::from_value(none.clone()).unwrap()),
+            decision(&serde_json::from_value(none).unwrap()),
+        ];
+        assert!(none.iter().all(|t| t.contains("no launch policy")));
+    }
+
     use serde_json::json;
 
     #[test]

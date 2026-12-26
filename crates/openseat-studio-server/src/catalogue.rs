@@ -20,6 +20,7 @@ use openseat_studio_types::catalogue::{Preset, ResourceProfile};
 use openseat_studio_types::config::{Backend, Config};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::ObjectName;
+use openseat_studio_types::id::UserId;
 use openseat_studio_types::identity::{IdentitySource, PosixIdentity};
 use openseat_studio_types::launcher::{
     BackendKind, HomeSpec, Plan, Protection, protection_missing,
@@ -343,7 +344,25 @@ impl Catalogue {
     /// SOPS-01, of which step 4 has the order of PRST-04. The names in the
     /// answer are the ones that are stored, and are never resolved again.
     pub async fn resolve(&self, caller: &Caller, request: &StartSession) -> Result<SessionSpec> {
-        let who = Person::from(caller);
+        let spec = self.choose(caller.into(), caller.user, request)?;
+        self.can_start(&spec).await?;
+        Ok(SessionSpec {
+            home: match &request.home {
+                Some(home) => HomeSpec::from_value(home)?,
+                None => HomeSpec::User,
+            },
+            ..spec
+        })
+    }
+
+    /// The names of a start, with the defaults of its preset, for a person
+    /// who may choose them. Nothing is asked of a host.
+    pub fn choose(
+        &self,
+        who: Person<'_>,
+        owner: UserId,
+        request: &StartSession,
+    ) -> Result<SessionSpec> {
         let backend = self.backend(who, request.backend.as_deref())?;
         let Environment::Preset { name } = &request.environment;
         let (mut session_type, mut profile) = asked(request);
@@ -351,41 +370,46 @@ impl Catalogue {
             session_type = Some(preset.session_type(session_type)?);
             profile = Some(preset.resource_profile(profile)?);
         }
-        let (session_type, profile) = self
-            .judge(who, backend, session_type, name, profile)
-            .await?;
+        let (session_type, profile) = self.judge(who, session_type, name, profile)?;
         Ok(SessionSpec {
-            owner: caller.user,
+            owner,
             session_type: session_type.to_owned(),
             environment: request.environment.clone(),
             resource_profile: profile.to_owned(),
             backend: backend.name.clone(),
             // This stage has backends of the host only.
             identity_source: IdentitySource::Host,
-            home: match &request.home {
-                Some(home) => HomeSpec::from_value(home)?,
-                None => HomeSpec::User,
-            },
+            home: HomeSpec::User,
         })
     }
 
     /// Checks a stored session again before a resume, against what is offered
     /// now (PRST-05). The same steps, and no default is resolved.
     pub async fn recheck(&self, who: Person<'_>, spec: &SessionSpec) -> Result<()> {
-        let backend = self.backend(who, Some(&spec.backend))?;
+        self.backend(who, Some(&spec.backend))?;
         let Environment::Preset { name } = &spec.environment;
         let (session_type, profile) = (Some(&*spec.session_type), Some(&*spec.resource_profile));
-        self.judge(who, backend, session_type, name, profile)
-            .await
-            .map(|_| ())
+        self.judge(who, session_type, name, profile)?;
+        self.can_start(spec).await
     }
 
-    /// The fixed order of PRST-04. The first refusal is the answer. A name is
-    /// absent only where the preset does not exist.
-    async fn judge<'n>(
+    /// Whether what was chosen can start at all: the end of PRST-04.
+    async fn can_start(&self, spec: &SessionSpec) -> Result<()> {
+        let Environment::Preset { name } = &spec.environment;
+        let named = |b: &&Backend| b.name == spec.backend;
+        let backend = self.config.backends.iter().find(named);
+        let (Some(preset), Some(backend)) = (self.preset(name), backend) else {
+            return Err(Error::of(ErrorCode::InternalUnexpected));
+        };
+        self.available(&spec.session_type, preset, backend).await
+    }
+
+    /// The fixed order of PRST-04, but for what the host has. The first
+    /// refusal is the answer. A name is absent only where the preset does not
+    /// exist.
+    fn judge<'n>(
         &self,
         who: Person<'_>,
-        backend: &Backend,
         session_type: Option<&'n str>,
         preset_name: &str,
         profile: Option<&'n str>,
@@ -442,7 +466,6 @@ impl Catalogue {
             )
             .with("resource_profile", profile));
         }
-        self.available(session_type, preset, backend).await?;
         Ok((session_type, profile))
     }
 

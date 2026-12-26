@@ -7,6 +7,7 @@ mod admin;
 mod audit;
 mod catalogue;
 pub mod description;
+mod policy;
 mod ports;
 pub mod request;
 mod sessions;
@@ -337,6 +338,7 @@ async fn dispatch(app: &App, call: Call) -> Result<Answer> {
             catalogue::answer(app, call).await
         }
         "audit" => audit::answer(app, call).await,
+        "policy" => policy::answer(app, call).await,
         "store" | "orphan" => admin::answer(app, call).await,
         _ => Err(Error::unfinished(&format!("The operation {id}"))),
     }

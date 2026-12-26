@@ -35,6 +35,7 @@ pub use dry_run::{BackendRun, Counts, DryFinding, DryRun, dry_run};
 pub use idle::{Limits, lead_of};
 pub use logs::LogQuery;
 pub use reconcile::Class;
+pub(crate) use requests::with_decision;
 
 use crate::agents::Agents;
 use crate::catalogue::Catalogue;

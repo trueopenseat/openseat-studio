@@ -10,7 +10,9 @@ mod ssh;
 use crate::output::{Failure, Form, Result, can_ask, confirm, say, say_json};
 use files::{Credentials, token_of_env};
 use http::{Client, Request};
-use openseat_studio_types::api::{LogSource, MAX_LIMIT, SessionView, SharePort, StartSession};
+use openseat_studio_types::api::{
+    ExplainPolicy, LogSource, MAX_LIMIT, SessionView, SharePort, StartSession,
+};
 use openseat_studio_types::audit::{AuditKind, Outcome, SubjectKind};
 use openseat_studio_types::authz::Scope;
 use openseat_studio_types::error::{Error, ErrorCode};
@@ -182,6 +184,9 @@ pub enum Command {
     /// Read the audit log.
     #[command(subcommand)]
     Audit(Audit),
+    /// Read the launch policy.
+    #[command(subcommand)]
+    Policy(Policy),
     /// Read what an error code means.
     #[command(subcommand)]
     Error(Explain),
@@ -506,6 +511,31 @@ pub enum Audit {
 }
 
 #[derive(clap::Subcommand)]
+pub enum Policy {
+    /// Show the rules that stand. [policy.get]
+    Get,
+    /// Say what the policy would decide about a start, and start nothing.
+    /// [policy.explain]
+    Explain {
+        /// The sign-in name of the person who would start it.
+        #[arg(long)]
+        user: String,
+        /// The preset to start from.
+        #[arg(long)]
+        preset: String,
+        /// The session type. Without it the preset chooses.
+        #[arg(long)]
+        session_type: Option<String>,
+        /// The resource profile. Without it the preset chooses.
+        #[arg(long)]
+        resource_profile: Option<String>,
+        /// The backend. Without it the default of the person is taken.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+}
+
+#[derive(clap::Subcommand)]
 pub enum Explain {
     /// Explain a code. It needs no server. [error.get]
     Explain {
@@ -598,6 +628,7 @@ pub async fn run(command: Command, options: &Options) -> Result<()> {
             act(options, "sign_in_session.end", &id.to_string(), done).await
         }
         Command::Audit(command) => audit(command, options).await,
+        Command::Policy(command) => policy(command, options).await,
         Command::Ssh { .. } if options.json() => Err(Failure::usage(
             "ssh passes bytes on and has no answer to show as JSON",
         )),
@@ -872,6 +903,36 @@ async fn audit(command: Audit, options: &Options) -> Result<()> {
         Audit::Export { filter } => {
             let request = Request::new("audit.export", &[])?.query(&filter.members().0);
             stream(&options.client()?, request).await
+        }
+    }
+}
+
+async fn policy(command: Policy, options: &Options) -> Result<()> {
+    match command {
+        Policy::Get => {
+            let none = Members::default();
+            read(options, "policy.get", &[], none, show::policy).await
+        }
+        Policy::Explain {
+            user,
+            preset,
+            session_type,
+            resource_profile,
+            backend,
+        } => {
+            let question = ExplainPolicy {
+                user,
+                session_type,
+                environment: Environment::Preset { name: preset },
+                resource_profile,
+                backend,
+            };
+            let body = serde_json::to_value(question)
+                .map_err(|_| Failure::usage("the request could not be written"))?;
+            let client = options.client()?;
+            let request = Request::new("policy.explain", &[])?.body(body);
+            let answer = client.ask(request).await?;
+            print(&client, &answer, options.form_of_read(), show::decision)
         }
     }
 }
