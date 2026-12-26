@@ -54,6 +54,8 @@ impl Socket {
                     std::fs::remove_file(path)?;
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                // The queue of a live listener is full.
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
                 Err(e) => return Err(e),
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -337,4 +339,22 @@ pub(crate) fn lists(
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
         .any(|member| wanted(member.trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A live process that is too busy to accept keeps its socket.
+    #[tokio::test]
+    async fn a_full_queue_is_no_dead_process() {
+        let path = std::env::temp_dir().join(format!("full-{}.sock", uuid::Uuid::new_v4()));
+        let live = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // The number of places is one more than this.
+        rustix::net::listen(&live, 0).unwrap();
+        let _waits = std::os::unix::net::UnixStream::connect(&path).unwrap();
+        assert!(Socket::bind(&path).await.unwrap().is_none());
+        assert!(path.exists());
+        std::fs::remove_file(&path).unwrap();
+    }
 }
