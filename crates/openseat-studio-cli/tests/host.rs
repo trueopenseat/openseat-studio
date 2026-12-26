@@ -10,6 +10,7 @@ use openseat_studio_types::id::RequestId;
 use openseat_studio_types::secret::Secret;
 use openseat_studio_types::time::SystemClock;
 use serde_json::Value;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
@@ -94,8 +95,11 @@ impl Host {
         let end = Instant::now() + Duration::from_secs(30);
         loop {
             let address = std::fs::read_to_string(self.dir.join("data/serve.lock"));
-            // The socket of the agents is the last file that it makes.
-            let ready = self.dir.join("data/agent.sock").exists();
+            // The socket of the agents is the last thing that it makes. Its
+            // mode comes after it: the bind takes away what the umask says,
+            // and nobody can connect who may not a moment later.
+            let socket = std::fs::metadata(self.dir.join("data/agent.sock"));
+            let ready = socket.is_ok_and(|m| m.permissions().mode() & 0o777 == 0o666);
             if let Some(address) = address.ok().filter(|a| ready && a.ends_with('\n')) {
                 return address.trim().to_owned();
             }
