@@ -525,7 +525,7 @@ def notebook(browser):
 def shared_port(ana, ben, session, terminal):
     """A program in the session listens on a port, and ana lets ben in."""
     terminal.run("mkdir -p www; echo shown-to-ben > www/index.html; "
-                 "(python3 -m http.server -d www --bind 127.0.0.1 8123 >/dev/null 2>&1 &)")
+                 "(python3 -m http.server -d www --bind 127.0.0.1 8123 >/dev/null 2>&1 & echo $! > www/pid)")
 
     def listed():
         ports = ana.api("GET", f"{session.path}/ports", 200)["ports"]
@@ -540,6 +540,9 @@ def shared_port(ana, ben, session, terminal):
     # No port of the container is one of the host.
     with socket.socket() as host:
         check("the host has no such port", host.connect_ex(("127.0.0.1", 8123)) != 0)
+    # What the session listens on by itself is looked at later.
+    terminal.run("kill $(cat www/pid)")
+    until("the program has ended", lambda: not session.listeners(), 30)
 
 
 def main():
