@@ -713,7 +713,48 @@ def states():
     one.end()
 
 
-CASES = [person_and_identity, ranges, storage, home_files, failed_starts, no_manager, lingering, lost_holder, states]
+def limits():
+    """AT-LNCH-04-1, the limits. A session at a limit goes on."""
+    def told(one, what):
+        did = one.dir / "did"
+        did.unlink(missing_ok=True)
+        (one.dir / "do.new").write_text(what)
+        (one.dir / "do.new").chmod(0o644)
+        (one.dir / "do.new").rename(one.dir / "do")
+        end = time.monotonic() + 60
+        while not did.exists():
+            check(f"an answer to {what}", time.monotonic() < end)
+            time.sleep(0.1)
+        return did.read_text()
+
+    memory = 64 << 20
+    one = Session(ANA)
+    one.request["profile"] = {"memory": "64MiB", "processes": 64}
+    one.start()
+    group = pathlib.Path(one.group())
+    inner = group / f"libpod-payload-{one.nonce}"
+    first = list_processes(inner)
+    for name, whole in (("memory.max", memory), ("pids.max", 64)):
+        outside, inside = (int((g / name).read_text()) for g in (group, inner))
+        check(f"{name} of the unit is the profile: {outside}", outside == whole)
+        check(f"{name} leaves room for the client: {inside}", whole // 2 <= inside < whole)
+    # The second kill came in about half of the tries.
+    for n in range(12):
+        did = told(one, f"fill {2 * memory}")
+        check(f"try {n}: what takes too much is killed: {did}", did == "killed")
+        time.sleep(0.5)
+        one.comes_to("running")
+    did = told(one, "crowd")
+    check(f"too many processes: {did}", did == "refused")
+    time.sleep(1)
+    one.comes_to("running")
+    check("it is the same session", list_processes(inner) == first)
+    kills = dict(l.split() for l in (group / "memory.events").read_text().splitlines())
+    check(f"nothing else was killed: {kills}", kills["oom_kill"] == "12")
+    one.end()
+
+
+CASES = [person_and_identity, ranges, storage, home_files, failed_starts, no_manager, lingering, lost_holder, states, limits]
 only = sys.argv[2:]
 for who in (ANA, BEN):
     answer = bring(who, IMAGE)

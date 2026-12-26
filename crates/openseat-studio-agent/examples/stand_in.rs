@@ -62,6 +62,7 @@ async fn serve() -> ExitCode {
                 return ExitCode::from(code.parse::<u8>().unwrap());
             }
             ["fill", bytes] => fill(bytes),
+            ["crowd"] => crowd(),
             _ => fork(),
         };
         std::fs::write(dir.join("did.new"), did).unwrap();
@@ -82,6 +83,28 @@ fn fill(bytes: &str) -> &'static str {
         Some(9) => "killed",
         _ => "it got the memory",
     }
+}
+
+/// As many children as the limit allows, which then go again.
+fn crowd() -> &'static str {
+    const FAR_TOO_MANY: usize = 4096;
+    let mut children = Vec::new();
+    let refused = loop {
+        match itself(&["sleep"]).spawn() {
+            Ok(child) => children.push(child),
+            Err(_) => break true,
+        }
+        if children.len() == FAR_TOO_MANY {
+            break false;
+        }
+    };
+    // Whoever needs a thread now does not get it from the container.
+    std::thread::sleep(Duration::from_secs(2));
+    for child in &mut children {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if refused { "refused" } else { "no limit" }
 }
 
 #[allow(

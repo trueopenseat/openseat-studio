@@ -3,7 +3,7 @@
 # two persons with accounts of the host, `check`, the sign-in, a terminal and
 # an editor over HTTPS and WebSocket, `ssh`, `scp` and `sftp`, stop, resume,
 # delete, a restart of the server and the end of the helper in between, and
-# shared ports. AT-LNCH-03-3, -03-6, -03-8, AT-SSHX-01-1, -01-3, -01-5, -01-7,
+# shared ports. One of the persons lingers. AT-LNCH-03-3, -03-6, -03-8, AT-SSHX-01-1, -01-3, -01-5, -01-7,
 # -01-18, -02-1 to -02-3, and AT-PORT-07-9 and -07-11.
 #
 # usage: session.sh PRODUCTS [BASE]
@@ -220,6 +220,7 @@ echo "$found"
 # The account that runs the jobs of a hosted runner lingers already.
 if [ -n "${SUDO_USER:-}" ] && [ -e "/var/lib/systemd/linger/$SUDO_USER" ]; then
     has "check" "host lingering of $SUDO_USER: on" "$found"
+    ! grep -E "host lingering: (a program|whether)" <<<"$found" || fail "a person can switch lingering on"
 else
     has "check" "host lingering: off, and refused to the persons" "$found"
 fi
@@ -236,6 +237,12 @@ fi
 step "the persons"
 ana=$(as $account openseat-studio --json user add ana)
 ben=$(as $account openseat-studio --json user add ben)
+
+# A person can linger before the Studio comes, and by the will of root. It
+# changes nothing for the sessions, and `check` says it.
+loginctl enable-linger studio-ben
+linger=$(as $account openseat-studio check 2>&1 || true)
+has "check" "studio-ben" "$(grep "host lingering of" <<<"$linger")"
 
 step "the way"
 since=$(date '+%F %T')

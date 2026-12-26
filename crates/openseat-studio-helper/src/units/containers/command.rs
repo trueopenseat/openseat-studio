@@ -60,6 +60,21 @@ pub const fn pulling() -> Resources {
     }
 }
 
+/// The limits of the container itself. They are a little lower than those of
+/// its unit, which has the profile and also holds the client, `conmon` and
+/// `pasta`. With the same number twice a container at its limit leaves these
+/// nothing: `conmon` notes that a process was killed, that needs memory too,
+/// and the kernel then kills the client, with which the session ends. The
+/// same goes for a thread that the client cannot start.
+fn inside(profile: &Resources) -> Resources {
+    let memory = profile.memory.map(|m| m.get());
+    Resources {
+        cpu: profile.cpu,
+        memory: memory.map(|m| Size::bytes(m - (m / 4).min(64 << 20))),
+        processes: profile.processes.map(|n| n - (n / 4).min(16)),
+    }
+}
+
 /// What all units with Podman have in common. A directive that takes a
 /// privilege away for good is not among them: the set-user-ID programs that
 /// make the user namespace would fail.
@@ -253,7 +268,7 @@ fn run(spec: &UnitSpec, container: &ContainerSpec) -> Vec<String> {
         ]
         .map(String::from),
     );
-    let limits = &spec.resources;
+    let limits = inside(&spec.resources);
     if let Some(cpu) = limits.cpu {
         argv.push(format!("--cpus={cpu}"));
     }
@@ -355,8 +370,8 @@ pub mod tests {
             "--user=1000:1000",
             "--cgroups=split",
             "--cpus=0.5",
-            "--memory=104857600b",
-            "--memory-swap=104857600b",
+            "--memory=78643200b",
+            "--memory-swap=78643200b",
             "--pids-limit=64",
             "--mount=type=bind,src=/home/ana,dst=/home/ana,bind-propagation=rprivate",
             "--mount=type=bind,src=/run/openseat-studio/agent,dst=/run/openseat-studio/agent,ro",
