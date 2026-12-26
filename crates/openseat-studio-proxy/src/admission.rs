@@ -10,6 +10,7 @@ use crate::live::{Live, Parties, Place};
 use crate::open::Completions;
 use crate::port::Judged;
 use crate::relay::End;
+use crate::visitors::Visitors;
 use openseat_studio_store::model::{ContentAccess, ContentCookie, ContentQuery};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::authz::{Access, Caller, Credential, Role, Target, authorize};
@@ -38,6 +39,7 @@ pub(crate) struct Core {
     pub completions: Completions,
     pub link_limits: link::Limits,
     pub link_refusals: link::Refusals,
+    pub visitors: Visitors,
 }
 
 /// What a right was found by.
@@ -243,6 +245,7 @@ impl Core {
     pub(crate) fn new(parts: Parts) -> Self {
         Self {
             parts,
+            visitors: Visitors::default(),
             live: Arc::default(),
             refusals: Refusals::default(),
             completions: Completions::default(),

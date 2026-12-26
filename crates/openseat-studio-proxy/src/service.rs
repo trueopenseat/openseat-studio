@@ -12,6 +12,7 @@ use crate::rewrite::{
     studio_cookies,
 };
 use crate::upgrade::{self, Answered, Offer};
+use crate::visitors::Held;
 use crate::{Body, ByteStream, Opening, Peer, Ticket, forward, framing, origin};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -456,6 +457,13 @@ async fn open_stream(
     request_id: RequestId,
 ) -> Result<Box<dyn ByteStream>> {
     let session = grant.parties.session;
+    let place = match grant.audience {
+        Audience::Owner => None,
+        _ => {
+            let most = core.parts.config.agent.max_streams;
+            Some(core.visitors.enter(session, most).ok_or_else(no_agent)?)
+        }
+    };
     let to = |target| {
         core.parts
             .channels
@@ -484,7 +492,7 @@ async fn open_stream(
             }
         }
     };
-    opened.map_err(|error| {
+    let stream = opened.map_err(|error| {
         // At the limit of streams the product is out of reach for a moment,
         // which is no refusal of its own (part 41).
         if reason_of(&error) == Some(RefusalReason::LimitReached.as_str()) {
@@ -492,6 +500,10 @@ async fn open_stream(
         } else {
             error
         }
+    })?;
+    Ok(match place {
+        None => stream,
+        Some(_place) => Box::new(Held { _place, stream }),
     })
 }
 

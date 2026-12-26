@@ -24,6 +24,7 @@ mod relay;
 mod rewrite;
 mod service;
 mod upgrade;
+mod visitors;
 
 pub use link::{LinkWarning, Refused};
 pub use live::Changed;

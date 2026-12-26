@@ -63,8 +63,8 @@ pub struct Site {
 /// without a cap anybody could use up the file descriptors of the server.
 ///
 /// A place is given back when the connection ends or becomes a WebSocket.
-/// That needs a sign-in and has limits of its own, so the many WebSockets of
-/// one address take no place.
+/// Those are bounded by the streams of each session, and the many of one
+/// address, which can be a whole office, take no place.
 #[derive(Clone)]
 pub struct Places {
     taken: Arc<Mutex<Taken>>,

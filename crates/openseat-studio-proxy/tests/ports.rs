@@ -677,6 +677,34 @@ async fn a_link_is_limited_across_its_visitors() {
     assert_eq!(call.send(&s.studio).await.status, 200);
 }
 
+/// Visitors leave the owner a way into the session, however many sockets they
+/// hold.
+#[tokio::test]
+async fn visitors_hold_half_the_streams_of_a_session_at_most() {
+    let s = Scene::with(&format!("{OPEN}[agent]\nmax_streams = 4\n")).await;
+    let link = s.link().await;
+    let visitor = s.studio.visitor(&s.session, PORT, &link.credential).await;
+    let open = || s.studio.product.open.load(Ordering::SeqCst);
+
+    let (reply, first) = shake(&s.studio, upgrade_at(&s.host, "/ws", &visitor)).await;
+    assert_eq!(reply.status, 101);
+    let (reply, _second) = shake(&s.studio, upgrade_at(&s.host, "/ws", &visitor)).await;
+    assert_eq!(reply.status, 101);
+    let (reply, _) = shake(&s.studio, upgrade_at(&s.host, "/ws", &visitor)).await;
+    assert_eq!((reply.status, open()), (503, 2));
+    assert_eq!(s.ask(&visitor).await.code(), "agent.not_connected");
+
+    let owner = s.studio.cookie(&s.ana, &s.session).await;
+    let call = upgrade_at(&s.session.host(), "/ws", &owner);
+    let (reply, _editor) = shake(&s.studio, call).await;
+    assert_eq!(reply.status, 101, "the owner is no visitor");
+
+    // A visitor who leaves makes room.
+    drop(first);
+    eventually("the stream ends", || open() == 2).await;
+    assert_eq!(s.ask(&visitor).await.status, 200);
+}
+
 /// AT-PORT-05-9: no worker is given to a browser on a port that was shared, by
 /// whatever cookie it asks.
 #[tokio::test]
