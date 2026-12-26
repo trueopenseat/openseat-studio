@@ -19,6 +19,7 @@ export DEBIAN_FRONTEND=noninteractive
 command -v exportfs >/dev/null || { apt-get update -q; apt-get install -y -q --no-install-recommends nfs-kernel-server nfs-common acl jq tcpdump conntrack nftables; } >/dev/null
 
 # The registry of the images. It is only for this machine.
+# It forgets the names of the images when it ends: push them again after a restart.
 cat >/etc/systemd/system/k8s-registry.service <<U
 [Service]
 Environment=PORT=5000
@@ -33,7 +34,7 @@ name() { case $1 in
   busybox) echo rancher/mirrored-library-busybox:1.37.0;; *) echo $1:1;; esac; }
 for t in /root/k8s/img/*.tar; do
   [ -e "$t" ] || continue
-  n=$(basename "$t" .tar); crane push --insecure "$t" "$R/$(name $n)" >/dev/null 2>&1 && rm "$t"
+  n=$(basename "$t" .tar); crane push --insecure "$t" "$R/$(name $n)" >/dev/null 2>&1
 done
 
 # "outside": the addresses of metadata services, and two public addresses.
