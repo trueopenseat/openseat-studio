@@ -84,7 +84,7 @@ fn editors(catalogue: &Catalogue) -> Probe {
         .map(|(name, _)| {
             format!(
                 "The definition of the session type {name} names the server of a desktop editor ({})",
-                ErrorCode::ConfigBadValue
+                ErrorCode::SessionTypeForbiddenProduct
             )
         })
         .collect();

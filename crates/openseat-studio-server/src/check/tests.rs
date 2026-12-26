@@ -1577,7 +1577,7 @@ async fn no_session_type_brings_the_server_of_an_editor() {
         assert_eq!(report.outcome("CHK-SHAR-05"), ProbeOutcome::Problem, "{to}");
         let told = report.message("CHK-SHAR-05");
         assert!(
-            told.contains("terminal") && told.contains("config.bad_value"),
+            told.contains("terminal") && told.contains("session_type.forbidden_product"),
             "{told}"
         );
         assert!(!report.is_ready());
