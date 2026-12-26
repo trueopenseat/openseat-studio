@@ -1091,7 +1091,12 @@ async fn the_socket_belongs_to_one_live_server() {
     assert!(!host.log().contains(&"disconnected 1".to_owned()));
 
     // The file of a dead process is replaced, and agents come back.
-    drop(std::os::unix::net::UnixListener::bind(host.socket()).unwrap());
+    let dead = std::os::unix::net::UnixListener::bind(host.socket()).unwrap();
+    // Another test may start a program at this moment. Until its `exec` that
+    // child has a copy of the listener, and a listener that is only dropped
+    // goes on accepting. One that is shut down is dead in every copy.
+    rustix::net::shutdown(&dead, rustix::net::Shutdown::Both).unwrap();
+    drop(dead);
     assert!(host.socket().exists());
     host.serve().await;
     let mut agent = host.redial(&credential.secret).await;

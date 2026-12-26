@@ -219,12 +219,15 @@ impl SqliteStore {
     pub async fn close(&self) {
         close_pool(&self.readers).await;
         close_pool(&self.writer).await;
-        drop(
-            self.lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
-        );
+        let lock = {
+            let mut lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+            lock.take()
+        };
+        // A child that this program has just forked has a copy of the file
+        // until its `exec`, and would keep a lock that is only dropped.
+        if let Some(Err(error)) = lock.map(|file| file.unlock()) {
+            tracing::warn!(%error, "the lock of the store was not given up");
+        }
     }
 
     /// Runs statements of a test, for rows whose queries belong to another
