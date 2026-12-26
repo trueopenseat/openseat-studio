@@ -102,13 +102,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run(args)) {
+    let status = match runtime.block_on(run(args)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
             failure.print(as_json);
             ExitCode::from(failure.status())
         }
-    }
+    };
+    // Its drop would wait without end for a file that another program holds.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    status
 }
 
 #[cfg(test)]

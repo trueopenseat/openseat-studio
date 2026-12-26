@@ -1240,6 +1240,9 @@ async fn many_refusals_are_few_events() {
     assert!(last.detail.len() == 1, "{last:?}");
 }
 
+const KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+
 /// AT-SSHX-01-7: an answer without a host key ends the command, and nothing
 /// is opened.
 #[tokio::test(flavor = "multi_thread")]
@@ -1255,6 +1258,7 @@ async fn an_answer_without_a_host_key_opens_nothing() {
             json!(null),
             json!("ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQ"),
             json!("ssh-ed25519 AAAA"),
+            json!(KEY),
         ]
         .into_iter();
         loop {
@@ -1293,9 +1297,16 @@ async fn an_answer_without_a_host_key_opens_nothing() {
             .refused(SessionId::new(), "ssh.host_key_mismatch")
             .await;
     }
-    // A file that cannot be written is the same.
+    // A file that cannot be written is the same, and nobody waits for it long.
+    let lock = std::fs::File::create(own.join("known_hosts.lock")).unwrap();
+    lock.lock().unwrap();
+    world
+        .computer
+        .refused(SessionId::new(), "ssh.host_key_mismatch")
+        .await;
+    drop(lock);
     let asked = asked.lock().unwrap().clone();
-    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert_eq!(asked.len(), 4, "{asked:?}");
     assert!(
         asked.iter().all(|head| head.starts_with("POST ")),
         "{asked:?}"
