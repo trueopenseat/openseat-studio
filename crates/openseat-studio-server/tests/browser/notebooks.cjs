@@ -109,8 +109,7 @@ run([new URL(origin).hostname, `*.${content}`], async (browser, out, step) => {
   context.on('page', watch);
 
   const file = async (what, text) => {
-    // Pluto runs a new notebook in its own directory in the home.
-    const place = path.join(home, what.startsWith('pluto') ? '.julia/pluto_notebooks' : '', what);
+    const place = path.join(home, what);
     for (let n = 0; n < 1200; n += 1) {
       if (fs.existsSync(place) && fs.readFileSync(place, 'utf8') === text) return;
       await main.waitForTimeout(100);

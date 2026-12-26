@@ -14,6 +14,8 @@ licence_row = "LIC-07"
 # does so when the first notebook is opened, and not at all where the list of
 # the host is younger than seven days. The process of the first
 # notebook in a home asks once of its own.
+# New notebooks lie in the workspace, which is the directory that the program
+# starts in, and not in a hidden one of the home (DL-369).
 command = [
     "julia", "--startup-file=no", "-e", '''
 own = joinpath(homedir(), "")
@@ -21,6 +23,7 @@ depots = filter(d -> !startswith(d, own), DEPOT_PATH)
 environment = joinpath("environments", "v$(VERSION.major).$(VERSION.minor)")
 usual = copy(LOAD_PATH)
 copy!(LOAD_PATH, [joinpath.(depots, environment); "@stdlib"])
+ENV["JULIA_PLUTO_NEW_NOTEBOOKS_DIR"] = pwd()
 using Logging, Pkg, Pluto
 copy!(LOAD_PATH, usual)
 global_logger(ConsoleLogger(stderr, Logging.Warn))

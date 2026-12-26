@@ -450,6 +450,16 @@ async fn pluto_on_its_port_with_its_secret() {
     let socket = host.product_socket();
     let made = ask(&channel, &socket, "POST", "/new", "h", "").await;
     assert!(made.starts_with("HTTP/1.1 200"), "{made}");
+    // AT-TYPE-05-4: its file is in the workspace, and not in the place that
+    // the product would take.
+    let notebooks = std::fs::read_dir(host.home.join("work")).unwrap();
+    let notebooks = notebooks.filter(|f| {
+        let path = f.as_ref().unwrap().path();
+        path.extension().is_some_and(|e| e == "jl")
+    });
+    assert_eq!(notebooks.count(), 1);
+    let elsewhere = std::fs::read_dir(host.home.join(".julia/pluto_notebooks"));
+    assert!(elsewhere.is_err() || elsewhere.unwrap().next().is_none());
     let own = format!(":{port:04X} ");
     let others = || -> Vec<String> {
         let all = listeners_of(at_home(&host.home)).unwrap();
