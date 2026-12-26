@@ -17,6 +17,7 @@ use openseat_studio_types::api::{
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::id::SessionId;
 use openseat_studio_types::session::{Environment, SessionState, Transition};
+use openseat_studio_types::ssh::{HostKey, alias, client_block};
 use openseat_studio_types::time::Timestamp;
 
 /// How many lines of a log a page shows.
@@ -281,6 +282,16 @@ struct Detail<'a> {
     log: Result<LogView, Error>,
     csrf: &'a str,
     now: Timestamp,
+    /// How to reach it over SSH, for the owner where the operator allows it.
+    ssh: Option<Ssh>,
+}
+
+/// What an SSH client has to know.
+struct Ssh {
+    /// The origin of this Studio, for the command.
+    studio: String,
+    /// The host key, while the agent is connected.
+    key: Option<HostKey>,
 }
 
 const SOURCES: [(LogSource, &str, &str); 3] = [
@@ -326,6 +337,11 @@ async fn detail_page(visit: &Visit, id: &str) -> Page {
     }
     let profiles = visit.get::<List<ProfileView>>("/api/v1/resource-profiles");
     let profiles = profiles.await.map(|list| list.items).unwrap_or_default();
+    let app = &visit.site.app;
+    let ssh = (own && app.config.offers_ssh()).then(|| Ssh {
+        studio: app.config.studio_origin(),
+        key: app.agents.ssh_host_key(id, session.generation),
+    });
     let body = detail_body(&Detail {
         me: &me,
         session: &session,
@@ -335,6 +351,7 @@ async fn detail_page(visit: &Visit, id: &str) -> Page {
         log,
         csrf: &csrf,
         now: visit.now(),
+        ssh,
     });
     let here = if own { Here::Sessions } else { Here::Elsewhere };
     let page = framed(&me, &csrf, here, &name_of(&session, &title), &body);
@@ -422,7 +439,7 @@ fn detail_body(d: &Detail<'_>) -> Html {
 <div class="card"><header><h2>Logs</h2>{tabs}</header>{log}</div>
 <div class="card"><header><h2>Details</h2></header><dl>{facts}</dl></div>
 </div>
-</section>"#,
+{ssh}</section>"#,
         back = Icon::Back,
         live = live,
         warnings = warnings,
@@ -437,6 +454,50 @@ fn detail_body(d: &Detail<'_>) -> Html {
         tabs = log_tabs(d, own),
         log = log_lines(d),
         facts = facts,
+        ssh = d.ssh.as_ref().map(|ssh| ssh_card(s, ssh)),
+    )
+}
+
+/// What the owner puts on their computer to use `ssh`, `scp` and `sftp`.
+fn ssh_card(s: &SessionView, ssh: &Ssh) -> Html {
+    let Some(user) = &s.identity_name else {
+        return Html::default();
+    };
+    let Some(block) = client_block(&s.handle, user, s.id) else {
+        return html!(
+            r#"<div class="card ssh"><header><h2>SSH</h2></header><p>The name of the account of this session cannot stand in the configuration of an SSH client.</p></div>"#
+        );
+    };
+    let lines = |id: &'static str, text: &str| {
+        html!(
+            r#"<div class="lines"><pre id="{id}" tabindex="0">{text}</pre><button type="button" data-copy="{id}" hidden>Copy</button></div>"#,
+            id = id,
+            text = text,
+        )
+    };
+    let name = alias(&s.handle);
+    let server = format!("[profiles.default]\nserver = \"{}\"\n", ssh.studio);
+    let uses = format!("ssh {name}\nscp FILE {name}:\nsftp {name}\n");
+    let key = match &ssh.key {
+        Some(key) => html!("<code>{f}</code>", f = key.fingerprint()),
+        None => html!("shown while the session runs"),
+    };
+    html!(
+        r#"<div class="card ssh"><header><h2>SSH</h2></header>
+<p>You reach this session with <code>ssh</code>, <code>scp</code> and <code>sftp</code> from your computer while it runs. The command <code>openseat-studio</code> has to be installed there. Nobody else can reach it, and no key of yours is needed.</p>
+<p>Name this Studio in <code>~/.config/openseat-studio/config.toml</code>, and run <code>openseat-studio login</code> once:</p>
+{server}
+<p>Put these lines into <code>~/.ssh/config</code>, before every <code>Host *</code> and before a <code>ProxyJump</code> of your own: the first value that the client finds counts.</p>
+{block}
+<p>Then use the name of the session:</p>
+{uses}
+<dl><dt>User name</dt><dd><code>{user}</code></dd><dt>Fingerprint of the host key</dt><dd>{key}</dd></dl>
+</div>"#,
+        server = lines("ssh-server", &server),
+        block = lines("ssh-config", &block),
+        uses = lines("ssh-uses", &uses),
+        user = user,
+        key = key,
     )
 }
 

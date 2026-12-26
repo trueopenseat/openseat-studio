@@ -40,7 +40,7 @@ pub(super) async fn probes(
     out.extend(extensions(config, external).await);
 }
 
-const fn word(level: Level) -> &'static str {
+pub(super) const fn level_word(level: Level) -> &'static str {
     match level {
         Level::Full => "full",
         Level::Subdomain => "subdomain",
@@ -52,7 +52,7 @@ const fn word(level: Level) -> &'static str {
 fn level(config: &Config, around: &Surroundings) -> Probe {
     const ID: &str = "CHK-ORIG-01";
     let level = config.content.level;
-    let (name, host) = (word(level), &config.server.host);
+    let (name, host) = (level_word(level), &config.server.host);
     let Some(domain) = &config.content.domain else {
         return Probe::warning(
             ID,

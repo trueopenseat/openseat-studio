@@ -1481,3 +1481,105 @@ async fn at_port_06_6_the_standing_shares_are_held_against_the_ceiling() {
     assert_eq!(probe.outcome, ProbeOutcome::NotAttempted);
     assert!(probe.counts_as_problem(), "never a pass");
 }
+/// AT-SSHX-01-8 and AT-SSHX-01-11: whether there is SSH, by its name.
+#[tokio::test]
+async fn sharing_and_ssh_are_told_with_the_level() {
+    let host = Host::new().await;
+    let path = "level = \"path\"\nallow_insecure_same_origin = true\n";
+    let public = "[sharing]\ndefault_ceiling = \"public_link\"\n";
+    let group = "[sharing]\ngroup_ceilings = [\"lab=named\"]\n";
+    let off = "[ssh]\nenabled = false\n";
+    let forward = "[ssh]\nagent_forwarding = true\n";
+    let ok = ProbeOutcome::Ok;
+    let warning = ProbeOutcome::Warning;
+    for (content, more, outcome, line, ssh) in [
+        (
+            OPEN_CONTENT,
+            "",
+            ok,
+            "sharing at ladder level full: audiences owner, ssh on",
+            (ok, "ssh: enabled, agent forwarding off"),
+        ),
+        (
+            OPEN_CONTENT,
+            group,
+            ok,
+            "sharing at ladder level full: audiences owner, named, ssh on",
+            (ok, "ssh: enabled, agent forwarding off"),
+        ),
+        (
+            OPEN_CONTENT,
+            off,
+            ok,
+            "sharing at ladder level full: audiences owner, ssh off",
+            (ok, "ssh: disabled"),
+        ),
+        (
+            OPEN_CONTENT,
+            forward,
+            ok,
+            "sharing at ladder level full: audiences owner, ssh on",
+            (warning, "ssh.agent_forwarding is true"),
+        ),
+        (
+            path,
+            "",
+            ok,
+            "sharing at ladder level path: audiences none (proxy.ladder_refused), ssh off (ssh.ladder_refused)",
+            (ok, "ssh: enabled"),
+        ),
+        (
+            path,
+            public,
+            warning,
+            "[sharing] allows public_link, which content.level \"path\" refuses",
+            (ok, "ssh: enabled"),
+        ),
+    ] {
+        let report = host.report(content, more).await;
+        assert_eq!(report.outcome("CHK-SHAR-03"), outcome, "{content}{more}");
+        let told = report.message("CHK-SHAR-03");
+        assert!(told.contains(line), "{told}");
+        assert_eq!(report.outcome("CHK-SHAR-04"), ssh.0, "{more}");
+        let told = report.message("CHK-SHAR-04");
+        assert!(told.contains(ssh.1), "{told}");
+    }
+}
+
+/// AT-SSHX-02-4 and AT-SSHX-02-7: a definition that brings the server of a
+/// desktop editor is a problem, and none of the package does.
+#[tokio::test]
+async fn no_session_type_brings_the_server_of_an_editor() {
+    let host = Host::new().await;
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.outcome("CHK-SHAR-05"), ProbeOutcome::Ok);
+    assert_eq!(
+        report.message("CHK-SHAR-05"),
+        "editor components: none provided by a session type"
+    );
+    let good = include_str!("../../../openseat-studio-types/definitions/terminal.toml");
+    let types = host.dir.join("types");
+    std::fs::create_dir_all(&types).unwrap();
+    for (from, to) in [
+        ("product = \"", "product = \"JetBrains "),
+        ("product = \"", "product = \"VS Code Server "),
+    ] {
+        let text = good.replacen(from, to, 1);
+        assert_ne!(text, good);
+        std::fs::write(types.join("terminal.toml"), text).unwrap();
+        let mut around = Host::new().await;
+        around.around.catalogue = Catalogue::over(
+            around.config(OPEN_CONTENT, ""),
+            types.clone(),
+            Products::of_this_host(),
+        );
+        let report = around.report(OPEN_CONTENT, "").await;
+        assert_eq!(report.outcome("CHK-SHAR-05"), ProbeOutcome::Problem, "{to}");
+        let told = report.message("CHK-SHAR-05");
+        assert!(
+            told.contains("terminal") && told.contains("config.bad_value"),
+            "{told}"
+        );
+        assert!(!report.is_ready());
+    }
+}

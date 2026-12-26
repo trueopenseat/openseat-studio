@@ -177,6 +177,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .secret { display: flex; gap: 8px; margin: 14px 0; }
 .secret output { flex: 1; padding: 10px 12px; border-radius: 9px; border: 1px dashed var(--os-app-edge); background: var(--os-app-sunk); font: 14px/1.5 var(--os-mono); overflow-wrap: anywhere; user-select: all; }
 
+.ssh > :not(header, dl) { margin: 0 18px 12px; }
+.lines { display: flex; gap: 8px; align-items: start; }
+.lines pre { flex: 1; min-width: 0; margin: 0; padding: 10px 12px; border-radius: 9px; background: var(--os-app-sunk); font: 13px/1.6 var(--os-mono); overflow: auto; }
+
 /* A state is a word with a dot beside it. */
 .state {
   display: inline-flex; align-items: center; gap: 7px; padding: 3px 10px 3px 8px; border-radius: 99px;

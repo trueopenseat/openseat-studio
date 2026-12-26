@@ -636,6 +636,15 @@ async fn at_intf_01_3_detail() {
         "2 CPU",
     ]);
     own.lacks(&["belongs to someone else"]);
+    // AT-SSHX-01-2: the lines for the SSH client, and what they need of it.
+    let handle = sessions[0]["handle"].as_str().unwrap();
+    own.has(&[
+        &format!("<pre id=\"ssh-config\" tabindex=\"0\">Host {handle}.openseat-studio-ssh\n"),
+        &format!("ProxyCommand openseat-studio ssh {id}\n"),
+        "before every <code>Host *</code>",
+        "the first value that the client finds counts",
+        "shown while the session runs",
+    ]);
 
     let adm = UserId::new();
     world.api.put(
@@ -652,6 +661,7 @@ async fn at_intf_01_3_detail() {
     ]);
     other.lacks(&[
         "?log=runtime",
+        "ProxyCommand",
         "/open?host=",
         "<form method=\"post\" action=\"/api",
         "?confirm",

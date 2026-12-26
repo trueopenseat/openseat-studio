@@ -13,6 +13,7 @@ mod report;
 mod runtime;
 mod settings;
 mod shares;
+mod sharing;
 
 pub use host::WrongPeer;
 pub use report::Report;
@@ -232,6 +233,7 @@ async fn examine(config: &Arc<Config>, around: &Surroundings, external: bool) ->
     let backends = backends::probes(config, around, external, &mut probes).await;
     content::probes(config, around, external, &mut probes).await;
     shares::probes(config, around, &mut probes).await;
+    sharing::probes(config, &around.catalogue, &mut probes);
     let mut external_not_run = Vec::new();
     if !external {
         external_not_run.extend(["CHK-LIFE-03", "CHK-LIFE-04"]);

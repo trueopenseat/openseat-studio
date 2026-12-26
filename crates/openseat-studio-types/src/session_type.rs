@@ -394,6 +394,7 @@ impl Definition {
             .chain(products)
             .any(is_forbidden_product)
             || commands.into_iter().any(|c| runs_forbidden_product(c))
+            || self.first_files.iter().any(holds_forbidden_product)
         {
             return Err(Error::of(ErrorCode::SessionTypeForbiddenProduct));
         }
@@ -800,6 +801,8 @@ fn is_forbidden_product(name: &str) -> bool {
             "studiocodeserver",
             "codetunnel",
             "codeserveweb",
+            // The backend of JetBrains, which its own client brings (SSH-04).
+            "jetbrains",
         ]
         .iter()
         .any(|form| name.contains(form))
@@ -808,19 +811,42 @@ fn is_forbidden_product(name: &str) -> bool {
 /// Whether a command runs the editor of Microsoft: its program, also inside
 /// a shell line, or a path of its server.
 fn runs_forbidden_product(command: &[String]) -> bool {
-    command
-        .iter()
-        .flat_map(|text| text.split(|c: char| c.is_whitespace() || ";&|()'\"".contains(c)))
-        .any(|word| {
-            let word = word.to_ascii_lowercase();
-            let program = word.rsplit('/').next().unwrap_or_default();
-            word.contains("vscode-server")
-                || word.contains("vscode-cli")
-                || matches!(
-                    program,
-                    "code" | "code-insiders" | "code-tunnel" | "code-tunnel-insiders" | "serve-web"
-                )
-        })
+    let words = command.iter().flat_map(|text| words(text));
+    words.map(str::to_ascii_lowercase).any(|word| {
+        let program = word.rsplit('/').next().unwrap_or_default();
+        is_of_an_editor(&word)
+            || matches!(
+                program,
+                "code" | "code-insiders" | "code-tunnel" | "code-tunnel-insiders" | "serve-web"
+            )
+    })
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || ";&|()'\"".contains(c))
+}
+
+/// Whether a word names a directory or a program of the server of an editor
+/// that is not hosted.
+fn is_of_an_editor(word: &str) -> bool {
+    [
+        "vscode-server",
+        "vscode-cli",
+        "jetbrains",
+        "remote-dev-server",
+    ]
+    .iter()
+    .any(|part| word.contains(part))
+}
+
+/// The same for a file that the person finds. A plain `code` is a word that
+/// any text can have.
+fn holds_forbidden_product(file: &FirstFile) -> bool {
+    let text = format!("{} {}", file.path, file.content).to_ascii_lowercase();
+    is_of_an_editor(&text)
+        || ["code tunnel", "code serve-web"]
+            .iter()
+            .any(|c| text.contains(c))
 }
 
 /// Whether an argument is one of the settings that a definition may not have:
@@ -1262,12 +1288,19 @@ mod tests {
             "\"sh\", \"-c\", \"exec code tunnel\"",
             "\"code-tunnel\"",
             "\"/home/x/.vscode-server/bin/abc/bin/code-server\"",
+            "\"/opt/idea/bin/remote-dev-server.sh\", \"run\"",
+            "\"/home/x/.cache/JetBrains/RemoteDev/dist/bin/idea.sh\"",
         ] {
             let text = good.replacen(command, &format!("    {run},\n    \"--socket\""), 1);
             let error = Definition::parse("code-server", &text).unwrap_err();
             assert_eq!(error.code, ErrorCode::SessionTypeForbiddenProduct, "{run}");
         }
-        for product in ["VS Code Server", "Visual Studio Code Server", "code tunnel"] {
+        for product in [
+            "VS Code Server",
+            "Visual Studio Code Server",
+            "code tunnel",
+            "JetBrains Gateway",
+        ] {
             let text = good.replacen(
                 "product = \"code-server\"",
                 &format!("product = \"{product}\""),

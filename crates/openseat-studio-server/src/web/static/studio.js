@@ -19,6 +19,25 @@
   };
   toEnd(document);
 
+  const copies = (root) => {
+    for (const button of $$("[data-copy]", root)) {
+      const from = document.getElementById(button.dataset.copy);
+      if (!from || !navigator.clipboard) continue;
+      button.hidden = false;
+      const word = button.textContent;
+      button.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(from.textContent);
+          button.textContent = "Copied";
+        } catch {
+          getSelection().selectAllChildren(from);
+          button.textContent = "Selected";
+        }
+        setTimeout(() => { button.textContent = word; }, 2000);
+      });
+    }
+  };
+
   // A part with `data-live` is read again while the server says that it still
   // moves. The page around it, with what somebody types or reads, stays.
   // Nobody asks for that, so it says so and keeps no sign-in alive.
@@ -65,6 +84,7 @@
       times(next);
       old.replaceChildren(...next.childNodes);
       toEnd(old);
+      copies(old);
       if (place) [...$$("a, button", old)].find((one) => placeOf(one) === place)?.focus();
     }
     if (live) {
@@ -98,22 +118,7 @@
   });
 
   // Buttons that need a script are hidden until there is one.
-  for (const button of $$("[data-copy]")) {
-    const from = document.getElementById(button.dataset.copy);
-    if (!from || !navigator.clipboard) continue;
-    button.hidden = false;
-    const word = button.textContent;
-    button.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(from.textContent);
-        button.textContent = "Copied";
-      } catch {
-        getSelection().selectAllChildren(from);
-        button.textContent = "Selected";
-      }
-      setTimeout(() => { button.textContent = word; }, 2000);
-    });
-  }
+  copies(document);
   for (const button of $$("[data-reveal]")) {
     const field = document.getElementById(button.dataset.reveal);
     if (!field) continue;
