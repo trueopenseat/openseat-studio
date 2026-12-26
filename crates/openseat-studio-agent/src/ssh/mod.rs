@@ -10,6 +10,8 @@ mod program;
 mod pty;
 mod sftp;
 
+pub(crate) use sftp::MAX_FILES;
+
 use crate::channel::ChannelStream;
 use crate::link::Out;
 use crate::session::Agent;
@@ -620,7 +622,7 @@ impl Handler for Server {
             return session.channel_failure(id);
         };
         let (near, far) = tokio::io::duplex(8 * PART);
-        if let Err(error) = sftp::start(home(), far) {
+        if let Err(error) = sftp::start(home(), Arc::clone(&self.agent.files), far) {
             tracing::warn!(%error, "The SFTP server cannot be started.");
             return session.channel_failure(id);
         }

@@ -21,15 +21,19 @@ use std::io;
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt, chown, symlink};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
-use tokio::sync::oneshot;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 const PACKET: u32 = 256 * 1024;
 /// A packet less the room for its head.
 const PART: u32 = PACKET - 1024;
 const MAX_HANDLES: usize = 1000;
+/// The most open files and directories over all subsystems of the session:
+/// the agent has them all in its one process, and needs some for itself.
+pub(crate) const MAX_FILES: usize = 2048;
 const NAMES: usize = 100;
 /// An open waits for nobody at the other end of a named pipe, and no terminal
 /// becomes the one of the agent.
@@ -42,7 +46,9 @@ enum Open {
 
 struct Sftp {
     home: PathBuf,
-    open: HashMap<Vec<u8>, Open>,
+    open: HashMap<Vec<u8>, (Open, OwnedSemaphorePermit)>,
+    /// The places for open files that are left in the session.
+    places: Arc<Semaphore>,
     next: u64,
 }
 
@@ -79,7 +85,7 @@ impl AsyncWrite for Held {
 }
 
 /// Serves the files of the person until the other end of the stream closes.
-pub(super) fn start(home: PathBuf, stream: DuplexStream) -> io::Result<()> {
+pub(super) fn start(home: PathBuf, places: Arc<Semaphore>, stream: DuplexStream) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     let serve = async {
         let (running, ended) = oneshot::channel();
@@ -87,7 +93,7 @@ pub(super) fn start(home: PathBuf, stream: DuplexStream) -> io::Result<()> {
             max_client_packet_len: PACKET,
         };
         let stream = Held(stream, running);
-        russh_sftp::server::run_with_config(stream, Sftp::new(home), config).await;
+        russh_sftp::server::run_with_config(stream, Sftp::new(home, places), config).await;
         let _ = ended.await;
     };
     std::thread::Builder::new()
@@ -136,9 +142,10 @@ fn set_times(file: &File, attrs: &FileAttributes) -> io::Result<()> {
 }
 
 impl Sftp {
-    fn new(home: PathBuf) -> Self {
+    fn new(home: PathBuf, places: Arc<Semaphore>) -> Self {
         Self {
             home,
+            places,
             open: HashMap::new(),
             next: 0,
         }
@@ -149,22 +156,28 @@ impl Sftp {
         self.home.join(AsRef::<Path>::as_ref(path))
     }
 
-    fn keep(&mut self, id: u32, open: Open) -> Result<Handle, StatusReply> {
-        if self.open.len() >= MAX_HANDLES {
-            return Err(StatusCode::Failure.into());
-        }
+    /// Takes a place for a file that is about to be opened. One that is
+    /// refused must not be made or emptied first.
+    fn place(&self) -> Result<OwnedSemaphorePermit, StatusReply> {
+        (self.open.len() < MAX_HANDLES)
+            .then(|| Arc::clone(&self.places))
+            .and_then(|places| places.try_acquire_owned().ok())
+            .ok_or_else(|| StatusCode::Failure.into())
+    }
+
+    fn keep(&mut self, id: u32, open: Open, place: OwnedSemaphorePermit) -> Handle {
         self.next += 1;
         let handle = self.next.to_be_bytes().to_vec();
-        self.open.insert(handle.clone(), open);
-        Ok(Handle {
+        self.open.insert(handle.clone(), (open, place));
+        Handle {
             id,
             handle: handle.into(),
-        })
+        }
     }
 
     fn file(&self, handle: &SftpHandle) -> Result<&File, StatusReply> {
         match self.open.get(handle.as_bytes()) {
-            Some(Open::File(file)) => Ok(file),
+            Some((Open::File(file), _)) => Ok(file),
             _ => Err(StatusCode::Failure.into()),
         }
     }
@@ -245,12 +258,13 @@ impl russh_sftp::server::Handler for Sftp {
         flags: OpenFlags,
         attrs: FileAttributes,
     ) -> Result<Handle, StatusReply> {
+        let place = self.place()?;
         let mode = attrs.permissions.unwrap_or(0o666) & 0o7777;
         let file = OpenOptions::from(flags)
             .mode(mode)
             .custom_flags(AT_ONCE)
             .open(self.path(&filename));
-        self.keep(id, Open::File(file.map_err(failed)?))
+        Ok(self.keep(id, Open::File(file.map_err(failed)?), place))
     }
 
     async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, StatusReply> {
@@ -363,13 +377,14 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, StatusReply> {
+        let place = self.place()?;
         let path = self.path(&path);
         let entries = fs::read_dir(&path).map_err(failed)?;
-        self.keep(id, Open::Dir(entries, path))
+        Ok(self.keep(id, Open::Dir(entries, path), place))
     }
 
     async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, StatusReply> {
-        let Some(Open::Dir(entries, path)) = self.open.get_mut(handle.as_bytes()) else {
+        let Some((Open::Dir(entries, path), _)) = self.open.get_mut(handle.as_bytes()) else {
             return Err(StatusCode::Failure.into());
         };
         let mut files = Vec::new();

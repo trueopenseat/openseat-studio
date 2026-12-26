@@ -1201,6 +1201,59 @@ async fn a_named_pipe_does_not_hold_the_server_of_files() {
     until("the end of the thread", || threads() <= before).await;
 }
 
+/// AT-SSHX-01-18: files that a client keeps open over SFTP are counted, for
+/// each channel and for the session, and leave the agent the rest of its own.
+#[tokio::test]
+async fn at_sshx_01_18_the_open_files_of_sftp_are_counted() {
+    if !has_paramiko() {
+        return;
+    }
+    // As in a unit. The agent inherits it.
+    let resource = rustix::process::Resource::Nofile;
+    let mut limit = rustix::process::getrlimit(resource);
+    limit.current = Some(8192);
+    rustix::process::setrlimit(resource, limit).unwrap();
+    let ssh = Ssh::start(|_| {}).await;
+    ssh.run("echo well > file").await;
+    let opens = |counts: &[&str]| {
+        let mut client = Command::new("python3")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/opens-many-files.py"))
+            .args([&ssh.port.to_string(), USER])
+            .arg(ssh.host.home.join("file"))
+            .args(counts)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let lines = tokio::io::BufReader::new(client.stdout.take().unwrap()).lines();
+        (client, lines)
+    };
+    // The file is read before it is opened to write, which has no place.
+    let (first, mut lines) = opens(&["1001"]);
+    let line = within("the first files", lines.next_line()).await.unwrap();
+    assert_eq!(line.unwrap(), "1000 5");
+    let (second, mut lines) = opens(&["1001", "48"]);
+    for wanted in ["1000 5", "48 5"] {
+        let line = within("more files", lines.next_line()).await.unwrap();
+        assert_eq!(line.unwrap(), wanted);
+    }
+    let shell = tokio::time::timeout(Duration::from_secs(5), ssh.run("echo well"));
+    assert_eq!(shell.await.unwrap(), "well\n");
+    drop((first, second));
+    // Every place is free again, once the agent has seen the end of both.
+    let mut said = [const { String::new() }; 3];
+    within("free places", async {
+        while said != ["1000 5", "1000 5", "48 0"] {
+            let (_third, mut lines) = opens(&["1000", "1000", "47"]);
+            for line in &mut said {
+                *line = lines.next_line().await.unwrap().unwrap();
+            }
+        }
+    })
+    .await;
+}
+
 /// A stop of the session ends every connection, and the agent leaves nothing.
 /// AT-SSHX-01-12, the part of the agent.
 #[tokio::test]

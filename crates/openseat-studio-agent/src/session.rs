@@ -9,7 +9,7 @@ use crate::holders::Holders;
 use crate::http::Injection;
 use crate::logs::Ring;
 use crate::processes::{Children, end_all, signal_of};
-use crate::ssh::HostKey;
+use crate::ssh::{HostKey, MAX_FILES};
 use crate::streams::Traffic;
 use crate::{link, product};
 use openseat_studio_types::agent::{BootstrapFile, ExitReason};
@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 /// The time for the last frames when the agent ends.
 const LAST_WORDS: Duration = Duration::from_secs(2);
@@ -92,6 +92,8 @@ pub(crate) struct Agent {
     /// Whether other sessions have the same loopback address. The server says
     /// it before it sends a plan.
     pub shared_loopback: AtomicBool,
+    /// One permit for each file that SFTP may hold open in the session.
+    pub files: Arc<Semaphore>,
     /// The terminals that are open, by the request of their stream.
     pub terminals: Mutex<HashMap<RequestId, OwnedFd>>,
     /// The number of the last report.
@@ -170,6 +172,7 @@ pub async fn run(start: Start) -> Result<u8> {
         traffic: Traffic::default(),
         holders: Holders::default(),
         shared_loopback: AtomicBool::new(true),
+        files: Arc::new(Semaphore::new(MAX_FILES)),
         terminals: Mutex::default(),
         seq: AtomicU64::new(0),
         ending: watch::Sender::new(None),
