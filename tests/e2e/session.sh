@@ -2,8 +2,9 @@
 # The whole way on one host, with nothing simulated: the installed packages,
 # two persons with accounts of the host, `check`, the sign-in, a terminal and
 # an editor over HTTPS and WebSocket, `ssh`, `scp` and `sftp`, stop, resume,
-# delete, and a restart of the server and the end of the helper in between.
-# AT-LNCH-03-3, -03-6, and AT-SSHX-01-1, -01-3, -01-5, -01-7, -02-1 to -02-3.
+# delete, a restart of the server and the end of the helper in between, and
+# shared ports. AT-LNCH-03-3, -03-6, AT-SSHX-01-1, -01-3, -01-5, -01-7,
+# -02-1 to -02-3, and AT-PORT-07-9.
 #
 # usage: session.sh PRODUCTS
 #   PRODUCTS is a directory with the program `ttyd` and the unpacked release
@@ -96,6 +97,9 @@ tls_key_file = "$tls/content.key"
 [session_types]
 enabled = ["terminal", "code-server"]
 
+[sharing]
+default_ceiling = "public_link"
+
 [[profiles]]
 name = "small"
 # code-server gives its own second process ten seconds to start, and an
@@ -155,6 +159,13 @@ since=$(date '+%F %T')
 if ! ANA=$ana BEN=$ben python3 -I "$here/session.py" $tls/ca.pem; then
     journalctl -u $service -u openseat-studio-helper.service --since "$since" -o cat -n 80 >&2
     fail "the way"
+fi
+
+step "the ports"
+since=$(date '+%F %T')
+if ! python3 -I "$here/ports.py" $tls/ca.pem; then
+    journalctl -u $service -u 'openseat-studio-s-*' --since "$since" -o cat -n 80 >&2
+    fail "the ports"
 fi
 [ "${KEEP:-}" != yes ] || exit 0
 

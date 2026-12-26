@@ -150,7 +150,7 @@ class Browser:
     def cookies(self, host):
         return "; ".join(f"{n}={v}" for (h, n), v in self.jar.items() if h == host)
 
-    def ask(self, method, address, body=None, form=None):
+    def ask(self, method, address, body=None, form=None, origin=ORIGIN):
         """One request and its answer, without following it."""
         to = urllib.parse.urlsplit(urllib.parse.urljoin(ORIGIN, address))
         check(f"an address of the Studio: {address}", to.scheme == "https" and to.port == PORT)
@@ -158,7 +158,7 @@ class Browser:
         if cookies := self.cookies(to.hostname):
             headers["Cookie"] = cookies
         if method != "GET":
-            headers["Origin"] = ORIGIN
+            headers["Origin"] = origin
         if body is not None:
             body = json.dumps(body)
             headers["Content-Type"] = "application/json"
@@ -633,4 +633,5 @@ def helper_wakes():
     return 0
 
 
-main()
+if __name__ == "__main__":
+    main()
