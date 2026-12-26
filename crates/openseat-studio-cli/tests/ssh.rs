@@ -313,7 +313,7 @@ impl Computer {
         std::fs::create_dir_all(&ssh).unwrap();
         std::fs::write(ssh.join("studio"), blocks.concat()).unwrap();
         let text = format!(
-            "Include {0}/studio\nHost *\n SendEnv LANG LC_*\n BatchMode yes\n ControlPath {0}/c-%n\n",
+            "Include {0}/studio\nHost *\n SendEnv LANG LC_*\n ControlPath {0}/c-%n\n",
             ssh.display()
         );
         std::fs::write(ssh.join("config"), text).unwrap();

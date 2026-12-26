@@ -321,7 +321,12 @@ impl Server {
         if self.attempts == ATTEMPTS {
             self.reports.refused(ErrorCode::SshLimitReached, None, user);
         }
-        Auth::reject()
+        // The client of OpenSSH takes an empty list for all methods, and asks
+        // the person for a password. This one it cannot go on with.
+        Auth::Reject {
+            proceed_with_methods: Some(MethodSet::from(&[MethodKind::None][..])),
+            partial_success: false,
+        }
     }
 
     fn start(
@@ -464,6 +469,8 @@ impl Handler for Server {
         modes: &[(russh::Pty, u32)],
         session: &mut Session,
     ) -> Result<(), russh::Error> {
+        // A client that has no terminal itself, as with `ssh -tt` in a script.
+        let term = if term.is_empty() { "dumb" } else { term };
         let request = pty::Request {
             term: term.to_owned(),
             size: (cols, rows),

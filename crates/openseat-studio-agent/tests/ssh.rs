@@ -417,7 +417,12 @@ async fn another_user_name_is_refused() {
     let mut ssh = Ssh::start(|_| {}).await;
     let long = "x".repeat(200);
     for name in ["root", "Ana-posix", "ana-posix2", &long] {
-        let output = ssh.ssh(&["-o", &format!("User={name}")], "echo in").await;
+        // As a person has it, who could be asked for a password.
+        let user = format!("User={name}");
+        let options = ["-v", "-o", "BatchMode=no", "-o", &user];
+        let output = ssh.ssh(&options, "echo in").await;
+        let said = text(&output.stderr);
+        assert!(!said.contains("Next authentication method"), "{said}");
         assert_eq!(output.status.code(), Some(255), "{name}");
         assert_eq!(output.stdout, b"");
         let event = ssh.event(SshHappened::Refused).await;
@@ -590,6 +595,22 @@ fn which(program: &str) -> bool {
     test_path()
         .split(':')
         .any(|dir| Path::new(dir).join(program).exists())
+}
+
+/// AT-SSHX-01-9: a client that has no terminal of its own can ask for one.
+#[tokio::test]
+async fn a_terminal_needs_no_name() {
+    let ssh = Ssh::start(|_| {}).await;
+    let mut client = ssh.program("ssh");
+    client
+        .env_remove("TERM")
+        .args(["-tt", "s", "tty; echo $TERM"]);
+    let output = within("the terminal", client.output()).await.unwrap();
+    let said = text(&output.stdout);
+    assert!(
+        said.starts_with("/dev/pts/") && said.ends_with("\r\ndumb\r\n"),
+        "{said:?}"
+    );
 }
 
 /// AT-SSHX-01-9, AT-SSHX-01-11 and AT-SSHX-02-3: a port of the session is
