@@ -214,6 +214,56 @@ async fn an_instance_that_cannot_renew_stops_before_the_lease_ends() {
     program.abort();
 }
 
+/// AT-SESS-07-3, the first run: the holder of the lease was killed and the
+/// clock is a day behind since. The next instance needs one life of the
+/// lease, and not the day.
+#[tokio::test]
+async fn a_clock_that_is_set_back_does_not_keep_the_studio_away() {
+    let mut world = World::tuned("", |config| {
+        config.lifecycle.lease_ttl = openseat_studio_types::units::Duration::parse("3s").unwrap();
+    })
+    .await;
+    world.fresh().await;
+    world.clock.set(world.now().minus(seconds(24 * 3600)));
+    let program = tokio::spawn(world.life.clone().run());
+    let began = Instant::now();
+    let mut active = world.life.active();
+    let taken = tokio::time::timeout(seconds(20), active.wait_for(|a| *a)).await;
+    taken.expect("it waits for the clock").unwrap();
+    assert!(began.elapsed() >= seconds(3), "{:?}", began.elapsed());
+    world.life.shut_down().await;
+    program.await.unwrap().unwrap();
+}
+
+/// AT-SESS-07-3, the second run: a holder that lives and renews keeps its
+/// lease, whatever the clock says.
+#[tokio::test]
+async fn a_holder_that_renews_keeps_its_lease_from_one_that_waits() {
+    let mut world = World::tuned("", |config| {
+        config.lifecycle.lease_ttl = openseat_studio_types::units::Duration::parse("3s").unwrap();
+    })
+    .await;
+    world.fresh().await;
+    let ttl = seconds(3);
+    let other = SqliteStore::open_beside(&world.dir.join("studio.db"), seconds(5))
+        .await
+        .unwrap();
+    let held = other.take_lease(InstanceId::new(), ttl, world.now()).await;
+    let held = held.unwrap().unwrap();
+    world.clock.set(world.now().minus(seconds(24 * 3600)));
+    let program = tokio::spawn(world.life.clone().run());
+    for _ in 0..8 {
+        tokio::time::sleep(ttl / 3).await;
+        world.clock.advance(ttl / 3);
+        let renewed = other.renew_lease(held.clone(), ttl, world.now()).await;
+        assert!(renewed.unwrap(), "the lease went to the one that waits");
+        assert!(!*world.life.active().borrow());
+    }
+    world.life.shut_down().await;
+    program.await.unwrap().unwrap();
+    other.close().await;
+}
+
 /// A defect in a pass ends one pass, and not the passes.
 #[tokio::test]
 async fn a_loop_that_panicked_begins_again() {

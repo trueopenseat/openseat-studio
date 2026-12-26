@@ -102,7 +102,7 @@ async fn a_start_survives_a_crash_at_every_point() {
         run_to_running,
         SessionState::Running,
         1,
-        8,
+        6,
     )
     .await;
 }
@@ -339,6 +339,7 @@ async fn sessions_from_before_the_start_marks_are_kept() {
     // One whose name an unmarked object has is not started and not stopped.
     let refused = world.drive(taken.id).await;
     assert!(refused.reason.detail.contains("launcher.object_conflict"));
+    assert_eq!(world.host.delivered(&theirs), None, "it got material");
     world
         .life
         .stop(&world.ana, refused, origin())

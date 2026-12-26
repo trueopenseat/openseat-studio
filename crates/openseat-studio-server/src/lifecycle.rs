@@ -9,6 +9,7 @@
 //!
 //! - `requests` decides what people ask for,
 //! - `worker` carries out the intent of one session, step by step,
+//! - `helper_events` stores what the root helper refused and made,
 //! - `reports` takes what agents say,
 //! - `idle` warns and stops what a policy has to end,
 //! - `reconcile` compares a backend with the store, and `dry_run` tells what
@@ -16,6 +17,7 @@
 //! - `run` holds the lease and keeps all of this going.
 
 mod dry_run;
+mod helper_events;
 mod idle;
 mod logs;
 mod people;

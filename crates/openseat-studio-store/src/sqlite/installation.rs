@@ -72,11 +72,33 @@ impl Installation for SqliteStore {
             .fetch_optional(&self.writer)
             .await
             .map_err(db)?;
-            let taken = row.as_ref().map(lease).transpose()?;
-            if let Some(taken) = &taken {
-                self.epoch.store(taken.epoch, Ordering::SeqCst);
-            }
-            Ok(taken)
+            self.taken(row.as_ref())
+        })
+    }
+
+    fn take_still_lease(
+        &self,
+        seen: Lease,
+        holder: InstanceId,
+        ttl: Duration,
+        now: Timestamp,
+    ) -> BoxFuture<'_, Result<Option<Lease>>> {
+        Box::pin(async move {
+            let row = sqlx::query(
+                "UPDATE leases SET holder = ?, epoch = epoch + 1, acquired_at = ?, expires_at = ?
+                 WHERE holder = ? AND epoch = ? AND expires_at = ?
+                 RETURNING holder, epoch, acquired_at, expires_at",
+            )
+            .bind(holder.to_string())
+            .bind(now.millis())
+            .bind(now.plus(ttl).millis())
+            .bind(seen.holder.to_string())
+            .bind(seen.epoch)
+            .bind(seen.expires_at.millis())
+            .fetch_optional(&self.writer)
+            .await
+            .map_err(db)?;
+            self.taken(row.as_ref())
         })
     }
 
@@ -103,6 +125,15 @@ impl Installation for SqliteStore {
 }
 
 impl SqliteStore {
+    /// Notes the epoch of a lease that this store has just taken.
+    fn taken(&self, row: Option<&SqliteRow>) -> Result<Option<Lease>> {
+        let taken = row.map(lease).transpose()?;
+        if let Some(taken) = &taken {
+            self.epoch.store(taken.epoch, Ordering::SeqCst);
+        }
+        Ok(taken)
+    }
+
     fn set_lease_end(&self, lease: Lease, end: Timestamp) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
             let done =

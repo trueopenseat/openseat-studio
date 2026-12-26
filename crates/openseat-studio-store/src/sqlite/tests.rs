@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::Lease;
 use crate::repo::{Audit, Installation};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::id::InstanceId;
@@ -50,6 +51,21 @@ async fn an_installation_keeps_its_id_and_has_one_server() {
         MIGRATIONS.last().unwrap().version
     );
     again.close().await;
+}
+
+/// A child between its fork and its `exec` has a copy of the lock file. That
+/// copy keeps nobody from the store once it is closed.
+#[tokio::test]
+async fn a_copy_of_the_lock_file_holds_no_closed_store() {
+    let dir = Dir::new();
+    let store = dir.open().await.unwrap();
+    let copy = {
+        let lock = store.lock.lock().unwrap();
+        lock.as_ref().unwrap().try_clone().unwrap()
+    };
+    store.close().await;
+    dir.open().await.unwrap().close().await;
+    drop(copy);
 }
 
 #[tokio::test]
@@ -115,6 +131,34 @@ async fn one_instance_holds_the_lease() {
             .unwrap()
             .is_some()
     );
+    store.close().await;
+}
+
+/// AT-SESS-07-3: a lease that has not moved can be taken before its end, and
+/// a write on an earlier reading of the row matches nothing.
+#[tokio::test]
+async fn a_lease_that_moved_is_not_taken_by_an_old_reading() {
+    let dir = Dir::new();
+    let store = dir.open().await.unwrap();
+    let first = store.take_lease(InstanceId::new(), TTL, NOW).await;
+    let first = first.unwrap().unwrap();
+    let next = InstanceId::new();
+    let take = |seen: Lease| store.take_still_lease(seen, next, TTL, NOW);
+    let a_moment = std::time::Duration::from_millis(1);
+    assert!(
+        store
+            .renew_lease(first.clone(), TTL, NOW.plus(a_moment))
+            .await
+            .unwrap()
+    );
+    assert_eq!(take(first.clone()).await.unwrap(), None);
+    let now = store.facts().await.unwrap().lease.unwrap();
+    let taken = take(now.clone()).await.unwrap().unwrap();
+    assert_eq!((taken.holder, taken.epoch), (next, 2));
+    // It works as any other lease: the last holder has lost it.
+    assert!(store.begin_under_lease().await.is_ok());
+    assert!(!store.renew_lease(first, TTL, NOW).await.unwrap());
+    assert_eq!(take(now).await.unwrap(), None);
     store.close().await;
 }
 

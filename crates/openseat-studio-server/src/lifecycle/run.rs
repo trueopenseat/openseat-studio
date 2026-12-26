@@ -99,14 +99,19 @@ impl Lifecycle {
     }
 
     /// Waits for the lease, and gives none where the server ends before.
+    ///
+    /// The end of a lease is a time of the host, and that clock can be set
+    /// back. So a lease is free too when nobody has renewed it for its whole
+    /// life, by the monotonic clock of this instance (DL-382).
     async fn take_lease(&self, holder: InstanceId) -> Option<Lease> {
         let ttl = self.parts.config.lifecycle.lease_ttl.std();
         let mut told: Option<Instant> = None;
+        let mut still: Option<(Lease, Instant)> = None;
         loop {
             if *self.ending.borrow() {
                 return None;
             }
-            match self.parts.store.take_lease(holder, ttl, self.now()).await {
+            match self.ask_for_lease(holder, ttl, &mut still).await {
                 Ok(Some(lease)) => return Some(lease),
                 Ok(None) => {
                     if told.is_none_or(|at| at.elapsed() >= ttl) {
@@ -120,6 +125,41 @@ impl Lifecycle {
             tokio::select! {
                 () = tokio::time::sleep(ttl / 3) => {}
                 () = self.ended() => return None,
+            }
+        }
+    }
+
+    /// Asks once for the lease. `still` is the lease of somebody else as it was
+    /// read, and since when it has not changed.
+    async fn ask_for_lease(
+        &self,
+        holder: InstanceId,
+        ttl: Duration,
+        still: &mut Option<(Lease, Instant)>,
+    ) -> Result<Option<Lease>> {
+        let store = &self.parts.store;
+        if let Some(lease) = store.take_lease(holder, ttl, self.now()).await? {
+            return Ok(Some(lease));
+        }
+        // The time of a reading is from before it when it ends the wait, and
+        // from after it when it begins one: the wait is never too short.
+        let asked = Instant::now();
+        let Some(found) = store.facts().await?.lease else {
+            return Ok(None);
+        };
+        match still {
+            Some((seen, since)) if *seen == found => {
+                if asked.saturating_duration_since(*since) < ttl {
+                    return Ok(None);
+                }
+                tracing::warn!(
+                    "nobody has renewed the lease for its whole life, so this instance takes it"
+                );
+                store.take_still_lease(found, holder, ttl, self.now()).await
+            }
+            _ => {
+                *still = Some((found, Instant::now()));
+                Ok(None)
             }
         }
     }

@@ -16,7 +16,7 @@ use openseat_studio_types::agent::StopOrder;
 use openseat_studio_types::error::{Error, ErrorCode, LastError, Result};
 use openseat_studio_types::id::{AgentCredentialId, SessionId};
 use openseat_studio_types::launcher::{
-    BootstrapMaterial, ListScope, ListedObject, ObjectRef, ObjectStatus, StartMark,
+    BootstrapMaterial, HomeCreator, ListScope, ListedObject, ObjectRef, ObjectStatus, StartMark,
 };
 use openseat_studio_types::secret::AgentSecretKind;
 use openseat_studio_types::session::{
@@ -297,6 +297,7 @@ impl Lifecycle {
             Ok(()) | Err(Halt::Moved) => Ok(Next::Again),
             Err(Halt::Own(error)) => Err(error),
             Err(Halt::Backend(error)) => {
+                self.note_refusal(session, &error).await?;
                 progress.hopeless = !matches!(
                     error.code,
                     ErrorCode::LauncherUnavailable | ErrorCode::LauncherStartFailed
@@ -372,10 +373,13 @@ impl Lifecycle {
                 ErrorCode::StoreUnavailable => Halt::Own(error),
                 _ => Halt::Backend(error),
             })?;
-        launcher
-            .prepare_home(identity, session.spec.home, deadline)
+        let home = launcher
+            .prepare_home(identity.clone(), session.spec.home, deadline)
             .await
             .map_err(Halt::Backend)?;
+        if home.created_by == HomeCreator::Launcher {
+            self.note_new_home(session, &identity).await?;
+        }
         self.still_starts(session).await?;
 
         // A new token for each attempt: the agent of an earlier one may have
@@ -403,11 +407,8 @@ impl Lifecycle {
             generation: session.generation,
             handle: session.handle.clone(),
         };
-        launcher
-            .agent_bootstrap(row.object_name.clone(), material.clone(), deadline)
-            .await
-            .map_err(Halt::Backend)?;
-        self.still_starts(session).await?;
+        // `start` judges an object that has the name already before it places
+        // the material, so nothing is placed ahead of it (DL-381).
         let object = launcher
             .start(request, material, deadline)
             .await
@@ -567,6 +568,7 @@ impl Lifecycle {
             Err(Halt::Own(error)) => Err(error),
             Err(Halt::Backend(error)) => {
                 tracing::warn!(session = %session.id, %error, "a stop failed");
+                self.note_refusal(session, &error).await?;
                 let unavailable = error.code == ErrorCode::LauncherUnavailable;
                 let late = error.detail.contains_key("deadline");
                 progress.failed(error, self.now());
@@ -611,6 +613,11 @@ impl Lifecycle {
             Err(Halt::Own(error)) => Err(error),
             Err(Halt::Backend(error)) => {
                 tracing::warn!(session = %session.id, %error, "an attempt to delete failed");
+                // The attempts have no end, and the same refusal is told once.
+                let last = session.intent_last_error.as_ref();
+                if last.is_none_or(|last| last.code != error.code) {
+                    self.note_refusal(session, &error).await?;
+                }
                 let code = Reason::DeleteRequested;
                 let detail = format!("{} The backend answered {}", code.sentence(), told(&error));
                 let step = Step::Reason(because(code, detail));

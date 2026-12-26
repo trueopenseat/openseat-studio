@@ -99,6 +99,8 @@ struct Script {
     hangs: Mutex<Option<String>>,
     /// This object can be neither stopped nor deleted.
     stuck: Mutex<Option<ObjectName>>,
+    /// The backend refuses this operation with this answer.
+    refuses: Mutex<Option<(&'static str, Error)>>,
 }
 
 impl Script {
@@ -107,6 +109,13 @@ impl Script {
             return Err(Error::of(ErrorCode::LauncherStopFailed));
         }
         Ok(())
+    }
+
+    fn admits(&self, operation: &str) -> Result<()> {
+        match &*lock(&self.refuses) {
+            Some((refused, error)) if *refused == operation => Err(error.clone()),
+            _ => Ok(()),
+        }
     }
 
     /// Lets the program run without a stop, and forgets the points so far.
@@ -157,6 +166,7 @@ impl Launcher for Gate {
             !self.script.panics.swap(false, Ordering::SeqCst),
             "a defect"
         );
+        self.script.admits("prepare_home")?;
         let call = Launcher::prepare_home(&self.inner, identity, home, deadline);
         self.script.around(call).await
     }
@@ -175,11 +185,13 @@ impl Launcher for Gate {
         material: BootstrapMaterial,
         deadline: Instant,
     ) -> Result<ObjectRef> {
+        self.script.admits("start")?;
         let call = Launcher::start(&self.inner, request, material, deadline);
         self.script.around(call).await
     }
     async fn stop(&self, object: ObjectRef, grace: Duration, deadline: Instant) -> Result<()> {
         self.script.holds(&object)?;
+        self.script.admits("stop")?;
         let call = Launcher::stop(&self.inner, object, grace, deadline);
         self.script.around(call).await
     }

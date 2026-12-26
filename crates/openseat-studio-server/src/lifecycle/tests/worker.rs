@@ -423,23 +423,129 @@ async fn an_object_that_stays_after_its_deletion_ends_no_stop() {
 /// after that call.
 #[tokio::test]
 async fn a_stop_during_a_start_begins_no_other_call_of_the_start() {
-    // After the home, and after the material.
-    for (point, delivered) in [(1, 0), (3, 1)] {
+    // After the home is there.
+    let world = World::new().await;
+    let session = world.start().await;
+    world.script.stop_after(1);
+    let stop = async {
+        world.script.reached.notified().await;
+        let now = world.session(session.id).await;
+        world.life.stop(&world.ana, now, origin()).await.unwrap();
+        world.script.free();
+        world.script.go_on.notify_one();
+    };
+    let (stopped, ()) = tokio::join!(world.drive(session.id), stop);
+    assert_eq!(stopped.state, SessionState::Stopped);
+    assert_eq!(world.count("prepare_home"), 1);
+    assert_eq!(world.count("start"), 0);
+}
+
+/// DL-381: `start` brings the material itself. A call before it could give
+/// new material to an object that `start` then refuses.
+#[tokio::test]
+async fn a_start_gives_its_material_to_start_alone() {
+    let world = World::new().await;
+    world
+        .host
+        .fail("start", ErrorCode::LauncherStartFailed, Some(2));
+    let session = world.start().await;
+    world.work(session.id, seconds(60)).await;
+    assert_eq!(world.count("start"), 3);
+    assert_eq!(world.count("agent_bootstrap"), 0);
+    assert_eq!(
+        world.host.delivered(&session.handle.object_name(1)),
+        Some(1)
+    );
+    let running = world.ready(session.id).await;
+    assert_eq!(running.state, SessionState::Running);
+}
+
+/// DL-368: the helper has no access to the store, so its refusal of an
+/// account is stored here, once, with the step that refused.
+#[tokio::test]
+async fn a_refusal_of_the_helper_is_stored() {
+    let step = Error::of(ErrorCode::IdentityUidRefused)
+        .with("step", "uid in operator range")
+        .with("uid_is", "below min_uid");
+    let malformed = openseat_studio_types::helper::bad_request("profile");
+    for (operation, error, kind) in [
+        ("prepare_home", step.clone(), AuditKind::IdentityRefused),
+        ("start", step, AuditKind::IdentityRefused),
+        ("start", malformed, AuditKind::HelperRefused),
+    ] {
         let world = World::new().await;
+        *lock(&world.script.refuses) = Some((operation, error.clone()));
         let session = world.start().await;
-        world.script.stop_after(point);
-        let stop = async {
-            world.script.reached.notified().await;
-            let now = world.session(session.id).await;
-            world.life.stop(&world.ana, now, origin()).await.unwrap();
-            world.script.free();
-            world.script.go_on.notify_one();
-        };
-        let (stopped, ()) = tokio::join!(world.drive(session.id), stop);
-        assert_eq!(stopped.state, SessionState::Stopped);
-        assert_eq!(world.count("agent_bootstrap"), delivered);
-        assert_eq!(world.count("start"), 0);
+        let failed = world.work(session.id, seconds(301)).await;
+        assert_eq!(failed.state, SessionState::Failed);
+        let events = world.events(kind).await;
+        assert_eq!(events.len(), 1, "{operation}");
+        let event = &events[0];
+        assert_eq!(event.actor, Actor::user(world.ana.caller.user));
+        let subject = world.ana.caller.user.to_string();
+        assert_eq!(event.subject.id.as_ref(), Some(&subject));
+        assert_eq!(event.outcome, Outcome::Denied);
+        assert_eq!(event.reason.as_deref(), Some(error.code.as_str()));
+        assert_eq!(event.detail["session"], session.id.to_string());
+        assert_eq!(event.detail["backend"], "local");
+        for (member, value) in &error.detail {
+            assert_eq!(&event.detail[member], value);
+        }
     }
+
+    // A failure is no refusal.
+    let world = World::new().await;
+    let failure = Error::of(ErrorCode::LauncherUnavailable);
+    *lock(&world.script.refuses) = Some(("prepare_home", failure));
+    let session = world.start().await;
+    world.work(session.id, seconds(301)).await;
+    for kind in [AuditKind::IdentityRefused, AuditKind::HelperRefused] {
+        assert!(world.events(kind).await.is_empty());
+    }
+}
+
+/// DL-368: a stop or a delete that the helper refuses names no account. A
+/// delete is tried again for ever, and one refusal is one event.
+#[tokio::test]
+async fn a_refused_end_of_a_session_is_stored_once() {
+    let world = World::new().await;
+    let session = world.running().await;
+    let malformed = openseat_studio_types::helper::bad_request("operation");
+    *lock(&world.script.refuses) = Some(("stop", malformed));
+    let deleting = world.life.delete(&world.ana, session, origin()).await;
+    deleting.unwrap();
+    world.work(world.sessions().await[0].id, seconds(600)).await;
+    let events = world.events(AuditKind::HelperRefused).await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].subject.id, None);
+}
+
+/// DL-368: a home that the helper made is stored, and one that was there is
+/// not.
+#[tokio::test]
+async fn a_home_that_was_made_is_stored() {
+    let world = World::new().await;
+    let session = world.running().await;
+    let homes = async || world.events(AuditKind::HelperHomeCreated).await;
+    let events = homes().await;
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.outcome, Outcome::Success);
+    assert_eq!(event.actor, Actor::user(world.ana.caller.user));
+    assert_eq!(
+        serde_json::Value::Object(event.detail.clone()),
+        serde_json::json!({
+            "backend": "local", "session": session.id.to_string(),
+            "uid": 1001, "name": "ana", "mode": "0700",
+        })
+    );
+    let stopping = world.life.stop(&world.ana, session.clone(), origin()).await;
+    stopping.unwrap();
+    let stopped = world.drive(session.id).await;
+    let resumed = world.life.resume(&world.ana, stopped, origin()).await;
+    world.drive(resumed.unwrap().id).await;
+    assert_eq!(world.count("prepare_home"), 2);
+    assert_eq!(homes().await.len(), 1);
 }
 
 /// The limits of a state and the pauses last as long as they should when the

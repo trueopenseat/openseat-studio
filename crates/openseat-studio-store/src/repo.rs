@@ -39,6 +39,10 @@ repository! {
         fn facts() -> StoreFacts;
         /// Takes the lease where nobody holds it. `None` is `store.lease_held`.
         fn take_lease(holder: InstanceId, ttl: std::time::Duration, now: Timestamp) -> Option<Lease>;
+        /// Takes the lease from a holder that has stopped without a word,
+        /// while the row is still as it was `seen`. `None` where it moved.
+        /// The caller has seen it so for the whole life of a lease (DL-382).
+        fn take_still_lease(seen: Lease, holder: InstanceId, ttl: std::time::Duration, now: Timestamp) -> Option<Lease>;
         /// Renews the lease. `false` means that it is lost.
         fn renew_lease(lease: Lease, ttl: std::time::Duration, now: Timestamp) -> bool;
         /// Ends the lease at an orderly stop.
