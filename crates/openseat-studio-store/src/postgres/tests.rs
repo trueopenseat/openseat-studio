@@ -657,7 +657,11 @@ async fn at_depl_03_1_a_change_waits_for_a_lock_only_so_long() {
     let Some(dir) = Dir::ready() else { return };
     let (store, _) = leased(&dir).await;
     let other = dir.connect().await;
-    let held = other.begin_change().await.unwrap();
+    let mut held = other.begin_change().await.unwrap();
+    // The Studio's own idle change would end after the same 5 seconds.
+    held.execute("SET LOCAL idle_in_transaction_session_timeout TO 0")
+        .await
+        .unwrap();
     let began = Instant::now();
     let error = store.record(vec![event()], NOW).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::StoreUnavailable);
