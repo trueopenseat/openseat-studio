@@ -136,6 +136,12 @@ class Visitor:
         return WebSocket(self.browser, self.host, "/ws")
 
 
+def shown(status, text):
+    """An answer in a few words."""
+    title = re.search(r"<title>(.*?)</title>", text)
+    return f"{status} {title[1] if title else text[:80]}"
+
+
 def of_her_manager(*command):
     """Runs a command as ana with the service manager of her account."""
     home = f"XDG_RUNTIME_DIR=/run/user/{HOME.stat().st_uid}"
@@ -179,6 +185,7 @@ def products_on_ports(ana, ben, first, second, two):
 
     step("the port of a notebook goes to the second session")
     notebook.open()
+    pid, port = product_of(notebook)
     laptop = Laptop(ana, notebook)
     holder = laptop.begin("ssh", laptop.name, f"exec python3 {HOME}/program.py first 127.0.0.1 {SHARED}")
     until("the program beside the notebook", listens, 60)
@@ -191,10 +198,10 @@ def products_on_ports(ana, ben, first, second, two):
     page = Visitor(ana, notebook.host)
     status, text = page.ask()
     check(f"she sees the notebook: {status}", status == 200 and "The program" not in text)
+    notebooks = shown(status, text)
     manager = subprocess.run(["pgrep", "-u", "studio-ana", "-f", "sd-pam"], capture_output=True, text=True)
     check("she is signed in at the host", manager.stdout)
 
-    pid, port = product_of(notebook)
     (HOME / "came-thief").unlink(missing_ok=True)
     two.run(f"python3 {HOME}/program.py thief 127.0.0.1 {port} waits 2>/dev/null & sleep 1")
     os.kill(pid, signal.SIGKILL)
@@ -207,11 +214,11 @@ def products_on_ports(ana, ben, first, second, two):
             page = Visitor(ana, notebook.host)
             continue
         check(f"she got the program of the second: {text}", "The program of" not in text)
-        title = re.search(r"<title>(.*?)</title>", text)
-        said = f"{status} {title[1] if title else text[:80]}"
+        said = shown(status, text)
         seen[said] = seen.get(said, 0) + 1
         taken = taken or bool(listens(port))
     print(f"   the answers: {seen}; connections to the program: {came('thief')}")
+    check("the notebook is gone", notebooks not in seen)
     check("the program had the port", taken)
     check("nothing came to it", came("thief") == 0)
     subprocess.run(["pkill", "-KILL", "-f", f"{HOME}/program.py"], check=True)
