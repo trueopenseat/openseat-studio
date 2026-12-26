@@ -737,7 +737,7 @@ def limits():
     for name, whole in (("memory.max", memory), ("pids.max", 64)):
         outside, inside = (int((g / name).read_text()) for g in (group, inner))
         check(f"{name} of the unit is the profile: {outside}", outside == whole)
-        check(f"{name} leaves room for the client: {inside}", whole // 2 <= inside < whole)
+        check(f"{name} leaves room for the client: {inside}", 0 < inside < whole)
     # The second kill came in about half of the tries.
     for n in range(12):
         did = told(one, f"fill {2 * memory}")

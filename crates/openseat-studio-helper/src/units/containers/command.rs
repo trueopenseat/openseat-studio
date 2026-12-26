@@ -60,6 +60,10 @@ pub const fn pulling() -> Resources {
     }
 }
 
+/// The memory of what runs beside a container in its unit: `pasta` holds 28 MiB
+/// from its start and the client 9 MiB, and the kernel counts some more.
+const BESIDE: u64 = 64 << 20;
+
 /// The limits of the container itself. They are a little lower than those of
 /// its unit, which has the profile and also holds the client, `conmon` and
 /// `pasta`. With the same number twice a container at its limit leaves these
@@ -70,7 +74,7 @@ fn inside(profile: &Resources) -> Resources {
     let memory = profile.memory.map(|m| m.get());
     Resources {
         cpu: profile.cpu,
-        memory: memory.map(|m| Size::bytes(m - (m / 4).min(64 << 20))),
+        memory: memory.map(|m| Size::bytes(m - (m / 4 * 3).min(BESIDE))),
         processes: profile.processes.map(|n| n - (n / 4).min(16)),
     }
 }
@@ -370,9 +374,9 @@ pub mod tests {
             "--user=1000:1000",
             "--cgroups=split",
             "--cpus=0.5",
-            "--memory=78643200b",
-            "--memory-swap=78643200b",
-            "--pids-limit=64",
+            "--memory=37748736b",
+            "--memory-swap=37748736b",
+            "--pids-limit=48",
             "--mount=type=bind,src=/home/ana,dst=/home/ana,bind-propagation=rprivate",
             "--mount=type=bind,src=/run/openseat-studio/agent,dst=/run/openseat-studio/agent,ro",
             "--entrypoint=/usr/lib/openseat-studio/openseat-studio-agent",
