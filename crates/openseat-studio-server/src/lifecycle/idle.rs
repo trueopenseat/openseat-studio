@@ -19,6 +19,7 @@ use openseat_studio_types::audit::{
 };
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::SessionId;
+use openseat_studio_types::scripted::Returned;
 use openseat_studio_types::session::{
     EventActor, LifecycleActor, Reason, Session, SessionState, Transition,
 };
@@ -123,6 +124,8 @@ impl Heard {
 #[derive(Clone, Debug)]
 pub(super) struct Watched {
     heard: Heard,
+    /// What the script of the type returned for this generation.
+    scripted: Option<Returned>,
     generation: u32,
     /// When the generation began.
     start: Steady,
@@ -209,7 +212,11 @@ impl Lifecycle {
     /// The limits of a session: preset over type over `[idle]`, each by
     /// itself.
     fn limits(&self, session: &Session) -> Limits {
-        self.parts.catalogue.limits(&session.spec)
+        let returned = self.known(session.id, session.generation, |w| w.scripted.clone());
+        let returned = returned.flatten();
+        self.parts
+            .catalogue
+            .limits(&session.spec, returned.as_ref())
     }
 
     /// Judges every running session. One that cannot be judged does not keep
@@ -255,8 +262,10 @@ impl Lifecycle {
         }
         let store = &self.parts.store;
         let object = store.object(session.id, session.generation).await?;
-        let created = object.map_or(session.created_at, |o| o.created_at);
-        let signals = self.parts.catalogue.signals(&session.spec.session_type);
+        let created = object.as_ref().map_or(session.created_at, |o| o.created_at);
+        let scripted = object.and_then(|o| o.extension.scripted);
+        let catalogue = &self.parts.catalogue;
+        let signals = catalogue.signals(&session.spec.session_type, scripted.as_ref());
         let (now, wall) = (self.steady(), self.now());
         let mut memory = self.memory();
         let began = memory.began;
@@ -267,7 +276,8 @@ impl Lifecycle {
             start = start.max(began);
         }
         let watched = Watched {
-            heard: Heard::of(signals),
+            heard: Heard::of(&signals),
+            scripted,
             generation: session.generation,
             start,
             active: start.max(began),

@@ -5,7 +5,7 @@ use super::dialect::session_type_is;
 use super::sign_ins::still_admitted;
 use super::{Connection, Database, Engine, Record, db, finish, idempotency};
 use crate::model::{
-    ContentCookie, Finding, IntentChange, LiveObjects, NewSession, ObjectChange, Page,
+    ContentCookie, Extension, Finding, IntentChange, LiveObjects, NewSession, ObjectChange, Page,
     SessionChange, SessionFilter, SessionObject, StartupLog, Step,
 };
 use crate::repo::{Events, Sessions, unavailable};
@@ -34,7 +34,8 @@ const SESSION: &str = "SELECT id, spec, handle, state, state_reason, generation,
      FROM sessions WHERE ";
 const OBJECT: &str =
     "SELECT session_id, generation, backend, object_name, nonce, start_mark, needs,
-     status, identity, created_at, removed_at FROM session_objects WHERE ";
+     status, identity, created_at, removed_at, script_result, start_hooks, stop_hooks_started_at
+     FROM session_objects WHERE ";
 
 fn get<'r, T>(row: &'r Record, name: &str) -> Result<T>
 where
@@ -107,6 +108,11 @@ fn object_of(row: &Record) -> Result<SessionObject> {
         identity: from_maybe_json(get(row, "identity")?)?,
         created_at: time(row, "created_at")?,
         removed_at: maybe_time(row, "removed_at")?,
+        extension: Extension {
+            scripted: from_maybe_json(get(row, "script_result")?)?,
+            start_hooks: from_json(get(row, "start_hooks")?)?,
+            stop_hooks_started_at: maybe_time(row, "stop_hooks_started_at")?,
+        },
     })
 }
 
@@ -145,8 +151,9 @@ fn finding_of(row: &Record) -> Result<Finding> {
 async fn insert_object(tx: &mut Connection, object: &SessionObject) -> Result<()> {
     sqlx::query(
         "INSERT INTO session_objects (session_id, generation, backend, object_name, nonce,
-             start_mark, needs, status, identity, created_at, removed_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+             start_mark, needs, status, identity, created_at, removed_at, script_result,
+             start_hooks, stop_hooks_started_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     )
     .bind(object.session_id.to_string())
     .bind(i64::from(object.generation))
@@ -159,6 +166,14 @@ async fn insert_object(tx: &mut Connection, object: &SessionObject) -> Result<()
     .bind(maybe_json(object.identity.as_ref())?)
     .bind(object.created_at.millis())
     .bind(object.removed_at.map(Timestamp::millis))
+    .bind(maybe_json(object.extension.scripted.as_ref())?)
+    .bind(json(&object.extension.start_hooks)?)
+    .bind(
+        object
+            .extension
+            .stop_hooks_started_at
+            .map(Timestamp::millis),
+    )
     .execute(tx)
     .await
     .map(drop)
@@ -200,8 +215,9 @@ async fn update_object(
         "UPDATE session_objects SET nonce = COALESCE(nonce, $1),
              start_mark = COALESCE(start_mark, $2), needs = COALESCE($3, needs),
              status = COALESCE($4, status), identity = COALESCE(identity, $5),
-             removed_at = COALESCE(removed_at, $6)
-         WHERE session_id = $7 AND generation = $8",
+             removed_at = COALESCE(removed_at, $6), start_hooks = COALESCE($7, start_hooks),
+             stop_hooks_started_at = COALESCE(stop_hooks_started_at, $8)
+         WHERE session_id = $9 AND generation = $10",
     )
     .bind(&change.nonce)
     .bind(change.start_mark.as_ref().map(StartMark::as_str))
@@ -209,6 +225,8 @@ async fn update_object(
     .bind(change.status.map(ObjectRowStatus::as_str))
     .bind(maybe_json(change.identity.as_ref())?)
     .bind(removed.then_some(now.millis()))
+    .bind(maybe_json(change.start_hooks.as_ref())?)
+    .bind(change.stop_hooks_started_at.map(Timestamp::millis))
     .bind(session.to_string())
     .bind(i64::from(change.generation))
     .execute(tx)
@@ -314,6 +332,11 @@ async fn transition(
                 identity: new.identity,
                 created_at: session.intent_at.unwrap_or(now),
                 removed_at: None,
+                extension: Extension {
+                    scripted: new.scripted,
+                    start_hooks: new.start_hooks.unwrap_or_default(),
+                    stop_hooks_started_at: None,
+                },
             };
             insert_object(tx, &object).await?;
             delete_tails(tx, session.id, i64::from(session.generation) - TAILS + 1).await?;

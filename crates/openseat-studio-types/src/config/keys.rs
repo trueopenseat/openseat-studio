@@ -6,7 +6,7 @@ use crate::units::{Duration, Size};
 use Absent::{Is, Required, Unset};
 use Kind::{
     Addresses, Bool, Bytes, CpuShare, File, Host, Https, Int, Later, Listen, OneOf, Span, Text,
-    Texts, Url,
+    Texts, Url, Values, Variables,
 };
 
 /// The type of a value (CFG-02).
@@ -32,6 +32,11 @@ pub(super) enum Kind {
     Text,
     Texts,
     Url,
+    /// A text or a whole number, or a list of them.
+    Values,
+    /// A table of texts.
+    #[expect(dead_code, reason = "the hooks, which come next")]
+    Variables,
 }
 
 const CEILINGS: &[&str] = &["off", "owner", "named", "signed_in", "public_link"];
@@ -69,6 +74,8 @@ impl Kind {
             Text => "text in quotes".into(),
             Texts => "a list of texts".into(),
             Url => "a URL with http or https".into(),
+            Values => "a value in quotes, or a list of them; a count is a whole number".into(),
+            Variables => "a table of texts".into(),
         }
     }
 }
@@ -367,10 +374,25 @@ pub(super) const KEYS: &[Key] = &[
     key("builds.lifecycle_timeout", 5, Later, Is(r#""30m""#)),
     key("builds.max_concurrent_builds", 5, Later, Is(r#"2"#)),
     key("builds.image_retention", 5, Later, Is(r#""30d""#)),
-    key("session_types.operator_definitions_dir", 6, Later, Is(r#""/etc/openseat-studio/session-types.d""#)),
-    key("session_types.scripts_enabled", 6, Later, Is(r#"false"#)),
-    key("policy.policy_version", 6, Later, Unset),
-    key("policy.rules", 6, Later, Is(r#"[]"#)),
+    key("session_types.operator_definitions_dir", 6, File, Is(r#""/etc/openseat-studio/session-types.d""#)),
+    key("session_types.scripts_enabled", 6, Bool, Is(r#"false"#)),
+    key("policy.policy_version", 6, Int(0, 4_294_967_295), Unset),
+    key("policy.rules[].id", 6, Text, Unset),
+    key("policy.rules[].effect", 6, OneOf(&["permit", "forbid"]), Unset),
+    key("policy.rules[].reason", 6, Text, Unset),
+    key("policy.rules[].user", 6, Values, Unset),
+    key("policy.rules[].groups", 6, Values, Unset),
+    key("policy.rules[].roles", 6, Values, Unset),
+    key("policy.rules[].session_type", 6, Values, Unset),
+    key("policy.rules[].environment_kind", 6, Values, Unset),
+    key("policy.rules[].preset", 6, Values, Unset),
+    key("policy.rules[].repository", 6, Values, Unset),
+    key("policy.rules[].backend", 6, Values, Unset),
+    key("policy.rules[].backend_kind", 6, Values, Unset),
+    key("policy.rules[].profile", 6, Values, Unset),
+    key("policy.rules[].profile.cpu", 6, Values, Unset),
+    key("policy.rules[].profile.memory", 6, Values, Unset),
+    key("policy.rules[].profile.processes", 6, Values, Unset),
     key("hooks.hooks_version", 6, Later, Unset),
     key("hooks.start", 6, Later, Is(r#"[]"#)),
     key("hooks.stop", 6, Later, Is(r#"[]"#)),

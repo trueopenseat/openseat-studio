@@ -1,6 +1,6 @@
 use super::super::tests::{Dir, NOW, TTL};
 use super::*;
-use crate::model::{KeptAnswer, LoginIdentity, SessionChange, User, UserChange};
+use crate::model::{Extension, KeptAnswer, LoginIdentity, SessionChange, User, UserChange};
 use crate::repo::{Idempotency, Installation, Users};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::id::{InstanceId, LoginIdentityId};
@@ -70,6 +70,7 @@ fn new_session(owner: UserId, cap: Option<u32>) -> NewSession {
             identity: None,
             created_at: NOW,
             removed_at: None,
+            extension: Default::default(),
         },
         event: SessionEvent {
             id: SessionEventId::new(),
@@ -459,6 +460,112 @@ async fn a_resume_starts_a_new_generation() {
     assert_eq!(
         store.startup_log(session.id, 3).await.unwrap().unwrap(),
         tail(3)
+    );
+    store.close().await;
+}
+
+/// HOOK-03, HOOK-04, XTND-03: what a script and the hooks of a generation
+/// need is kept with it, the time of its stop hooks for good, and the next
+/// generation has its own.
+#[tokio::test]
+async fn a_generation_keeps_its_script_and_its_hooks() {
+    use LifecycleActor as A;
+    use openseat_studio_types::hooks::{Hook, HookProgress, OnFailure, StartHook};
+    let Some(dir) = Dir::ready() else { return };
+    let store = leased(&dir).await;
+    let mut session = created(&store, UserId::new()).await;
+    assert_eq!(
+        store
+            .object(session.id, 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .extension,
+        Extension::default()
+    );
+    let hook = Hook {
+        command: vec!["true".into()],
+        env: [("A".to_owned(), "b".to_owned())].into(),
+        cwd: openseat_studio_types::session_type::Cwd::Home,
+        timeout: openseat_studio_types::units::Duration::secs(30),
+        on_failure: OnFailure::Fail,
+    };
+    let mut hooks = StartHook::rows(&[hook.clone(), hook]);
+    let sent = |hooks: &Vec<StartHook>, at| ObjectChange {
+        generation: 1,
+        start_hooks: Some(hooks.clone()),
+        stop_hooks_started_at: at,
+        ..ObjectChange::default()
+    };
+    store
+        .change_object(session.id, sent(&hooks, None), NOW)
+        .await
+        .unwrap();
+    hooks[0].result = HookProgress::Sent;
+    hooks[0].sent_at = Some(NOW);
+    store
+        .change_object(session.id, sent(&hooks, Some(NOW)), NOW)
+        .await
+        .unwrap();
+    let later = Some(Timestamp::from_millis(NOW.millis() + 5));
+    store
+        .change_object(session.id, sent(&hooks, later), NOW)
+        .await
+        .unwrap();
+    let kept = store
+        .object(session.id, 1)
+        .await
+        .unwrap()
+        .unwrap()
+        .extension;
+    assert_eq!(kept.start_hooks, hooks);
+    assert_eq!(kept.stop_hooks_started_at, Some(NOW));
+
+    session = go(
+        &store,
+        &session,
+        Transition::T2,
+        Reason::CreatingSession,
+        A::System,
+    )
+    .await;
+    session = go(
+        &store,
+        &session,
+        Transition::T5,
+        Reason::StartHookFailed,
+        A::System,
+    )
+    .await;
+    let mut resume = change(
+        &session,
+        Step::Transition(Transition::T15, reason(Reason::CreatingSession)),
+        person(session.spec.owner),
+    );
+    let own = Extension {
+        scripted: serde_json::json!({"cwd": "workspace"}).as_object().cloned(),
+        start_hooks: hooks.split_off(1),
+        stop_hooks_started_at: None,
+    };
+    resume.object = Some(ObjectChange {
+        generation: 2,
+        scripted: own.scripted.clone(),
+        start_hooks: Some(own.start_hooks.clone()),
+        ..ObjectChange::default()
+    });
+    session = store
+        .change_session(resume, vec![], NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .object(session.id, 2)
+            .await
+            .unwrap()
+            .unwrap()
+            .extension,
+        own
     );
     store.close().await;
 }
@@ -853,6 +960,7 @@ async fn a_row_from_before_the_start_marks_gets_one_once() {
     store
         .seed(
             "ALTER TABLE session_objects DROP COLUMN start_mark;
+             ALTER TABLE session_objects DROP COLUMN script_result;
              DROP TABLE public_link_cookies;
              DROP TABLE port_grants;
              ALTER TABLE meta DROP COLUMN key_fingerprint;

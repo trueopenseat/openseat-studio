@@ -1593,3 +1593,191 @@ async fn no_session_type_brings_the_server_of_an_editor() {
         assert!(!report.is_ready());
     }
 }
+
+/// A host whose operator has these files. The types `shell` and `theia` are
+/// enabled where they are there.
+async fn with_files(files: &[(&str, &str)], more: &str) -> (Host, Report) {
+    use crate::catalogue::operator::Folder;
+    let mut host = Host::new().await;
+    let own = host.dir.join("own");
+    std::fs::create_dir(&own).unwrap();
+    std::fs::set_permissions(&own, PermissionsExt::from_mode(0o755)).unwrap();
+    for (name, text) in files {
+        std::fs::write(own.join(name), text).unwrap();
+        std::fs::set_permissions(own.join(name), PermissionsExt::from_mode(0o644)).unwrap();
+    }
+    let mut config = config_in(&host.dir, OPEN_CONTENT, more);
+    config.definitions_dir.clone_from(&own);
+    for name in ["shell", "theia"] {
+        if files.iter().any(|(f, _)| *f == format!("{name}.toml")) {
+            config.session_types.push(name.into());
+        }
+    }
+    config.scripts_enabled = more.contains("# scripts");
+    let config = Arc::new(config);
+    host.around.catalogue = Catalogue::with_operator(
+        config.clone(),
+        host.dir.join("types"),
+        Products::of_this_host(),
+        Folder::of_a_test(&own),
+        Arc::new(crate::script::Workers::new(PathBuf::new())),
+    );
+    host.around.catalogue.assume_installed();
+    let report = examine(&config, &host.around, false).await;
+    (host, report)
+}
+
+const THEIA: &str = include_str!("../../../openseat-studio-types/tests/theia.toml");
+
+/// A type of the operator in the version before, as the package has them.
+fn shell() -> String {
+    let own = include_str!("../../../openseat-studio-types/definitions/terminal.toml");
+    own.replace("name = \"terminal\"", "name = \"shell\"")
+}
+
+/// AT-EXTN-01-1, AT-EXTN-01-2, AT-EXTN-06-1: without anything of the operator
+/// each probe says so, and with it what is weaker is a warning.
+#[tokio::test]
+async fn what_the_operator_adds_is_told() {
+    use ProbeOutcome::{Ok, Warning};
+    let (_host, report) = with_files(&[], "").await;
+    for (id, line) in [
+        ("CHK-XTND-01", "operator session types: none"),
+        (
+            "CHK-XTND-02",
+            "scripted definitions: scripts disabled, TOML-only definitions, 0 sidecars not evaluated",
+        ),
+        (
+            "CHK-XTND-03",
+            "launch policy: none, today's behaviour exactly",
+        ),
+        ("CHK-XTND-04", "hooks: none configured"),
+        ("CHK-XTND-05", "external backends: none configured"),
+        (
+            "CHK-XTND-06",
+            "extension contract versions: all in the current-and-previous window",
+        ),
+    ] {
+        assert_eq!(report.message(id), line);
+        assert_eq!(report.outcome(id), Ok);
+    }
+
+    let attested = shell()
+        .replace("definition_version = 1", "definition_version = 2")
+        .replacen("licence_row = \"LIC-05\"\n", "licence.spdx = \"MIT\"\nlicence.source = \"its LICENSE\"\nlicence.checked_date = 2026-05-01\n", 1);
+    let policy = "[policy]\npolicy_version = 1\n[[policy.rules]]\nid = \"no\"\neffect = \"forbid\"\nreason = \"r\"\n";
+    let files = [
+        ("shell.toml", &*attested),
+        ("theia.toml", THEIA),
+        ("shell.star", "x = 1"),
+    ];
+    let (_host, report) = with_files(&files, policy).await;
+    assert_eq!(report.to_fix(), [""; 0]);
+    for (id, lines) in [
+        (
+            "CHK-XTND-01",
+            &[
+                "operator session types: 2 definitions valid",
+                "session type shell: its licence MIT was last checked by the operator on 2026-05-01",
+                "session type theia: private_listener is partial",
+            ][..],
+        ),
+        (
+            "CHK-XTND-02",
+            &[
+                "1 sidecars not evaluated",
+                "session type shell: not available",
+            ],
+        ),
+        (
+            "CHK-XTND-03",
+            &[
+                "launch policy: 1 rules, digest sha256:",
+                "every launch is denied",
+            ],
+        ),
+    ] {
+        assert_eq!(report.outcome(id), Warning, "{id}");
+        for line in lines {
+            assert!(report.message(id).contains(line), "{}", report.message(id));
+        }
+    }
+    let (_host, report) = with_files(&[("shell.toml", &shell())], "# scripts\n").await;
+    assert_eq!(report.outcome("CHK-XTND-01"), Ok);
+    assert!(
+        report
+            .message("CHK-XTND-02")
+            .contains("scripts enabled, 0 sidecars")
+    );
+    assert_eq!(report.outcome("CHK-XTND-02"), Warning);
+    assert_eq!(report.outcome("CHK-XTND-06"), Warning);
+    let told = report.message("CHK-XTND-06");
+    assert!(
+        told.contains("shell: definition_version 1 is the previous"),
+        "{told}"
+    );
+}
+
+/// AT-EXTN-01-3, AT-EXTN-01-4, AT-EXTN-06-2: every mistake of every file is
+/// told at once, each with its code.
+#[tokio::test]
+async fn every_mistake_of_the_operator_is_told_at_once() {
+    let long = format!("#{}", "x".repeat(64 * 1024));
+    let two = shell()
+        .replace(
+            "needs_shell = true",
+            "needs_shell = true\ngallery_env = \"X\"",
+        )
+        .replace("html_origin = \"none\"", "html_origin = \"may_request\"");
+    let files = [
+        ("shell.toml", &*two),
+        (
+            "theia.toml",
+            &THEIA.replace("definition_version = 2", "definition_version = 7"),
+        ),
+        ("terminal.toml", &shell()),
+        ("theia.star", &long),
+        ("lone.star", ""),
+    ];
+    let policy = "[policy]\npolicy_version = 5\n";
+    let (host, report) = with_files(&files, policy).await;
+    let own = &report.probe("CHK-XTND-01").lines;
+    for part in [
+        "gallery_env",
+        "html",
+        "definition_version 7",
+        "a type of the Studio has this name",
+        "session type shell is enabled and cannot start",
+        "session type theia is enabled and cannot start",
+    ] {
+        assert!(own.iter().any(|l| l.contains(part)), "{part}: {own:#?}");
+    }
+    let scripts = report.message("CHK-XTND-02");
+    assert!(
+        scripts.contains("lone.star") && scripts.contains("theia is over"),
+        "{scripts}"
+    );
+    assert!(
+        report
+            .message("CHK-XTND-03")
+            .contains("extension.version_unsupported")
+    );
+    assert_eq!(report.probe("CHK-XTND-06").lines.len(), 2);
+    for id in ["CHK-XTND-01", "CHK-XTND-02", "CHK-XTND-03", "CHK-XTND-06"] {
+        assert_eq!(report.outcome(id), ProbeOutcome::Problem, "{id}");
+    }
+
+    let folder = crate::catalogue::operator::Folder::of_root(&host.dir.join("own"));
+    let mut host = host;
+    host.around.catalogue = Catalogue::with_operator(
+        host.config(OPEN_CONTENT, ""),
+        host.dir.join("types"),
+        Products::of_this_host(),
+        folder,
+        Arc::new(crate::script::Workers::new(PathBuf::new())),
+    );
+    host.around.catalogue.assume_installed();
+    let report = host.report(OPEN_CONTENT, "").await;
+    let told = report.message("CHK-XTND-01");
+    assert!(told.contains("is not read"), "{told}");
+}

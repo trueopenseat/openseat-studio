@@ -188,6 +188,7 @@ fn a_part_of_a_later_stage_is_refused_by_name() {
         ("[auth]\nmethods = [\"ldap\"]", 6),
         ("[telemetry]\notlp_endpoint = \"http://localhost:4317\"", 6),
         ("[repositories]\nenabled = true", 5),
+        ("[[hooks.start]]\ncommand = \"x\"", 6),
         ("[agent]\nurl = \"https://studio.example.com\"", 4),
         (
             "[[backends]]\nname = \"c\"\nkind = \"container\"\ndefault = true",
@@ -197,7 +198,6 @@ fn a_part_of_a_later_stage_is_refused_by_name() {
             "[[backends]]\nname = \"c\"\nkind = \"kubernetes\"\ndefault = true",
             4,
         ),
-        ("[[hooks.start]]\ncommand = \"x\"", 6),
     ] {
         let (code, text) = only(more);
         assert_eq!(code, ErrorCode::ConfigBadValue, "{more}");
@@ -778,4 +778,122 @@ fn the_ceilings_of_sharing_are_checked() {
         assert_eq!(code, ErrorCode::ConfigBadValue, "{more}");
         assert!(text.contains(part), "{more}: {text}");
     }
+}
+
+/// AT-EXTN-04-2 and the example of POLC-04.
+#[test]
+fn a_policy_is_read_with_its_rules() {
+    use crate::policy::{Effect, Fact, ReasonCode};
+    let rules = r#"[policy]
+policy_version = 1
+[[policy.rules]]
+id = "no-pluto"
+effect = "forbid"
+session_type = "pluto"
+reason = "pluto is not offered"
+[[policy.rules]]
+id = "team"
+effect = "permit"
+groups = ["team", "lab"]
+backend = "host"
+"profile.memory" = "4GiB"
+profile.processes = [16, 256]
+reason = "the team"
+"#;
+    let policy = Config::parse(&format!("{SMALL}{rules}"))
+        .unwrap()
+        .policy
+        .unwrap();
+    assert!(policy.is_supported());
+    assert_eq!(policy.rules[0].effect, Effect::Forbid);
+    let team = &policy.rules[1];
+    assert_eq!(team.matches[&Fact::Groups], ["team", "lab"]);
+    assert_eq!(team.matches[&Fact::ProfileProcesses], ["16", "256"]);
+    assert_eq!(team.stated["profile.memory"], "4GiB");
+    assert_eq!(team.stated["profile.processes"][1], 256);
+    let again = Config::parse(&format!("{SMALL}{}", rules.replace("the team", "a team")));
+    assert_ne!(again.unwrap().policy.unwrap().digest, policy.digest);
+
+    // Absent is not the same as empty, and a version from the future denies.
+    assert_eq!(Config::parse(SMALL).unwrap().policy, None);
+    let none = |text: &str| {
+        let policy = Config::parse(&format!("{SMALL}[policy]\n{text}"))
+            .unwrap()
+            .policy;
+        policy.unwrap().decide(Some(&Default::default())).reason
+    };
+    assert_eq!(none("policy_version = 1"), ReasonCode::NoPermit);
+    assert_eq!(none("policy_version = 7"), ReasonCode::Error);
+}
+
+/// AT-EXTN-04-4: a rule that says something else than was meant refuses the
+/// file, and names the key.
+#[test]
+fn a_faulty_policy_refuses_the_file() {
+    let with = |rule: &str| format!("[policy]\npolicy_version = 1\n[[policy.rules]]\n{rule}\n");
+    let good = "id = \"a\"\neffect = \"permit\"\nreason = \"r\"\n";
+    assert!(Config::parse(&format!("{SMALL}{}", with(good))).is_ok());
+    for (text, named) in [
+        (
+            with(good).replace("policy_version = 1", ""),
+            "policy.policy_version",
+        ),
+        (with("effect = \"permit\"\nreason = \"r\""), "rules[1].id"),
+        (with("id = \"a\"\nreason = \"r\""), "rules[1].effect"),
+        (with("id = \"a\"\neffect = \"permit\""), "rules[1].reason"),
+        (with(&good.replace("permit", "allow")), "rules[1].effect"),
+        (with(&format!("{good}usr = \"ada\"")), "rules[1].usr"),
+        (with(&format!("{good}profile.disk = \"1GiB\"")), "disk"),
+        (with(&format!("{good}user = []")), "rules[1].user"),
+        (with(&format!("{good}user = \"\"")), "rules[1].user"),
+        (with(&format!("{good}user = true")), "rules[1].user"),
+        (
+            with(&format!("{good}roles = \"operator\"")),
+            "rules[1].roles",
+        ),
+        (
+            with(&format!("{good}session_type = \"rstudio\"")),
+            "rstudio",
+        ),
+        (with(&format!("{good}session_type = \"../x\"")), "../x"),
+        (with(&format!("{good}backend = \"other\"")), "other"),
+        (with(&format!("{good}backend_kind = \"vm\"")), "vm"),
+        (
+            with(&format!("{good}environment_kind = \"image\"")),
+            "image",
+        ),
+        (with(&format!("{good}profile = \"huge\"")), "huge"),
+        (with(&format!("{good}profile.cpu = \"many\"")), "many"),
+        (
+            with(&format!("{good}[[policy.rules]]\n{good}")),
+            "rules[2].id",
+        ),
+    ] {
+        let (code, message) = only(&text);
+        assert_eq!(code, ErrorCode::ConfigBadValue, "{text}");
+        assert!(message.contains(named), "{message}");
+    }
+}
+
+/// XTND-01: a type is known by its file, whether that is good or not.
+#[test]
+fn a_type_of_the_operator_is_known_by_its_file() {
+    let dir = std::env::temp_dir().join(format!("types-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("theia.toml"), "not a definition").unwrap();
+    std::fs::write(dir.join("lone.star"), "").unwrap();
+    let types = |names: &str| {
+        let dir = dir.display();
+        format!(
+            "{SMALL}[session_types]\noperator_definitions_dir = \"{dir}\"\nenabled = [{names}]\n"
+        )
+    };
+    assert!(Config::parse(&types("\"theia\", \"terminal\"")).is_ok());
+    for name in ["lone", "nothing", "../theia"] {
+        assert_eq!(
+            errors(&types(&format!("\"{name}\"")))[0].0,
+            ErrorCode::ConfigBadValue
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -245,7 +245,13 @@ impl Lifecycle {
             let identity = identity(&row)?;
             let mark = self.mark(session, &row).await?;
             let request = self
-                .launch_request(session, session.generation, mark, &identity)
+                .launch_request(
+                    session,
+                    session.generation,
+                    mark,
+                    &identity,
+                    row.extension.scripted.as_ref(),
+                )
                 .await;
             let request = match request {
                 Ok(request) => request,
@@ -379,7 +385,13 @@ impl Lifecycle {
         let identity = identity(row)?;
         let mark = self.mark(session, row).await?;
         let request = self
-            .launch_request(session, session.generation, mark, &identity)
+            .launch_request(
+                session,
+                session.generation,
+                mark,
+                &identity,
+                row.extension.scripted.as_ref(),
+            )
             .await
             .map_err(|error| match error.code {
                 ErrorCode::StoreUnavailable => Halt::Own(error),
@@ -858,7 +870,8 @@ impl Lifecycle {
             let name = &row.object_name;
             self.parts
                 .catalogue
-                .plan(&session.spec.session_type, name, identity, &host)
+                // A script has no say in how its session ends.
+                .plan(&session.spec.session_type, name, identity, &host, None)
                 .ok()
         });
         match plan {

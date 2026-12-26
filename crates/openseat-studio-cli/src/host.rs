@@ -75,6 +75,9 @@ pub enum Command {
         /// The name of the account.
         name: String,
     },
+    /// Run one script of a session type. The server starts this for itself.
+    #[command(hide = true, name = openseat_studio_server::script::COMMAND)]
+    ScriptWorker,
 }
 
 #[derive(clap::Subcommand)]
@@ -296,6 +299,7 @@ pub async fn run(command: Command, json: bool) -> Result<()> {
             studio.opened.close().await;
             done
         }
+        Command::ScriptWorker => unreachable!("main runs it, before there is a thread"),
         Command::ResolveIdentity { name } => {
             // The name service may block this process. The parent ends it.
             let answer = openseat_studio_auth::identity::lookup_here(&name);

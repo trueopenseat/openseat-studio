@@ -7,6 +7,7 @@
 
 mod backends;
 mod content;
+mod extend;
 mod host;
 mod pam;
 mod report;
@@ -211,6 +212,7 @@ fn unusable(options: &Options, errors: &[Error]) -> Report {
     let mut probes = vec![probe];
     probes.extend(settings::sign_in_problems(errors));
     probes.extend(shares::problems(errors));
+    probes.extend(extend::problems(errors));
     Report {
         probes,
         external_not_run: Vec::new(),
@@ -232,6 +234,7 @@ async fn examine(config: &Arc<Config>, around: &Surroundings, external: bool) ->
     content::probes(config, around, external, &mut probes).await;
     shares::probes(config, around, &mut probes).await;
     ssh::probes(config, &around.catalogue, &mut probes);
+    extend::probes(config, around, &mut probes);
     let mut external_not_run = Vec::new();
     if !external {
         external_not_run.extend(["CHK-LIFE-03", "CHK-LIFE-04"]);

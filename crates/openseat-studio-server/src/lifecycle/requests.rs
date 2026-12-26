@@ -7,19 +7,22 @@ use openseat_studio_auth::{Admitted, Origin};
 use openseat_studio_launch::{Capabilities, DynLauncher, Protection};
 use openseat_studio_proxy::Resume;
 use openseat_studio_store::model::{
-    ContentCookie, IntentChange, KeptAnswer, NewSession, ObjectChange, Page, Proof, SessionChange,
-    SessionFilter, SessionObject, Step,
+    ContentCookie, Extension, IntentChange, KeptAnswer, NewSession, ObjectChange, Page, Proof,
+    SessionChange, SessionFilter, SessionObject, Step,
 };
 use openseat_studio_types::api::{ForceDeleted, SessionView, StartSession};
 use openseat_studio_types::audit::{Actor, ActorKind, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::Handle;
+use openseat_studio_types::hooks::StartHook;
 use openseat_studio_types::id::{RequestId, SessionEventId, SessionId, UserId};
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::launcher::{BoxFuture, Labels, LaunchRequest, NetworkRule, StartMark};
+use openseat_studio_types::policy::Decision;
+use openseat_studio_types::scripted::Returned;
 use openseat_studio_types::session::{
     Environment, EventActor, Intent, LifecycleActor, ObjectRowStatus, Reason, Session,
-    SessionEvent, SessionState, Transition,
+    SessionEvent, SessionSpec, SessionState, Transition,
 };
 use std::time::Duration;
 
@@ -117,6 +120,16 @@ fn with_names(mut event: NewAuditEvent, named: &Named) -> NewAuditEvent {
     event
 }
 
+/// What an event tells of a decision of the policy (POLC-03): the rules by
+/// their ids, and no fact.
+pub(crate) fn with_decision(event: NewAuditEvent, decision: &Decision) -> NewAuditEvent {
+    event
+        .with("effect", decision.effect())
+        .with("reason_code", decision.reason.as_str())
+        .with("determining_rules", decision.rules.clone())
+        .with("policy_digest", decision.digest.as_str())
+}
+
 fn names_of(session: &Session) -> Named {
     let Environment::Preset { name } = &session.spec.environment;
     Named {
@@ -154,7 +167,7 @@ impl Lifecycle {
             .because(error.code)
             .with("generation", 1);
         let event = with_names(event, &self.parts.catalogue.named(&request));
-        self.parts.store.record(vec![event], self.now()).await?;
+        self.record_with_refusals(event).await?;
         Err(error)
     }
 
@@ -176,6 +189,7 @@ impl Lifecycle {
             .account(caller.user, backend.clone(), from.request_id)
             .await?;
         let spec = catalogue.resolve(caller, request).await?;
+        let returned = catalogue.script(caller.into(), &spec).await?;
         self.has_room(caller.user, None).await?;
 
         // The backend judges the request with the id and the mark that the
@@ -203,9 +217,12 @@ impl Lifecycle {
             row_version: 1,
         };
         let launch = self
-            .launch_request(&session, 1, mark.clone(), &identity)
+            .launch_request(&session, 1, mark.clone(), &identity, returned.as_ref())
             .await?;
         let needs = self.judge(&launch, &session.spec.backend, false).await?;
+        let asker = Asker::person(who, from)?;
+        let decided = self.permitted(&asker, caller.into(), &session.spec, None);
+        let decided = decided.await?.map(|event| event.about(session.id));
 
         let kept = match repeat {
             Some(repeat) => {
@@ -236,6 +253,11 @@ impl Lifecycle {
                 identity: Some(identity),
                 created_at: now,
                 removed_at: None,
+                extension: Extension {
+                    scripted: returned,
+                    start_hooks: StartHook::rows(&self.parts.config.hooks.start),
+                    stop_hooks_started_at: None,
+                },
             },
             event: SessionEvent {
                 id: SessionEventId::new(),
@@ -252,16 +274,73 @@ impl Lifecycle {
             kept,
             by: Some(who.proof(false)?),
         };
-        let event = Asker::person(who, from)?
+        let event = asker
             .event(AuditKind::SessionLaunched, Outcome::Success)
             .about(session.id)
             .with("generation", 1);
         let event = with_names(event, &names_of(&session));
+        let events = decided.iter().cloned().chain([event]).collect();
         let counting = self.counting.lock().await;
-        self.watched(self.parts.store.create_session(new, vec![event], now).await)?;
+        let created = self.parts.store.create_session(new, events, now).await;
         drop(counting);
+        if let Err(error) = self.watched(created) {
+            self.still_decided(decided).await?;
+            return Err(error);
+        }
         self.nudge(session.id);
         Ok(session)
+    }
+
+    /// Asks the launch policy, which decides after every other check and can
+    /// only refuse (POLC-02). It gives the event of a permit, which goes into
+    /// the transaction of the launch; none where no policy stands.
+    async fn permitted(
+        &self,
+        asker: &Asker,
+        who: Person<'_>,
+        spec: &SessionSpec,
+        session: Option<SessionId>,
+    ) -> Result<Option<NewAuditEvent>> {
+        let Some(policy) = &self.parts.config.policy else {
+            return Ok(None);
+        };
+        let decision = policy.decide(self.parts.catalogue.facts(who, spec).as_ref());
+        let outcome = if decision.permits() {
+            Outcome::Success
+        } else {
+            Outcome::Denied
+        };
+        let mut event = asker.event(AuditKind::PolicyDecided, outcome);
+        if let Some(id) = session {
+            event = event.about(id);
+        }
+        let event = with_decision(event, &decision);
+        if decision.permits() {
+            return Ok(Some(event));
+        }
+        // The person learns that a policy refused, and not which rule.
+        let error =
+            Error::of(ErrorCode::PolicyDenied).with("reason_code", decision.reason.as_str());
+        let event = event.because(decision.reason);
+        self.parts.store.record(vec![event], self.now()).await?;
+        Err(error)
+    }
+
+    /// Records a permit whose launch was refused by the store: what the
+    /// policy said stays true.
+    async fn still_decided(&self, decided: Option<NewAuditEvent>) -> Result<()> {
+        match decided {
+            Some(event) => self.parts.store.record(vec![event], self.now()).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Records a refused start, with the refused definitions that nobody has
+    /// told of yet.
+    async fn record_with_refusals(&self, event: NewAuditEvent) -> Result<()> {
+        let mut events = self.parts.catalogue.take_refusals();
+        events.push(event);
+        self.parts.store.record(events, self.now()).await
     }
 
     /// Waits until every backend had its first pass, and at most
@@ -314,13 +393,14 @@ impl Lifecycle {
         generation: u32,
         start_mark: StartMark,
         identity: &PosixIdentity,
+        returned: Option<&Returned>,
     ) -> Result<LaunchRequest> {
         let object_name = session.handle.object_name(generation);
         let host = self.session_host(&session.handle);
-        let launch = self
-            .parts
-            .catalogue
-            .launch(&session.spec, &object_name, identity, &host)?;
+        let launch =
+            self.parts
+                .catalogue
+                .launch(&session.spec, &object_name, identity, &host, returned)?;
         Ok(LaunchRequest {
             session_id: session.id,
             generation,
@@ -457,7 +537,7 @@ impl Lifecycle {
             }
         };
         let event = event(outcome_of(&error), &now).because(error.code);
-        self.parts.store.record(vec![event], self.now()).await?;
+        self.record_with_refusals(event).await?;
         Err(error)
     }
 
@@ -484,13 +564,22 @@ impl Lifecycle {
             .account(session.spec.owner, backend.clone(), request)
             .await?;
         self.parts.catalogue.recheck(who, &session.spec).await?;
+        let returned = self.parts.catalogue.script(who, &session.spec).await?;
         self.has_room(session.spec.owner, Some(session.id)).await?;
         let (generation, intent_at) = (session.generation + 1, self.now());
         let mark = StartMark::random()?;
         let launch = self
-            .launch_request(session, generation, mark.clone(), &identity)
+            .launch_request(
+                session,
+                generation,
+                mark.clone(),
+                &identity,
+                returned.as_ref(),
+            )
             .await?;
         let needs = self.judge(&launch, backend, false).await?;
+        let decided = self.permitted(asker, who, &session.spec, Some(session.id));
+        let decided = decided.await?;
 
         let step = Step::Transition(Transition::T15, plain(Reason::CreatingSession));
         let mut resume = change(session, step, actor);
@@ -506,15 +595,24 @@ impl Lifecycle {
             start_mark: Some(mark),
             needs: Some(needs),
             identity: Some(identity),
+            scripted: returned,
+            start_hooks: Some(StartHook::rows(&self.parts.config.hooks.start)),
             ..ObjectChange::default()
         });
         resume.end_content_access = Some(ContentCookie::RESUMED.to_owned());
         resume.revoke_agent = true;
         resume.by = by;
         let counting = self.counting.lock().await;
-        self.has_room(session.spec.owner, Some(session.id)).await?;
-        let resumed = self.write(session, resume, vec![event.0]).await;
+        let events = decided.iter().cloned().chain([event.0]).collect();
+        let resumed = async {
+            self.has_room(session.spec.owner, Some(session.id)).await?;
+            self.write(session, resume, events).await
+        };
+        let resumed = resumed.await;
         drop(counting);
+        if resumed.is_err() {
+            self.still_decided(decided).await?;
+        }
         resumed
     }
 

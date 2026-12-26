@@ -356,7 +356,7 @@ max_lifetime = "12h""#;
         spec.environment = Environment::Preset {
             name: preset.to_owned(),
         };
-        world.life.parts.catalogue.limits(&spec)
+        world.life.parts.catalogue.limits(&spec, None)
     };
     let hours = |idle, lifetime| Limits {
         idle: Some(seconds(idle * HOUR)),

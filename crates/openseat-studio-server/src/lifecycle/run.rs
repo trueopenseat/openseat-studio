@@ -168,6 +168,11 @@ impl Lifecycle {
             memory.ports = std::mem::take(&mut now.ports);
             *now = memory;
         }
+        // The definitions were read before there was a lease to write under.
+        let refused = self.parts.catalogue.take_refusals();
+        if !refused.is_empty() {
+            self.parts.store.record(refused, since).await?;
+        }
         self.passed.send_replace(Default::default());
         self.since.send_replace(Some(since));
         self.active.send_replace(true);

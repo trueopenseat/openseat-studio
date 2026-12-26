@@ -4,6 +4,7 @@ use openseat_studio_types::audit::{Actor, AuditKind, Outcome, SubjectKind};
 use openseat_studio_types::authz::{Role, Scope};
 use openseat_studio_types::error::LastError;
 use openseat_studio_types::handle::ObjectName;
+use openseat_studio_types::hooks::StartHook;
 use openseat_studio_types::id::{
     AgentCredentialId, DeviceGrantId, InstanceId, LoginIdentityId, PortGrantId, SessionEventId,
     SessionId, SignInSessionId, UserId,
@@ -12,6 +13,7 @@ use openseat_studio_types::identity::{
     Account, IdentitySource, KeptName, PosixIdentity, SignInMethod,
 };
 use openseat_studio_types::launcher::{Protection, StartMark};
+use openseat_studio_types::scripted::Returned;
 use openseat_studio_types::secret::{AgentSecretKind, ApiTokenId, SecretHash};
 use openseat_studio_types::session::{
     EventActor, Intent, ObjectRowStatus, Session, SessionEvent, SessionState, StateReason,
@@ -423,6 +425,19 @@ pub struct SessionObject {
     pub identity: Option<PosixIdentity>,
     pub created_at: Timestamp,
     pub removed_at: Option<Timestamp>,
+    pub extension: Extension,
+}
+
+/// What the parts that an operator adds have to remember about a generation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Extension {
+    /// What the script of the session type returned for this start. It is run
+    /// once, and the session keeps the answer.
+    pub scripted: Option<Returned>,
+    /// The hooks of the start with how far each is.
+    pub start_hooks: Vec<StartHook>,
+    /// When the hooks of the stop began, which they do once.
+    pub stop_hooks_started_at: Option<Timestamp>,
 }
 
 /// Everything that a start writes at once.
@@ -453,6 +468,11 @@ pub struct ObjectChange {
     pub needs: Option<Vec<Protection>>,
     pub status: Option<ObjectRowStatus>,
     pub identity: Option<PosixIdentity>,
+    /// With T15 only: as [`Extension::scripted`].
+    pub scripted: Option<Returned>,
+    pub start_hooks: Option<Vec<StartHook>>,
+    /// The first that is recorded stays.
+    pub stop_hooks_started_at: Option<Timestamp>,
 }
 
 /// A change of a session row. The store asks the table of transitions
@@ -483,8 +503,8 @@ pub struct SessionChange {
     /// With a transition that begins an operation: its time and actor, where
     /// they are not the ones of this change. Otherwise the new counters.
     pub intent: Option<IntentChange>,
-    /// With T15 the new row: `start_mark`, `needs` and `identity` of the new
-    /// generation.
+    /// With T15 the new row: `start_mark`, `needs`, `identity`,
+    /// `scripted` and `start_hooks` of the new generation.
     pub object: Option<ObjectChange>,
     /// Why the content cookies of the session end, where they do:
     /// [`ContentCookie::STOPPED`], [`ContentCookie::RESUMED`] or a word of

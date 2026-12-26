@@ -70,6 +70,13 @@
 # The AI chat that code-server brings (Copilot). It sends what people ask, and
 # code with it, to a service outside your organisation, so it is off.
 #code_server_ai_chat = false
+# Session types of your own: one file <name>.toml for each. The directory, its
+# files and all directories above it have to belong to root, and nobody else
+# may write there: a definition says which command runs as other people.
+#operator_definitions_dir = "/etc/openseat-studio/session-types.d"
+# Whether a script <name>.star beside a definition is run at each start. While
+# this is false, a type that has one cannot be started.
+#scripts_enabled = false
 
 # Sizes of a session, and what a person can choose: a preset joins a backend,
 # types and sizes.
@@ -253,3 +260,22 @@
 #level = "info"
 #format = "text"
 #request_id = true
+
+# Who may launch what, decided after every other check. With this section every
+# launch needs a rule with "permit" that matches, and one "forbid" that matches
+# refuses it. A rule matches where all its fields do: user, groups, roles,
+# session_type, environment_kind, preset, backend, backend_kind, profile,
+# "profile.cpu", "profile.memory" and "profile.processes", each a value or a
+# list. Only administrators see the ids and reasons.
+#[policy]
+#policy_version = 1
+#[[policy.rules]]
+#id = "everybody"
+#effect = "permit"
+#reason = "whoever may sign in may launch"
+#[[policy.rules]]
+#id = "large-for-research"
+#effect = "forbid"
+#profile = "large"
+#groups = ["guests"]
+#reason = "guests take the small size"

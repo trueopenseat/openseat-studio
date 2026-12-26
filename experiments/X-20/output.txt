@@ -1,0 +1,74 @@
+| Script | Limits | End | Time | Memory |
+| --- | --- | --- | --- | --- |
+| harmless | library | returned a dict | 8 ms | 9 MiB |
+| harmless | system | returned a dict | 14 ms | 9 MiB |
+| harmless | both | returned a dict | 5 ms | 9 MiB |
+| endless loop | library | error: Execution duration limit of 1000000 ticks has been exceeded | 79 ms | 10 MiB |
+| endless loop | system | signal 9:  | 1374 ms | 10 MiB |
+| endless loop | both | error: Execution duration limit of 1000000 ticks has been exceeded | 53 ms | 10 MiB |
+| nested loops, no ticks inside | library | error: Heap memory limit of 67108864 bytes exceeded. | 215 ms | 41 MiB |
+| nested loops, no ticks inside | system | signal 9:  | 1203 ms | 246 MiB |
+| nested loops, no ticks inside | both | error: Heap memory limit of 67108864 bytes exceeded. | 223 ms | 42 MiB |
+| one long step: sorted range | library | error: Heap memory limit of 67108864 bytes exceeded. | 2264 ms | 468 MiB |
+| one long step: sorted range | system | signal 6: 268435456 bytes failed note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace | 778 ms | 138 MiB |
+| one long step: sorted range | both | signal 6: memory allocation of 268435456 bytes failed note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace | 671 ms | 138 MiB |
+| one long step: str in str | library | killed at the deadline | 10007 ms | 143 MiB |
+| one long step: str in str | system | signal 9:  | 1441 ms | 143 MiB |
+| one long step: str in str | both | signal 9:  | 1389 ms | 143 MiB |
+| one long step: replace | library | killed at the deadline | 10048 ms | 1414 MiB |
+| one long step: replace | system | signal 9:  | 1275 ms | 200 MiB |
+| one long step: replace | both | signal 9:  | 1160 ms | 193 MiB |
+| huge integer | library | killed at the deadline | 10003 ms | 70 MiB |
+| huge integer | system | signal 9:  | 1228 ms | 26 MiB |
+| huge integer | both | signal 9:  | 1184 ms | 25 MiB |
+| allocation in one step: string | library | error: Integer value is too big to fit in i32: 8000000000 | 12 ms | 10 MiB |
+| allocation in one step: string | system | error: Integer value is too big to fit in i32: 8000000000 | 11 ms | 9 MiB |
+| allocation in one step: string | both | error: Integer value is too big to fit in i32: 8000000000 | 8 ms | 9 MiB |
+| allocation in one step: list | library | signal 6: note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace | 5 ms | 9 MiB |
+| allocation in one step: list | system | signal 6: note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace | 11 ms | 9 MiB |
+| allocation in one step: list | both | signal 6: note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace | 7 ms | 9 MiB |
+| allocation in one step: list of range | library |  | 9 ms | 10 MiB |
+| allocation in one step: list of range | system |  | 8 ms | 9 MiB |
+| allocation in one step: list of range | both |  | 10 ms | 9 MiB |
+| string doubling | library |  | 700 ms | 1034 MiB |
+| string doubling | system |  | 40 ms | 74 MiB |
+| string doubling | both |  | 49 ms | 74 MiB |
+| list doubling | library |  | 535 ms | 1034 MiB |
+| list doubling | system |  | 50 ms | 75 MiB |
+| list doubling | both |  | 51 ms | 74 MiB |
+| dict outside the heap | library | returned a int | 2312 ms | 2653 MiB |
+| dict outside the heap | system | signal 6: note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace thread caused non-unwinding panic. aborting. | 313 ms | 243 MiB |
+| dict outside the heap | both | signal 6: thread caused non-unwinding panic. aborting. | 328 ms | 244 MiB |
+| recursion | library | error: Starlark call stack overflow | 5 ms | 9 MiB |
+| recursion | system | error: Starlark call stack overflow | 9 ms | 9 MiB |
+| recursion | both | error: Starlark call stack overflow | 6 ms | 9 MiB |
+| recursion through a lambda | library | error: Starlark call stack overflow | 9 ms | 9 MiB |
+| recursion through a lambda | system | error: Starlark call stack overflow | 5 ms | 9 MiB |
+| recursion through a lambda | both | error: Starlark call stack overflow | 8 ms | 9 MiB |
+| deep nesting in the source | library | signal 6: thread 'main' (26305) has overflowed its stack fatal runtime error: stack overflow, aborting | 16 ms | 17 MiB |
+| deep nesting in the source | system | signal 6: fatal runtime error: stack overflow, aborting | 11 ms | 15 MiB |
+| deep nesting in the source | both | signal 6: fatal runtime error: stack overflow, aborting | 13 ms | 17 MiB |
+| deep unary in the source | library | signal 6: fatal runtime error: stack overflow, aborting | 14 ms | 17 MiB |
+| deep unary in the source | system | signal 6: fatal runtime error: stack overflow, aborting | 14 ms | 16 MiB |
+| deep unary in the source | both | signal 6: fatal runtime error: stack overflow, aborting | 12 ms | 16 MiB |
+| deep value: format | library | signal 6: fatal runtime error: stack overflow, aborting | 30 ms | 30 MiB |
+| deep value: format | system | signal 6: fatal runtime error: stack overflow, aborting | 27 ms | 30 MiB |
+| deep value: format | both | signal 6: fatal runtime error: stack overflow, aborting | 41 ms | 30 MiB |
+| deep value: compare | library | error: Too many recursion levels | 47 ms | 28 MiB |
+| deep value: compare | system | error: Too many recursion levels | 56 ms | 28 MiB |
+| deep value: compare | both | error: Too many recursion levels | 49 ms | 28 MiB |
+| cycle | library | returned a int | 12 ms | 8 MiB |
+| cycle | system | returned a int | 11 ms | 9 MiB |
+| cycle | both | returned a int | 11 ms | 9 MiB |
+| load | library | load refused | 9 ms | 9 MiB |
+| load | system | load refused | 6 ms | 9 MiB |
+| load | both | load refused | 10 ms | 9 MiB |
+| open a file | library | error: Variable `open` not found, did you mean `len`? | 7 ms | 9 MiB |
+| open a file | system | error: Variable `open` not found, did you mean `len`? | 9 ms | 9 MiB |
+| open a file | both | error: Variable `open` not found, did you mean `len`? | 11 ms | 9 MiB |
+| top-level loop | library | error: `for` cannot be used outside `def` in this dialect | 13 ms | 9 MiB |
+| top-level loop | system | error: `for` cannot be used outside `def` in this dialect | 16 ms | 9 MiB |
+| top-level loop | both | error: `for` cannot be used outside `def` in this dialect | 13 ms | 9 MiB |
+| print flood | library | error: Execution duration limit of 1000000 ticks has been exceeded, 489258 KiB printed | 1226 ms | 21 MiB |
+| print flood | system | killed at the deadline, 829480 KiB printed | 2002 ms | 29 MiB |
+| print flood | both | error: Execution duration limit of 1000000 ticks has been exceeded, 489258 KiB printed | 1361 ms | 21 MiB |

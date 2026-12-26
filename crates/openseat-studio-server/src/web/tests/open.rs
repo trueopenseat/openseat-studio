@@ -142,6 +142,7 @@ impl World {
                 identity: None,
                 created_at: now,
                 removed_at: None,
+                extension: Default::default(),
             },
             event: SessionEvent {
                 id: SessionEventId::new(),

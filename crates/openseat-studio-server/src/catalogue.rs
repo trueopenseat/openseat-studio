@@ -6,29 +6,38 @@
 //! of the product changed.
 
 pub mod mirror;
+pub mod operator;
 pub mod products;
 
 use crate::lifecycle::Limits;
+use crate::script::{self, Scripts, Workers};
 use openseat_studio_types::api::{
     BackendView, PresetView, ProfileView, SessionTypeView, StartSession,
 };
+use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::authz::Caller;
 use openseat_studio_types::catalogue::{Preset, ResourceProfile};
 use openseat_studio_types::config::{Backend, Config};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::identity::{IdentitySource, PosixIdentity};
-use openseat_studio_types::launcher::{BackendKind, HomeSpec, Plan, Protection};
+use openseat_studio_types::launcher::{
+    BackendKind, HomeSpec, Plan, Protection, protection_missing,
+};
 use openseat_studio_types::names;
+use openseat_studio_types::policy::{Fact, Facts};
+use openseat_studio_types::scripted::{Context, Returned};
 use openseat_studio_types::session::{Environment, SessionSpec};
 use openseat_studio_types::session_type::{
     BUILT_IN, CONTRACT_ONLY, DEFINITIONS_DIR, Definition, Idle, ListenerForm, Resolution, Signal,
     gallery_value, host_local_state, is_defined,
 };
+use operator::{Folder, Found, Own, Script};
 use products::{Installed, Products};
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The facts about a person that presets and backends are offered by. The
 /// administrator role admits to nothing by itself.
@@ -40,6 +49,16 @@ pub struct Person<'a> {
     pub groups: &'a [String],
     /// Whether the person holds the administrator role now.
     pub administrator: bool,
+}
+
+impl Person<'_> {
+    /// The roles that the person holds now, sorted.
+    #[must_use]
+    pub fn roles(&self) -> Vec<String> {
+        let all = [(self.administrator, "administrator"), (true, "user")];
+        let held = all.into_iter().filter(|(holds, _)| *holds);
+        held.map(|(_, role)| role.to_owned()).collect()
+    }
 }
 
 impl<'a> From<&'a Caller> for Person<'a> {
@@ -101,13 +120,29 @@ pub fn is_undecided(error: &Error) -> bool {
 pub struct Catalogue {
     config: Arc<Config>,
     directory: PathBuf,
-    /// Every built-in type, also one whose definition was refused.
-    definitions: BTreeMap<&'static str, Result<Definition>>,
+    /// Every built-in type, and every one that the operator defines, also
+    /// where its definition was refused.
+    definitions: BTreeMap<String, Result<Definition>>,
+    folder: Folder,
+    /// The files of the operator as they were at the start, which is when a
+    /// change of them counts (DL-058).
+    found: Found,
+    refusals: Mutex<Refusals>,
+    scripts: Arc<dyn Scripts>,
     products: Products,
 }
 
+/// The refused definitions of the operator, of which the audit log hears once
+/// for each content (XTND-05).
+#[derive(Default)]
+struct Refusals {
+    told: HashSet<(String, [u8; 32])>,
+    waiting: Vec<NewAuditEvent>,
+}
+
 impl Catalogue {
-    /// The installed definitions, and the products of this host.
+    /// The installed definitions, the ones of the operator, and the products
+    /// of this host.
     #[must_use]
     pub fn new(config: Arc<Config>) -> Self {
         Self::over(config, DEFINITIONS_DIR.into(), Products::of_this_host())
@@ -117,10 +152,30 @@ impl Catalogue {
     /// copy that stands in this program, which is the text of the package.
     #[must_use]
     pub fn over(config: Arc<Config>, directory: PathBuf, products: Products) -> Self {
+        let folder = Folder::of_root(&config.definitions_dir);
+        // A worker without the program fails, and so does its start.
+        let program = std::env::current_exe().unwrap_or_default();
+        let scripts = Arc::new(Workers::new(program));
+        Self::with_operator(config, directory, products, folder, scripts)
+    }
+
+    /// The same with the directory of the operator, and what runs a script.
+    #[must_use]
+    pub fn with_operator(
+        config: Arc<Config>,
+        directory: PathBuf,
+        products: Products,
+        folder: Folder,
+        scripts: Arc<dyn Scripts>,
+    ) -> Self {
         let mut catalogue = Self {
             config,
             directory,
             definitions: BTreeMap::new(),
+            found: folder.read(),
+            folder,
+            refusals: Mutex::default(),
+            scripts,
             products,
         };
         for (name, text) in BUILT_IN {
@@ -128,9 +183,57 @@ impl Catalogue {
             if let Err(error) = &read {
                 tracing::error!(session_type = name, code = %error.code, "{}", error.message);
             }
-            catalogue.definitions.insert(name, read);
+            catalogue.definitions.insert(name.to_owned(), read);
+        }
+        if let Some(error) = &catalogue.found.untrusted {
+            tracing::error!(code = %error.code, "{}", error.message);
+        }
+        for (name, own) in &catalogue.found.types {
+            for error in own.definition.as_ref().err().into_iter().flatten() {
+                tracing::error!(session_type = %name, code = %error.code, "{}", error.message);
+            }
+            let definition = own.usable().cloned();
+            if let Err(error) = &definition {
+                catalogue.refused(name, own.digest, error.code);
+            }
+            // A type of the Studio is never replaced.
+            if !is_defined(name) {
+                catalogue.definitions.insert(name.clone(), definition);
+            }
         }
         catalogue
+    }
+
+    /// What the directory of the operator held at the start.
+    #[must_use]
+    pub fn found(&self) -> &Found {
+        &self.found
+    }
+
+    /// Whether a type has this name, good or refused.
+    #[must_use]
+    pub fn is_known(&self, name: &str) -> bool {
+        is_defined(name) || self.definitions.contains_key(name)
+    }
+
+    /// Notes that a definition of the operator was refused.
+    fn refused(&self, name: &str, digest: [u8; 32], code: ErrorCode) {
+        let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
+        if refusals.told.insert((name.to_owned(), digest)) {
+            refusals.waiting.push(
+                NewAuditEvent::new(AuditKind::DefinitionRefused, Actor::SYSTEM, Outcome::Denied)
+                    .about(name)
+                    .because(code)
+                    .with("definition", name),
+            );
+        }
+    }
+
+    /// The events of the refusals that nobody has written yet.
+    #[must_use]
+    pub fn take_refusals(&self) -> Vec<NewAuditEvent> {
+        let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut refusals.waiting)
     }
 
     fn read(&self, name: &str, built_in: &str) -> Result<Definition> {
@@ -155,9 +258,11 @@ impl Catalogue {
         }
     }
 
-    /// Every built-in type with its definition, or why that was refused.
+    /// Every type with its definition, or why that was refused.
     pub fn definitions(&self) -> impl Iterator<Item = (&str, Result<&Definition, &Error>)> {
-        self.definitions.iter().map(|(n, d)| (*n, d.as_ref()))
+        self.definitions
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.as_ref()))
     }
 
     /// Whether the products of a definition are installed on this host.
@@ -287,7 +392,7 @@ impl Catalogue {
     ) -> Result<(&'n str, &'n str)> {
         let refuse = |code, what: String| Error::new(code, what).with("preset", preset_name);
         if let Some(name) = session_type {
-            if !is_defined(name) {
+            if !self.is_known(name) {
                 return Err(Error::new(
                     ErrorCode::SessionTypeUnknown,
                     format!("There is no session type {name}."),
@@ -355,11 +460,19 @@ impl Catalogue {
             .with("preset", preset.name.as_str())
         };
         let definition = self.definition(name).map_err(|error| match error.code {
+            // Why, by its code; the rest is for the operator (DL-247).
+            code if self.found.types.contains_key(name) => {
+                unavailable("its definition was refused".into()).with("refusal", code.as_str())
+            }
             ErrorCode::SessionTypeDefinitionInvalid => {
                 unavailable("its definition is not valid".into())
             }
             _ => error,
         })?;
+        let own = self.found.types.get(name).filter(|_| !is_defined(name));
+        if own.is_some_and(|own| own.script.is_some()) && !self.config.scripts_enabled {
+            return Err(unavailable("scripts are disabled".into()));
+        }
         // A process backend has the software of its host, under a name.
         if backend.kind != BackendKind::Systemd || !names::is_entry_name(&preset.base) {
             return Err(unavailable(format!(
@@ -384,6 +497,12 @@ impl Catalogue {
         })?;
         // The file may have been changed since it was read. The new text is
         // for the next restart, but one that is refused starts nothing.
+        if own.is_some() {
+            return self.still_good(name).map_err(|code| {
+                unavailable("its definition is no longer valid".into())
+                    .with("refusal", code.as_str())
+            });
+        }
         let built_in = BUILT_IN.iter().find(|(n, _)| *n == name);
         match built_in.map(|(_, text)| self.read(name, text)) {
             Some(Err(e)) if e.code == ErrorCode::SessionTypeDefinitionInvalid => {
@@ -392,6 +511,98 @@ impl Catalogue {
             Some(Err(error)) => Err(error),
             _ => Ok(()),
         }
+    }
+
+    /// Reads the files of the operator again. What is new in them is for the
+    /// next start of the server.
+    fn still_good(&self, name: &str) -> Result<(), ErrorCode> {
+        let now = self.folder.read();
+        let gone = ErrorCode::SessionTypeDefinitionInvalid;
+        let own: &Own = now.types.get(name).ok_or(gone)?;
+        own.usable().map(drop).map_err(|error| {
+            self.refused(name, own.digest, error.code);
+            error.code
+        })
+    }
+
+    /// Runs the script of the type of a resolved start, where it has one, and
+    /// checks what it returned (XTND-03). It is run once for each start; the
+    /// answer goes with the session.
+    pub async fn script(&self, who: Person<'_>, spec: &SessionSpec) -> Result<Option<Returned>> {
+        let name = &spec.session_type;
+        let own = self.found.types.get(name).filter(|_| !is_defined(name));
+        let Some((own, script)) = own.and_then(|own| Some((own, own.script.as_ref()?))) else {
+            return Ok(None);
+        };
+        let Environment::Preset { name: preset } = &spec.environment;
+        let backend = self.config.backends.iter().find(|b| b.name == spec.backend);
+        let backend = backend.ok_or_else(|| Error::of(ErrorCode::LauncherBackendNotAllowed))?;
+        let sorted = |mut list: Vec<String>| {
+            list.sort_unstable();
+            list
+        };
+        let ctx = Context {
+            user: who.name.to_owned(),
+            groups: sorted(who.groups.to_vec()),
+            roles: who.roles(),
+            preset: preset.clone(),
+            backend_kind: backend.kind.as_str().to_owned(),
+            profile: spec.resource_profile.clone(),
+        };
+        let returned = match script {
+            Script::Text(source) => self.scripts.plan(name, source, ctx).await,
+            Script::TooLong => Err(script::limit(name, "source")),
+        };
+        let checked = returned.and_then(|returned| {
+            self.definition(name)?.scripted(&returned)?;
+            Ok(returned)
+        });
+        match checked {
+            Ok(returned) => Ok(Some(returned)),
+            Err(error) => {
+                if !is_undecided(&error) && error.code != ErrorCode::InternalUnexpected {
+                    self.refused(name, own.digest, error.code);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// The facts of a launch as it was resolved, for the policy (POLC-01).
+    /// `None` where one of them cannot be told any more.
+    #[must_use]
+    pub fn facts(&self, who: Person<'_>, spec: &SessionSpec) -> Option<Facts> {
+        let Environment::Preset { name: preset } = &spec.environment;
+        let backend = self
+            .config
+            .backends
+            .iter()
+            .find(|b| b.name == spec.backend)?;
+        Some(
+            Facts::default()
+                .with(Fact::User, who.name)
+                .with_all(Fact::Groups, who.groups.to_vec())
+                .with_all(Fact::Roles, who.roles())
+                .with(Fact::SessionType, spec.session_type.as_str())
+                .with(Fact::EnvironmentKind, "preset")
+                .with(Fact::Preset, preset.as_str())
+                .with(Fact::Backend, backend.name.as_str())
+                .with(Fact::BackendKind, backend.kind.as_str())
+                .with_profile(self.profile(&spec.resource_profile)?),
+        )
+    }
+
+    /// The definition of a type with what its script returned for a session.
+    fn definition_of(
+        &self,
+        name: &str,
+        returned: Option<&Returned>,
+    ) -> Result<Cow<'_, Definition>> {
+        let definition = self.definition(name)?;
+        Ok(match returned {
+            Some(returned) => Cow::Owned(definition.scripted(returned)?),
+            None => Cow::Borrowed(definition),
+        })
     }
 
     /// The definition of a type, or why it has none.
@@ -416,8 +627,9 @@ impl Catalogue {
         object: &ObjectName,
         identity: &PosixIdentity,
         session_host: &str,
+        returned: Option<&Returned>,
     ) -> Result<Plan> {
-        let definition = self.definition(session_type)?;
+        let definition = self.definition_of(session_type, returned)?;
         let gallery = gallery_value(self.config.extensions.gallery_url.as_deref());
         definition.resolve(&Resolution {
             runtime_dir: &names::session_runtime_dir(object),
@@ -443,8 +655,17 @@ impl Catalogue {
         object: &ObjectName,
         identity: &PosixIdentity,
         session_host: &str,
+        returned: Option<&Returned>,
     ) -> Result<Launch> {
         let Environment::Preset { name } = &spec.environment;
+        let definition = self.definition(&spec.session_type)?;
+        let backend = self.config.backends.iter().find(|b| b.name == spec.backend);
+        // Nothing but the bridge asks who comes, so everybody whose process
+        // shares its loopback would be let in (DL-242).
+        if definition.needs_own_network() && backend.is_none_or(|b| shares_loopback(b.kind)) {
+            let what = Protection::PrivateListener.as_str();
+            return Err(protection_missing(&spec.backend, what));
+        }
         Ok(Launch {
             base: self
                 .preset(name)
@@ -455,8 +676,8 @@ impl Catalogue {
                 .profile(&spec.resource_profile)
                 .ok_or_else(|| Error::of(ErrorCode::ProfileUnknown))?
                 .clone(),
-            plan: self.plan(&spec.session_type, object, identity, session_host)?,
-            needs_shell: self.definition(&spec.session_type)?.needs_shell,
+            plan: self.plan(&spec.session_type, object, identity, session_host, returned)?,
+            needs_shell: definition.needs_shell,
         })
     }
 
@@ -503,7 +724,7 @@ impl Catalogue {
                 title: d.title.clone(),
                 product: d.product.clone(),
                 licence: d.licence().to_owned(),
-                unavailable: self.products.last(d).and_then(|i| i.verdict(d).err()),
+                unavailable: self.why_not(d),
                 partial_protections: self
                     .config
                     .backends
@@ -555,10 +776,11 @@ impl Catalogue {
     /// The limits of a session: of its preset, else of its type, else of
     /// `[idle]`, each by itself.
     #[must_use]
-    pub fn limits(&self, spec: &SessionSpec) -> Limits {
+    pub fn limits(&self, spec: &SessionSpec, returned: Option<&Returned>) -> Limits {
         let Environment::Preset { name } = &spec.environment;
         let preset = self.preset(name);
-        let own = self.idle(&spec.session_type);
+        let own = self.definition_of(&spec.session_type, returned).ok();
+        let own = own.as_ref().map(|d| &d.idle);
         let all = &self.config.idle;
         let idle = preset
             .and_then(|p| p.idle_timeout)
@@ -580,11 +802,22 @@ impl Catalogue {
         self.definition(session_type).ok().map(|d| &d.idle)
     }
 
-    /// The signals that the definition of a type names.
+    /// The signals that the definition of a type names, or its script for a
+    /// session.
     #[must_use]
-    pub fn signals(&self, session_type: &str) -> &[Signal] {
-        self.definition(session_type)
-            .map_or(&[], |d| &d.activity.signals)
+    pub fn signals(&self, session_type: &str, returned: Option<&Returned>) -> Vec<Signal> {
+        self.definition_of(session_type, returned)
+            .map_or_else(|_| Vec::new(), |d| d.activity.signals.clone())
+    }
+
+    /// Why a type cannot be started now, as far as that is known.
+    fn why_not(&self, definition: &Definition) -> Option<String> {
+        let own = self.found.types.get(&definition.name);
+        if own.is_some_and(|own| own.script.is_some()) && !self.config.scripts_enabled {
+            return Some("scripts are disabled".to_owned());
+        }
+        let installed = self.products.last(definition)?;
+        installed.verdict(definition).err()
     }
 
     /// Whether the operator enabled the type.
@@ -647,5 +880,7 @@ fn may_use(backend: &Backend, who: Person<'_>) -> bool {
             .any(|r| r == "user" || (r == "administrator" && who.administrator))
 }
 
+#[cfg(test)]
+mod operator_tests;
 #[cfg(test)]
 mod tests;

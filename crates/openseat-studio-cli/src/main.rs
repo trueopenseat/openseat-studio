@@ -82,6 +82,10 @@ fn main() -> ExitCode {
     let args = Args::parse();
     let as_json = args.options.json();
     #[cfg(feature = "server")]
+    if let Command::Host(host::Command::ScriptWorker) = &args.command {
+        return openseat_studio_server::script::worker::run();
+    }
+    #[cfg(feature = "server")]
     if let Command::Host(host::Command::Check {
         file,
         probe_external,
@@ -141,9 +145,9 @@ mod tests {
                     found.insert(id.to_owned());
                 }
                 // A command that is no operation: the server itself, and the
-                // child that looks an account up.
+                // children that look an account up and run a script.
                 None => assert!(
-                    ["serve", "resolve-identity"].contains(&sub.get_name()),
+                    ["serve", "resolve-identity", "script-worker"].contains(&sub.get_name()),
                     "{} names no operation",
                     sub.get_name()
                 ),

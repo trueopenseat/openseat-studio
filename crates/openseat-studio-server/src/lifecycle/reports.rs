@@ -91,9 +91,10 @@ impl Lifecycle {
             .ok_or_else(|| Error::of(ErrorCode::InternalUnexpected))?;
         let name = session.handle.object_name(session.generation);
         let host = self.session_host(&session.handle);
+        let returned = row.as_ref().and_then(|r| r.extension.scripted.as_ref());
         self.parts
             .catalogue
-            .plan(&session.spec.session_type, &name, identity, &host)
+            .plan(&session.spec.session_type, &name, identity, &host, returned)
     }
 
     /// Whether the backend says that the object of a lost session is there.

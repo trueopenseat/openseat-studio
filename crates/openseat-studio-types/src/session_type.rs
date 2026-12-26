@@ -5,12 +5,13 @@ use crate::launcher::{
     Bridge, BusyProbe, FileRule, Inject, Listen, Plan, PlanFile, Readiness, ReadinessKind,
 };
 use crate::units::Duration;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// The definition version that this build knows.
-pub const DEFINITION_VERSION: u32 = 1;
+/// The current version of the format of a definition. The one before it is
+/// read too.
+pub const DEFINITION_VERSION: u32 = 2;
 
 /// The definition files of the types that this build offers.
 pub const BUILT_IN: [(&str, &str); 5] = [
@@ -52,6 +53,11 @@ const PARTIAL: [(&str, ListenerForm, &str, &str); 3] = [
          only your session holds keeps them out.",
     ),
 ];
+const NO_LISTENER_AUTH: &str = "the product listens on a TCP port of loopback and asks for no \
+     secret, so every process in the network of the session can use it";
+const NO_ROW: &str = "a product has no row of the licence ledger that allows hosting it";
+/// The most that a definition of an operator may ask for, in milliseconds.
+const MAX_STOP_GRACE: u64 = 30_000;
 const KERNEL_PORT: &str = "a Python kernel keeps one TCP port on loopback, a second one while \
      its debugger is used, and every account of the host can connect to them";
 const KERNEL_NOTE: &str = "Other accounts of this host can connect to one port of a running \
@@ -72,20 +78,45 @@ pub const FIRST_PARTY: &str = "first-party";
 
 /// The rows of the licence ledger that a session type may name: the row, the
 /// product and its licence. A product without a row is not hosted (LEDG-01).
-pub const HOSTED: [(&str, &str, &str); 7] = [
+pub const HOSTED: [(&str, &str, &str); 8] = [
     ("LIC-01", "code-server", "MIT"),
     ("LIC-02", "Jupyter Server", "BSD-3-Clause"),
     ("LIC-03", "JupyterLab", "BSD-3-Clause"),
     ("LIC-04", "Jupyter Notebook 7", "BSD-3-Clause"),
     ("LIC-05", "ttyd", "MIT"),
     ("LIC-07", "Pluto.jl", "MIT"),
+    // Never a type of the Studio itself; an operator may define one (XTND-02).
+    (
+        "LIC-09",
+        "Eclipse Theia IDE",
+        "EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0",
+    ),
     ("LIC-32", "tmux", "ISC"),
 ];
 
-/// Whether there is a session type of this name.
+/// Whether the Studio itself has a session type of this name.
 #[must_use]
 pub fn is_defined(name: &str) -> bool {
     BUILT_IN.iter().any(|(n, _)| *n == name) || CONTRACT_ONLY.contains(&name)
+}
+
+/// Whether a session type may have this name.
+#[must_use]
+pub fn is_type_name(name: &str) -> bool {
+    (1..=63).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
+/// Who wrote a definition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Author {
+    /// The project: the type ships with the Studio.
+    #[default]
+    Studio,
+    /// The operator of this installation (XTND-01).
+    Operator,
 }
 
 /// One session type, as its TOML file states it.
@@ -101,7 +132,11 @@ pub struct Definition {
     /// The product that it runs.
     pub product: String,
     /// The row of the licence ledger, or `first-party`.
-    pub licence_row: String,
+    #[serde(default)]
+    pub licence_row: Option<String>,
+    /// What the operator says about the licence of a product without a row.
+    #[serde(default, rename = "licence")]
+    pub attested: Option<Attestation>,
     /// The version that it was checked with.
     pub version: Version,
     /// Further products that it needs.
@@ -148,6 +183,36 @@ pub struct Definition {
     /// The AI chat of the product, where it brings one.
     #[serde(default)]
     pub ai_chat: Option<AiChat>,
+    /// Who wrote it. The file cannot say so.
+    #[serde(skip)]
+    pub author: Author,
+}
+
+/// The claim of an operator about a licence. The Studio has not looked at it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attestation {
+    /// The SPDX expression.
+    pub spdx: String,
+    /// Where the operator read it.
+    pub source: String,
+    /// When.
+    #[serde(deserialize_with = "date")]
+    pub checked_date: String,
+}
+
+/// A date, which TOML can write with and without quotes.
+fn date<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Text(String),
+        Date(toml::value::Datetime),
+    }
+    Ok(match Written::deserialize(from)? {
+        Written::Text(text) => text,
+        Written::Date(date) => date.to_string(),
+    })
 }
 
 /// The version that a definition was checked with.
@@ -162,6 +227,7 @@ pub struct Version {
     #[serde(default)]
     pub label: Option<String>,
     /// When it was last compared with upstream.
+    #[serde(deserialize_with = "date")]
     pub checked_date: String,
 }
 
@@ -191,7 +257,7 @@ pub struct Install {
 }
 
 /// The working directory of a product.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(missing_docs)]
 pub enum Cwd {
@@ -234,6 +300,9 @@ pub enum ListenerAuth {
     NoneBehindSocket,
     /// A secret between agent and product.
     BridgeSecret,
+    /// Nothing at all: the agent is the only gate, and every process in the
+    /// network of the session can walk round it. Only an operator may say so.
+    NoneBehindBridge,
 }
 
 /// The readiness probe of a definition.
@@ -358,13 +427,69 @@ fn invalid(name: &str, what: impl std::fmt::Display) -> Error {
     )
 }
 
+/// Everything that is wrong with a definition.
+struct Faults<'a> {
+    name: &'a str,
+    found: Vec<Error>,
+}
+
+impl Faults<'_> {
+    fn bad(&mut self, what: impl std::fmt::Display) {
+        self.found.push(invalid(self.name, what));
+    }
+
+    fn of(&mut self, code: ErrorCode) {
+        self.found.push(Error::of(code));
+    }
+}
+
 impl Definition {
-    /// Reads and checks one definition file. `file` names it in an error.
+    /// Reads and checks a definition of the Studio. `file` names it in an
+    /// error.
     pub fn parse(file: &str, text: &str) -> Result<Self> {
-        let definition: Self =
-            toml::from_str(text).map_err(|e| invalid(file, e.message().trim_end_matches('.')))?;
-        definition.check()?;
-        Ok(definition)
+        first(Self::examine(file, text, Author::Studio))
+    }
+
+    /// Reads and checks the definition file of an operator, whose name is
+    /// `name` with `.toml`.
+    pub fn parse_operator(name: &str, text: &str) -> Result<Self> {
+        first(Self::examine(name, text, Author::Operator))
+    }
+
+    /// The same, with everything that is wrong and not only the first.
+    pub fn examine(file: &str, text: &str, author: Author) -> Result<Self, Vec<Error>> {
+        let unread =
+            |e: toml::de::Error| vec![invalid(file, e.message().trim_end_matches(['.', '\n']))];
+        // Another version has other fields, so it is looked at first.
+        let table: toml::Table = toml::from_str(text).map_err(unread)?;
+        if let Some(version) = table.get("definition_version").and_then(|v| v.as_integer())
+            && !(1..=i64::from(DEFINITION_VERSION)).contains(&version)
+        {
+            return Err(vec![
+                Error::new(
+                    ErrorCode::ExtensionVersionUnsupported,
+                    format!(
+                        "The definition of the session type {file} has the definition_version {version}; this Studio reads 1 and {DEFINITION_VERSION}."
+                    ),
+                )
+                .with("contract", "definition_version")
+                .with("version", version),
+            ]);
+        }
+        let mut definition: Self = toml::from_str(text).map_err(unread)?;
+        definition.author = author;
+        let mut faults = definition.faults();
+        if author == Author::Operator && definition.name != file {
+            faults.push(invalid(
+                file,
+                format!("its name is {:?} and not that of its file", definition.name),
+            ));
+        }
+        if faults.is_empty() {
+            Ok(definition)
+        } else {
+            Err(faults)
+        }
     }
 
     /// The definitions of the types that this build offers.
@@ -375,15 +500,19 @@ impl Definition {
             .collect()
     }
 
-    /// The licence of the product.
+    /// The licence of the product, as its row or the operator says.
     #[must_use]
-    pub fn licence(&self) -> &'static str {
-        licence_of(&self.licence_row, &self.product).unwrap_or(FIRST_PARTY)
+    pub fn licence(&self) -> &str {
+        match (&self.licence_row, &self.attested) {
+            (Some(row), _) => licence_of(row, &self.product).unwrap_or(FIRST_PARTY),
+            (None, Some(claim)) => &claim.spdx,
+            (None, None) => "",
+        }
     }
 
     /// Refuses VS Code Server in every form it is known in. It comes before
     /// every other check, because it is a refusal of its own (STYP-03).
-    fn check_product(&self) -> Result<()> {
+    fn check_product(&self, faults: &mut Faults<'_>) {
         let components = self.components.iter();
         let products = components.clone().map(|c| c.product.as_str());
         let commands = [&self.command, &self.install.presence, &self.install.version]
@@ -396,64 +525,52 @@ impl Definition {
             || commands.into_iter().any(|c| runs_forbidden_product(c))
             || self.first_files.iter().any(holds_forbidden_product)
         {
-            return Err(Error::of(ErrorCode::SessionTypeForbiddenProduct));
+            faults.of(ErrorCode::SessionTypeForbiddenProduct);
         }
-        Ok(())
     }
 
-    fn check(&self) -> Result<()> {
-        self.check_product()?;
-        let bad = |what: &str| Err(invalid(&self.name, what));
-        if self.definition_version != DEFINITION_VERSION {
-            return bad("its definition_version is unknown");
-        }
-        if self.name.is_empty()
-            || !self
-                .name
-                .bytes()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-        {
-            return bad("its name has other characters than a-z, 0-9 and hyphens");
+    /// Refuses a definition that a script has changed into something else
+    /// (XTND-03).
+    pub(crate) fn check(&self) -> Result<()> {
+        self.faults().into_iter().next().map_or(Ok(()), Err)
+    }
+
+    /// Everything that is wrong with it. The first one is the refusal.
+    fn faults(&self) -> Vec<Error> {
+        let mut faults = Faults {
+            name: &self.name,
+            found: Vec::new(),
+        };
+        self.check_product(&mut faults);
+        if !is_type_name(&self.name) {
+            faults.bad("its name has other characters than a-z, 0-9 and hyphens, or too many");
         }
         // What is written into a home, and into the settings of a product, is
         // decided with the type itself (DL-360).
         if !BUILT_IN.iter().any(|(name, _)| *name == self.name)
             && (self.ai_chat.is_some() || !self.first_files.is_empty())
         {
-            return bad("first_files and ai_chat are for the built-in types only");
+            faults.bad("first_files and ai_chat are for the built-in types only");
         }
-        if [
-            &self.title,
-            &self.product,
-            &self.licence_row,
-            &self.stop.signal,
-        ]
-        .iter()
-        .any(|t| t.trim().is_empty())
+        if [&self.title, &self.product, &self.stop.signal]
+            .into_iter()
+            .chain(&self.licence_row)
+            .any(|t| t.trim().is_empty())
         {
-            return bad("a text is empty");
+            faults.bad("a text is empty");
         }
         for command in [&self.command, &self.install.presence, &self.install.version] {
             if command.first().is_none_or(String::is_empty) {
-                return bad("a command is empty");
+                faults.bad("a command is empty");
             }
         }
-        let licences = self
-            .components
-            .iter()
-            .map(|c| (&c.licence_row, &c.product))
-            .chain([(&self.licence_row, &self.product)]);
-        for (row, product) in licences {
-            if licence_of(row, product).is_none() {
-                return bad("a product has no row of the licence ledger that allows hosting it");
-            }
-        }
+        self.check_licence(&mut faults);
         let limits = [self.idle.idle_timeout, self.idle.max_lifetime];
         if limits.into_iter().flatten().any(|l| l.millis() == 0) {
-            return bad("an idle limit or a longest lifetime is not above zero");
+            faults.bad("an idle limit or a longest lifetime is not above zero");
         }
         if !is_date(&self.version.checked_date) {
-            return bad("its checked_date is no date");
+            faults.bad("its checked_date is no date");
         }
         let ranges = self
             .components
@@ -462,58 +579,149 @@ impl Definition {
             .chain([(&self.version.range, &self.version.pinned)]);
         for (range, pinned) in ranges {
             if !range_holds(range, pinned) {
-                return bad("a pinned version is outside its range");
+                faults.bad("a pinned version is outside its range");
             }
         }
         for path in [&self.entry_path, &self.readiness.path] {
             if !path.starts_with('/') {
-                return bad("a path does not start with a slash");
+                faults.bad("a path does not start with a slash");
             }
         }
         if !(self.base_path.is_empty()
             || self.base_path.starts_with('/')
             || self.base_path == PATH_PREFIX)
         {
-            return bad("its base_path does not start with a slash");
+            faults.bad("its base_path does not start with a slash");
         }
         if !self.stop.signal.starts_with("SIG") {
-            return bad("its stop signal has no signal name");
+            faults.bad("its stop signal has no signal name");
         }
         if self.readiness.interval.millis() == 0
             || self.readiness.timeout <= self.readiness.interval
         {
-            return bad("its readiness timeout is not longer than its interval");
+            faults.bad("its readiness timeout is not longer than its interval");
         }
-        self.check_listener()?;
-        self.check_environment()
+        self.check_listener(&mut faults);
+        self.check_environment(&mut faults);
+        if self.author == Author::Operator {
+            self.check_operator(&mut faults);
+        }
+        faults.found
     }
 
-    fn check_listener(&self) -> Result<()> {
-        let bad = |what: &str| Err(invalid(&self.name, what));
+    fn check_licence(&self, faults: &mut Faults<'_>) {
+        match (&self.licence_row, &self.attested) {
+            (Some(row), None) if licence_of(row, &self.product).is_some() => {}
+            (Some(_), None) => faults.bad(NO_ROW),
+            (None, None) => faults.bad("it has neither a licence_row nor a licence"),
+            (Some(_), Some(_)) => {
+                faults.bad("it has a licence_row and a licence, and one is enough")
+            }
+            (None, Some(claim)) => {
+                if self.author != Author::Operator || self.definition_version < 2 {
+                    faults.bad(
+                        "a licence without a row is for an operator and for definition_version 2",
+                    );
+                }
+                if [&claim.spdx, &claim.source]
+                    .iter()
+                    .any(|t| t.trim().is_empty() || t.contains(char::is_control))
+                {
+                    faults.bad("its licence has an empty text");
+                }
+                if !is_date(&claim.checked_date) {
+                    faults.bad("the checked_date of its licence is no date");
+                }
+            }
+        }
+        for c in &self.components {
+            if licence_of(&c.licence_row, &c.product).is_none() {
+                faults.bad(NO_ROW);
+            }
+        }
+    }
+
+    /// What a definition of an operator may not say beside the rules for all
+    /// (XTND-01).
+    fn check_operator(&self, faults: &mut Faults<'_>) {
+        if is_defined(&self.name) {
+            faults.bad("its name is the one of a type of the Studio");
+        }
+        if self.licence_row.as_deref() == Some(FIRST_PARTY) {
+            faults.bad("first-party is for the products of the project");
+        }
+        if self.html_origin != HtmlOrigin::None {
+            faults.bad("html_origin has to be \"none\" in the definition of an operator");
+        }
+        if self.stop.grace.millis() > MAX_STOP_GRACE {
+            faults.bad("its stop grace is above 30s");
+        }
+        let everywhere = ["0.0.0.0", "[::]"];
+        if self
+            .command
+            .iter()
+            .any(|text| everywhere.iter().any(|a| text.contains(a)))
+        {
+            faults.bad("its command names an address of every network, and a product listens on its socket or on loopback");
+        }
+        let names = self.env.keys().chain(&self.gallery_env);
+        for name in names {
+            if !crate::names::is_variable(name) {
+                faults.bad(format!("{name:?} is no name of a variable"));
+            } else if crate::names::is_own_variable(name) {
+                faults.bad(format!("it sets {name}, a variable of the Studio"));
+            }
+        }
+    }
+
+    fn check_listener(&self, faults: &mut Faults<'_>) {
         let l = &self.listener;
+        let gated = l.auth == ListenerAuth::NoneBehindBridge;
         match (l.form, l.auth) {
             (ListenerForm::LoopbackTcp, ListenerAuth::NoneBehindSocket) => {
-                return bad("a port without a secret is open to every account of the host");
+                faults.bad("a port without a secret is open to every account of the host");
             }
             (ListenerForm::LoopbackTcp, _) if !l.partial => {
-                return bad("a port is a partial listener and has to say so");
+                faults.bad("a port is a partial listener and has to say so");
+            }
+            (ListenerForm::UnixSocket, ListenerAuth::NoneBehindBridge) => {
+                faults.bad("none_behind_bridge is for a listener of the form loopback_tcp");
             }
             _ => {}
         }
-        let decided = PARTIAL.iter().find(|(name, ..)| *name == self.name);
-        if l.partial != decided.is_some_and(|(_, form, ..)| *form == l.form) {
-            return bad("its listener is not the one that was decided for it");
+        if gated && (self.author != Author::Operator || self.definition_version < 2) {
+            faults.bad("none_behind_bridge is for an operator and for definition_version 2");
+        }
+        let decided = match self.author {
+            Author::Studio => PARTIAL
+                .iter()
+                .any(|(name, form, ..)| *name == self.name && *form == l.form),
+            Author::Operator => gated,
+        };
+        if l.partial != decided {
+            faults.bad(match self.author {
+                Author::Studio => "its listener is not the one that was decided for it",
+                Author::Operator => {
+                    "listener.partial = true goes with listener.auth = \"none_behind_bridge\" and with nothing else"
+                }
+            });
         }
         if self.command.iter().any(|text| opens_the_product(text)) {
-            return bad("its command opens the product to other origins or takes its secret away");
+            faults.bad("its command opens the product to other origins or takes its secret away");
         }
         let secret = l.auth == ListenerAuth::BridgeSecret;
         if secret != l.inject.is_some()
             || (l.inject == Some(Inject::Cookie)) != l.cookie_name.is_some()
         {
-            return bad("its listener does not say how the secret is presented");
+            faults.bad("its listener does not say how the secret is presented");
         }
-        Ok(())
+    }
+
+    /// Whether the type may run only where no other person's process shares
+    /// the loopback of the session (DL-242).
+    #[must_use]
+    pub fn needs_own_network(&self) -> bool {
+        self.listener.auth == ListenerAuth::NoneBehindBridge
     }
 
     /// Why the type cannot keep its listener private on a backend, in the
@@ -523,6 +731,9 @@ impl Definition {
     pub fn partial_listener(&self, shared: bool) -> Option<&'static str> {
         if !self.listener.partial || !(shared || self.listener.form == ListenerForm::LoopbackTcp) {
             return None;
+        }
+        if self.needs_own_network() {
+            return Some(NO_LISTENER_AUTH);
         }
         let found = PARTIAL.iter().find(|(name, ..)| *name == self.name);
         found.map(|(_, _, why, _)| *why)
@@ -549,37 +760,34 @@ impl Definition {
             .chain(chat)
     }
 
-    fn check_environment(&self) -> Result<()> {
+    fn check_environment(&self, faults: &mut Faults<'_>) {
         if (self.extensions == Extensions::Gallery) != self.gallery_env.is_some() {
-            return Err(invalid(
-                &self.name,
-                "gallery_env belongs to a type that takes extensions",
-            ));
+            faults.bad("gallery_env belongs to a type that takes extensions");
         }
         for (key, _) in self.variables() {
             if key.to_ascii_uppercase().contains("GALLERY") {
-                return Err(Error::of(ErrorCode::SessionTypeForbiddenGallery));
+                faults.of(ErrorCode::SessionTypeForbiddenGallery);
             }
             if key == LOCAL_STATE_ENV {
-                return Err(invalid(&self.name, "it sets a variable of the Studio"));
+                faults.bad("it sets a variable of the Studio");
             }
         }
         if let Some(chat) = &self.ai_chat {
             let settings: Result<serde_json::Map<_, _>, _> = serde_json::from_str(&chat.settings);
             if settings.is_err() {
-                return Err(invalid(&self.name, "ai_chat.settings is not a JSON object"));
+                faults.bad("ai_chat.settings is not a JSON object");
             }
         }
         for text in self.texts() {
             if crate::secret::holds_agent_secret(text) {
-                return Err(invalid(&self.name, "it holds a secret"));
+                faults.bad("it holds a secret");
             }
             let text = text.to_ascii_lowercase();
             if crate::config::PUBLIC_GALLERIES
                 .iter()
                 .any(|gallery| text.contains(gallery))
             {
-                return Err(Error::of(ErrorCode::SessionTypeForbiddenGallery));
+                faults.of(ErrorCode::SessionTypeForbiddenGallery);
             }
         }
         let known: BTreeSet<&str> = PLACEHOLDERS.into_iter().collect();
@@ -593,14 +801,10 @@ impl Definition {
                     other => known.contains(other),
                 };
                 if !usable {
-                    return Err(invalid(
-                        &self.name,
-                        format!("it cannot use the placeholder {{{name}}}"),
-                    ));
+                    faults.bad(format!("it cannot use the placeholder {{{name}}}"));
                 }
             }
         }
-        Ok(())
     }
 
     /// The plan of one generation (AGNT-03).
@@ -776,6 +980,13 @@ pub fn gallery_value(mirror: Option<&str>) -> String {
         None => (String::new(), String::new()),
     };
     serde_json::json!({ "serviceUrl": service, "itemUrl": item }).to_string()
+}
+
+fn first(read: Result<Definition, Vec<Error>>) -> Result<Definition> {
+    read.map_err(|faults| {
+        let first = faults.into_iter().next();
+        first.unwrap_or_else(|| Error::of(ErrorCode::SessionTypeDefinitionInvalid))
+    })
 }
 
 /// The licence of a product by its row, where the row is its own.
@@ -974,8 +1185,11 @@ pub fn version_in<'t>(output: &'t str, label: Option<&str>) -> Option<&'t str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The definition of a product that the Studio does not ship (XTND-02).
+    pub(crate) const THEIA: &str = include_str!("../tests/theia.toml");
 
     fn resolution(gallery: &str) -> Resolution<'_> {
         Resolution {
@@ -1204,7 +1418,6 @@ mod tests {
         let good = BUILT_IN[1].1;
         assert!(Definition::parse("terminal", good).is_ok());
         for (from, to) in [
-            ("definition_version = 1", "definition_version = 2"),
             (
                 "title = \"Terminal\"",
                 "title = \"Terminal\"\ncolour = \"red\"",
@@ -1228,6 +1441,158 @@ mod tests {
             Definition::parse("terminal", &gallery).unwrap_err().code,
             ErrorCode::SessionTypeForbiddenGallery
         );
+    }
+
+    fn operator(name: &str, text: &str) -> Result<Definition> {
+        Definition::parse_operator(name, text)
+    }
+
+    /// AT-EXTN-01-1: the worked example is read and resolved.
+    #[test]
+    fn a_product_that_the_studio_does_not_ship_can_be_defined() {
+        let theia = operator("theia", THEIA).unwrap();
+        assert_eq!(
+            theia.licence(),
+            "EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0"
+        );
+        assert_eq!(theia.version.checked_date, "2026-12-17");
+        assert!(theia.needs_own_network());
+        assert!(theia.partial_listener(false).is_some());
+        let plan = theia
+            .resolve(&Resolution {
+                port: Some(43210),
+                ..resolution("")
+            })
+            .unwrap();
+        assert_eq!(
+            plan.command,
+            [
+                "theia",
+                "start",
+                "--hostname=127.0.0.1",
+                "--port=43210",
+                "/home/ada"
+            ]
+        );
+        assert_eq!(plan.env["VSX_REGISTRY_URL"], "http://127.0.0.1:9/");
+        assert!(plan.bridge.is_none());
+    }
+
+    /// AT-EXTN-01-2 and -3: what only the Studio may say, and what the gated
+    /// listener needs beside it.
+    #[test]
+    fn a_faulty_definition_of_an_operator_is_refused() {
+        use ErrorCode::{
+            ExtensionVersionUnsupported, SessionTypeDefinitionInvalid as Invalid,
+            SessionTypeForbiddenGallery, SessionTypeForbiddenProduct,
+        };
+        let claim = "licence.spdx = \"MIT\"\nlicence.source = \"LICENSE\"\nlicence.checked_date = 2026-12-17";
+        for (from, to, code) in [
+            ("definition_version = 2", "definition_version = 1", Invalid),
+            (
+                "definition_version = 2",
+                "definition_version = 3",
+                ExtensionVersionUnsupported,
+            ),
+            (
+                "definition_version = 2",
+                "definition_version = 0",
+                ExtensionVersionUnsupported,
+            ),
+            (
+                "definition_version = 2",
+                "definition_version = \"2\"",
+                Invalid,
+            ),
+            ("name = \"theia\"", "name = \"code-server\"", Invalid),
+            ("LIC-09", "LIC-17", Invalid),
+            ("LIC-09", "first-party", Invalid),
+            ("licence_row = \"LIC-09\"", "", Invalid),
+            (
+                "licence_row = \"LIC-09\"",
+                &format!("licence_row = \"LIC-09\"\n{claim}"),
+                Invalid,
+            ),
+            (
+                "Eclipse Theia IDE",
+                "VS Code Server",
+                SessionTypeForbiddenProduct,
+            ),
+            (
+                "http://127.0.0.1:9/",
+                "https://open-vsx.org",
+                SessionTypeForbiddenGallery,
+            ),
+            (
+                "env.VSX_REGISTRY_URL",
+                "env.OPENSEAT_STUDIO_AGENT_BOOTSTRAP",
+                Invalid,
+            ),
+            (
+                "env.VSX_REGISTRY_URL",
+                "env.OPENSEAT_STUDIO_RUNTIME_DIR",
+                Invalid,
+            ),
+            ("env.VSX_REGISTRY_URL", "env.\"A=B\"", Invalid),
+            (
+                "listener.partial = true",
+                "listener.partial = false",
+                Invalid,
+            ),
+            ("\"loopback_tcp\"", "\"unix_socket\"", Invalid),
+            ("\"none_behind_bridge\"", "\"none_behind_socket\"", Invalid),
+            (
+                "\"none_behind_bridge\"",
+                "\"bridge_secret\"\nlistener.inject = \"authorization_token\"",
+                Invalid,
+            ),
+            ("--hostname=127.0.0.1", "--hostname=0.0.0.0", Invalid),
+            (
+                "html_origin = \"none\"",
+                "html_origin = \"may_request\"",
+                Invalid,
+            ),
+            ("extensions = \"none\"", "extensions = \"gallery\"", Invalid),
+            ("stop.grace = \"10s\"", "stop.grace = \"1h\"", Invalid),
+            ("needs_shell = true", "needs_shell = true\nuid = 0", Invalid),
+            (
+                "needs_shell = true",
+                "needs_shell = true\n[[first_files]]\npath = \"{home}/.profile\"\ncontent = \"x\"",
+                Invalid,
+            ),
+        ] {
+            assert!(THEIA.contains(from), "{from}");
+            let error = operator("theia", &THEIA.replacen(from, to, 1)).unwrap_err();
+            assert_eq!(error.code, code, "{to}");
+        }
+        assert_eq!(operator("other", THEIA).unwrap_err().code, Invalid);
+        let claimed = operator("theia", &THEIA.replace("licence_row = \"LIC-09\"", claim)).unwrap();
+        assert_eq!(claimed.licence(), "MIT");
+        let empty = THEIA.replace("licence_row = \"LIC-09\"", &claim.replace("MIT", " "));
+        assert_eq!(operator("theia", &empty).unwrap_err().code, Invalid);
+    }
+
+    /// The gated listener and a claim about a licence are not for the types of
+    /// the project.
+    #[test]
+    fn a_type_of_the_studio_has_no_open_port() {
+        let error = Definition::parse("theia", THEIA).unwrap_err();
+        assert!(error.message.contains("none_behind_bridge"), "{error}");
+    }
+
+    /// `check` tells everything that is wrong at once.
+    #[test]
+    fn every_fault_of_a_file_is_told() {
+        let text = THEIA
+            .replace("LIC-09", "LIC-17")
+            .replace("1.78.0", "1.77.0")
+            .replace("\"SIGTERM\"", "\"TERM\"")
+            .replace(
+                "needs_shell = true",
+                "needs_shell = true\nenv.\"1\" = \"x\"",
+            );
+        let faults = Definition::examine("theia", &text, Author::Operator).unwrap_err();
+        assert_eq!(faults.len(), 4, "{faults:?}");
     }
 
     /// DL-360: the two fields that write files are not for an operator.

@@ -12,7 +12,6 @@ use openseat_studio_types::api::{
 use openseat_studio_types::authz::{Target, authorize};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::launcher::Established;
-use openseat_studio_types::session_type::is_defined;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -138,7 +137,7 @@ async fn backends(app: &App) -> Vec<BackendStatus> {
 }
 
 async fn session_type(app: &App, name: &str) -> Result<SessionTypeStatus> {
-    if !is_defined(name) {
+    if !app.catalogue.is_known(name) {
         return Err(Error::of(ErrorCode::SessionTypeUnknown));
     }
     let mut definitions = app.catalogue.definitions();

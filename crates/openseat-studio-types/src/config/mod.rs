@@ -5,15 +5,18 @@
 //! accepted, because that is how the Studio acts without it, and any other
 //! value is refused, so that nothing is accepted and then ignored.
 
+mod extend;
 mod keys;
 mod reader;
 mod sign_in;
 
 use crate::catalogue::{Limits, Preset, Principal, ResourceProfile};
 use crate::error::{Error, ErrorCode};
+use crate::hooks::Hooks;
 use crate::launcher::BackendKind;
 use crate::names;
-use crate::session_type::is_defined;
+use crate::policy::Policy;
+use crate::session_type::{is_defined, is_type_name};
 use crate::sharing::{Ceiling, Sharing};
 use crate::units::{Duration, Size};
 use reader::Document;
@@ -41,6 +44,10 @@ pub struct Config {
     pub session_types: Vec<String>,
     /// Whether code-server has its AI chat (PROD-02).
     pub code_server_ai_chat: bool,
+    /// Where the operator defines session types.
+    pub definitions_dir: PathBuf,
+    /// Whether the script beside a definition is run.
+    pub scripts_enabled: bool,
     pub extensions: Extensions,
     pub presets: Vec<Preset>,
     pub profiles: Vec<ResourceProfile>,
@@ -49,6 +56,9 @@ pub struct Config {
     pub sharing: Sharing,
     pub ssh: Ssh,
     pub retention: Retention,
+    /// `[policy]`. `None` decides nothing.
+    pub policy: Option<Policy>,
+    pub hooks: Hooks,
 }
 
 /// `[idle]`.
@@ -339,6 +349,10 @@ impl Config {
             lifecycle: lifecycle(&mut d),
             session_types: session_types(&mut d, "session_types.enabled"),
             code_server_ai_chat: d.flag("session_types.code_server_ai_chat"),
+            definitions_dir: d.path(DEFINITIONS_DIR),
+            scripts_enabled: d.flag("session_types.scripts_enabled"),
+            policy: extend::policy(&mut d),
+            hooks: extend::hooks(&mut d),
             extensions: extensions(&mut d),
             profiles: profiles(&mut d),
             presets: presets(&mut d),
@@ -560,11 +574,14 @@ fn store(d: &mut Document<'_>) -> Store {
     }
 }
 
+/// The backend of a file that names none.
+const ONLY_BACKEND: &str = "host";
+
 fn backends(d: &mut Document<'_>) -> Vec<Backend> {
     let count = d.count("backends");
     if count == 0 {
         return vec![Backend {
-            name: "host".into(),
+            name: ONLY_BACKEND.into(),
             kind: BackendKind::Systemd,
             default: true,
             allow_users: vec![],
@@ -819,6 +836,13 @@ fn lifecycle(d: &mut Document<'_>) -> Lifecycle {
     ] {
         if limit.millis() <= lifecycle.stop_grace.millis() {
             d.wrong(path, "has to be above lifecycle.stop_grace");
+        } else if d.count("hooks.stop") > 0
+            && limit.millis() < lifecycle.stop_grace.millis() + STOP_HOOK_TIME
+        {
+            d.wrong(
+                path,
+                "has to be at least 60s above lifecycle.stop_grace where [[hooks.stop]] has an entry",
+            );
         }
     }
     if lifecycle.remove_orphans && lifecycle.orphan_grace.millis() < 300_000 {
@@ -873,11 +897,37 @@ fn sharing(d: &mut Document<'_>) -> Sharing {
     sharing
 }
 
+const DEFINITIONS_DIR: &str = "session_types.operator_definitions_dir";
+/// What a stop needs beside its grace where hooks run in it (HOOK-04).
+const STOP_HOOK_TIME: u64 = 60_000;
+
+/// Whether a session type has this name: one of the Studio, or a file of the
+/// operator, whether its content is good or not (XTND-01).
+fn is_known_type(d: &Document<'_>, name: &str) -> bool {
+    let file = || d.path(DEFINITIONS_DIR).join(format!("{name}.toml"));
+    is_defined(name) || (is_type_name(name) && std::fs::symlink_metadata(file()).is_ok())
+}
+
+fn backend_names(d: &Document<'_>) -> HashSet<String> {
+    match d.count("backends") {
+        0 => HashSet::from([ONLY_BACKEND.to_owned()]),
+        n => (1..=n)
+            .map(|n| d.text(&format!("backends[{n}].name")))
+            .collect(),
+    }
+}
+
+fn profile_names(d: &Document<'_>) -> HashSet<String> {
+    (1..=d.count("profiles"))
+        .map(|n| d.text(&format!("profiles[{n}].name")))
+        .collect()
+}
+
 /// The session types of a list.
 fn session_types(d: &mut Document<'_>, path: &str) -> Vec<String> {
     let names = d.texts(path);
     for name in &names {
-        if !is_defined(name) {
+        if !is_known_type(d, name) {
             d.wrong(path, &format!("names \"{name}\", which is no session type"));
         }
     }
@@ -977,9 +1027,7 @@ fn profiles(d: &mut Document<'_>) -> Vec<ResourceProfile> {
 }
 
 fn presets(d: &mut Document<'_>) -> Vec<Preset> {
-    let known: HashSet<String> = (1..=d.count("profiles"))
-        .map(|n| d.text(&format!("profiles[{n}].name")))
-        .collect();
+    let known = profile_names(d);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for n in 1..=d.count("presets") {

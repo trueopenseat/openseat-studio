@@ -73,7 +73,7 @@ impl Drop for Host {
     }
 }
 
-const BASE: &str = r#"
+pub(super) const BASE: &str = r#"
 [server]
 host = "studio.example.org"
 [content]
@@ -109,7 +109,7 @@ fn preset(name: &str, more: &str) -> String {
     )
 }
 
-fn caller(name: &str, groups: &[&str], administrator: bool) -> Caller {
+pub(super) fn caller(name: &str, groups: &[&str], administrator: bool) -> Caller {
     Caller {
         user: UserId::new(),
         name: name.into(),
@@ -121,7 +121,11 @@ fn caller(name: &str, groups: &[&str], administrator: bool) -> Caller {
     }
 }
 
-fn start(preset: &str, session_type: Option<&str>, profile: Option<&str>) -> StartSession {
+pub(super) fn start(
+    preset: &str,
+    session_type: Option<&str>,
+    profile: Option<&str>,
+) -> StartSession {
     let mut body = json!({"environment": {"kind": "preset", "name": preset}});
     if let Some(name) = session_type {
         body["session_type"] = name.into();
@@ -132,7 +136,7 @@ fn start(preset: &str, session_type: Option<&str>, profile: Option<&str>) -> Sta
     serde_json::from_value(body).unwrap()
 }
 
-async fn refusal(catalogue: &Catalogue, who: &Caller, request: &StartSession) -> Error {
+pub(super) async fn refusal(catalogue: &Catalogue, who: &Caller, request: &StartSession) -> Error {
     catalogue.resolve(who, request).await.unwrap_err()
 }
 
@@ -164,7 +168,7 @@ async fn a_start_takes_the_defaults_of_its_preset() {
         shell: "/bin/bash".into(),
     };
     let launch = catalogue
-        .launch(&spec, &object, &identity, "s.sessions.example.net")
+        .launch(&spec, &object, &identity, "s.sessions.example.net", None)
         .unwrap();
     assert_eq!(launch.base, "team-host");
     assert!(launch.needs_shell && launch.profile.memory.is_some());
@@ -593,7 +597,7 @@ async fn a_partial_listener_is_offered_openly() {
     let object = Handle::random().unwrap().object_name(1);
     let ports: std::collections::HashSet<u16> = (0..8)
         .map(|_| {
-            let plan = catalogue.plan("pluto", &object, &identity, "s.sessions.example.net");
+            let plan = catalogue.plan("pluto", &object, &identity, "s.sessions.example.net", None);
             match plan.unwrap().listen {
                 Listen::Port(port) => port,
                 Listen::Socket(_) => panic!("Pluto.jl has no socket"),

@@ -17,7 +17,7 @@ use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::identity::{LookupAnswer, SignInMethod};
 use openseat_studio_types::launcher::ProbeOutcome;
 use openseat_studio_types::ops;
-use openseat_studio_types::session_type::Signal;
+use openseat_studio_types::session_type::{Signal, is_defined};
 use openseat_studio_types::time::Timestamp;
 use openseat_studio_types::units::Duration as Span;
 use rustix::fs::Access;
@@ -878,7 +878,9 @@ fn definitions(around: &Surroundings) -> Probe {
     const ID: &str = "CHK-STYP-01";
     let mut wrong: Vec<String> = Vec::new();
     let mut count = 0;
-    for (_, definition) in around.catalogue.definitions() {
+    let own = around.catalogue.definitions();
+    // CHK-XTND-01 tells of the ones of the operator.
+    for (_, definition) in own.filter(|(name, _)| is_defined(name)) {
         count += 1;
         wrong.extend(definition.err().map(with_code));
     }
@@ -947,7 +949,7 @@ pub(super) fn idle_policy(config: &Config, catalogue: &Catalogue, tells: bool) -
         }
     }
     for name in idle.into_iter().filter(|t| catalogue.is_enabled(t)) {
-        let signals = catalogue.signals(name);
+        let signals = catalogue.signals(name, None);
         let busy = signals.contains(&Signal::KernelBusy) || signals.contains(&Signal::ProductBusy);
         if !busy && !(tells && signals.contains(&Signal::CgroupCpu)) {
             notes.push(format!(

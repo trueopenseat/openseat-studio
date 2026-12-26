@@ -40,6 +40,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0004_key_fingerprint.sql"),
         min_binary_version: None,
     },
+    Migration {
+        version: 5,
+        sql: include_str!("../../migrations/0005_script_result.sql"),
+        min_binary_version: None,
+    },
 ];
 
 /// The step that gave `meta` the fingerprint of the keys.

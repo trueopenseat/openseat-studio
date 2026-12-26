@@ -1,0 +1,30 @@
+definition_version = 2
+name = "theia"
+title = "Eclipse Theia"
+product = "Eclipse Theia IDE"
+licence_row = "LIC-09"
+version.pinned = "1.78.0"
+version.range = "1.78.x"
+version.checked_date = 2026-12-17
+install.presence = ["theia", "--version"]
+install.version = ["theia", "--version"]
+command = ["theia", "start", "--hostname=127.0.0.1", "--port={port}", "{workspace}"]
+# Nothing listens there. Without the variable the product asks a public gallery.
+env.VSX_REGISTRY_URL = "http://127.0.0.1:9/"
+cwd = "workspace"
+listener.form = "loopback_tcp"
+listener.auth = "none_behind_bridge"
+listener.partial = true
+base_path = ""
+entry_path = "/"
+readiness.kind = "http_get"
+readiness.path = "/"
+readiness.interval = "1s"
+readiness.timeout = "60s"
+activity.signals = ["user_input", "open_streams", "cgroup_cpu"]
+needs_shell = true
+stop.signal = "SIGTERM"
+stop.grace = "10s"
+html_origin = "none"
+extensions = "none"
+origin_check = "none_relied_on"

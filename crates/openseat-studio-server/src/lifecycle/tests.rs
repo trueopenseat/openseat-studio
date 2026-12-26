@@ -4,6 +4,7 @@
 
 mod agent;
 mod crash;
+mod extend;
 mod homes;
 mod idle;
 mod ports;
@@ -44,6 +45,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use crate::agents::Events;
+use crate::catalogue::operator::Folder;
 
 const CONFIG: &str = r#"
 [server]
@@ -618,7 +620,15 @@ async fn lifecycle(
     // A test may put a definition of its own here.
     let types = config.agent.unix_socket.with_file_name("types");
     let products = crate::catalogue::products::Products::of_this_host();
-    let catalogue = Catalogue::over(config.clone(), types, products);
+    // And the operator's here, with what their scripts return.
+    let own = config.agent.unix_socket.with_file_name("own");
+    let catalogue = Catalogue::with_operator(
+        config.clone(),
+        types,
+        products,
+        Folder::of_a_test(&own),
+        Arc::new(extend::Answer(own.join("answer.json"))),
+    );
     catalogue.assume_installed();
     let parts = Parts {
         config: config.clone(),

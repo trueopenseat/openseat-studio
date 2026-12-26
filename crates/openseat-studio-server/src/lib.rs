@@ -14,6 +14,7 @@ pub mod homes;
 mod keys;
 pub mod lifecycle;
 pub mod listener;
+pub mod script;
 pub mod serve;
 pub mod web;
 

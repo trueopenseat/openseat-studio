@@ -84,6 +84,20 @@ pub const ROUTE_COOKIE: &str = "__Host-openseat_studio_route";
 /// The cookie of a handoff in progress.
 pub const STATE_COOKIE: &str = "__Host-openseat_studio_state";
 
+/// Whether the text can be the name of a variable of the environment.
+#[must_use]
+pub fn is_variable(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Whether the variable belongs to the Studio, so that nobody else sets it.
+#[must_use]
+pub fn is_own_variable(name: &str) -> bool {
+    name.starts_with("OPENSEAT_STUDIO_")
+}
+
 /// The label that marks an object of the Studio.
 pub const LABEL_MANAGED_BY: &str = "studio.openseat.eu/managed-by";
 /// The label with the id of the installation.

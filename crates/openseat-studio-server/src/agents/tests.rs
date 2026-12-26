@@ -263,6 +263,7 @@ impl Host {
                 }),
                 created_at: START,
                 removed_at: None,
+                extension: Default::default(),
             },
             event: SessionEvent {
                 id: SessionEventId::new(),

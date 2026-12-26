@@ -57,11 +57,20 @@ impl<'t> Document<'t> {
             };
             let (pattern_here, path_here) = (join(pattern), join(path));
             self.lines.insert(path_here.clone(), line);
-            if let Some(key) = keys::find(&pattern_here) {
+            // `profile` is a key, and so is `profile.cpu`.
+            let inside =
+                matches!(value.get_ref(), DeValue::Table(_)) && keys::is_table(&pattern_here);
+            if let Some(key) = keys::find(&pattern_here).filter(|_| !inside) {
                 self.value(key, &path_here, line, value.get_ref());
                 continue;
             }
             let entries = format!("{pattern_here}[]");
+            // The default of every list of tables.
+            if matches!(value.get_ref(), DeValue::Array(items) if items.is_empty())
+                && keys::is_table(&entries)
+            {
+                continue;
+            }
             match value.get_ref() {
                 DeValue::Table(inner) if keys::is_table(&pattern_here) => {
                     self.table(inner, &pattern_here, &path_here);
@@ -114,12 +123,14 @@ impl<'t> Document<'t> {
             };
             format!("; did you mean {meant}?")
         });
-        self.push(
-            ErrorCode::ConfigUnknownKey,
-            &full,
-            line,
-            format!("{full} is not {place}{hint}"),
-        );
+        // A rule or a hook that is read in part is another one (POLC-02,
+        // HOOK-01).
+        let code = if ["policy", "hooks"].iter().any(|s| pattern.starts_with(s)) {
+            ErrorCode::ConfigBadValue
+        } else {
+            ErrorCode::ConfigUnknownKey
+        };
+        self.push(code, &full, line, format!("{full} is not {place}{hint}"));
     }
 
     fn value(&mut self, key: &'static keys::Key, path: &str, line: usize, value: &DeValue<'_>) {
@@ -289,6 +300,37 @@ impl<'t> Document<'t> {
             .collect()
     }
 
+    /// One value or a list of them, as texts. `None` where the key is not set
+    /// or was refused.
+    pub(super) fn values(&self, path: &str) -> Option<Vec<String>> {
+        let one = |v: &Value| match v {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        match self.values.get(path)? {
+            Value::Array(items) => Some(items.iter().map(one).collect()),
+            value => Some(vec![one(value)]),
+        }
+    }
+
+    /// The table of a key.
+    pub(super) fn variables(&self, path: &str) -> BTreeMap<String, String> {
+        let table = self.values.get(path).and_then(Value::as_table);
+        let entries = table.into_iter().flatten();
+        entries
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .collect()
+    }
+
+    /// Every value below a table as it was written, under its own path.
+    pub(super) fn stated(&self, table: &str) -> serde_json::Value {
+        let own = |(path, value): (&String, &Value)| {
+            let name = path.strip_prefix(table)?.strip_prefix('.')?;
+            Some((name.to_owned(), serde_json::to_value(value).ok()?))
+        };
+        serde_json::Value::Object(self.values.iter().filter_map(own).collect())
+    }
+
     pub(super) fn opt_path(&self, path: &str) -> Option<PathBuf> {
         self.opt_text(path).map(PathBuf::from)
     }
@@ -364,6 +406,13 @@ fn fits(kind: Kind, value: &Value) -> bool {
         Kind::Texts => texts()
             .flatten()
             .is_some_and(|l| l.iter().all(|t| !t.is_empty())),
+        Kind::Values => {
+            let one = |v: &Value| v.is_integer() || v.as_str().is_some_and(|t| !t.is_empty());
+            one(value) || value.as_array().is_some_and(|items| items.iter().all(one))
+        }
+        Kind::Variables => value
+            .as_table()
+            .is_some_and(|table| table.values().all(Value::is_str)),
         Kind::Https => text.is_some_and(|t| is_url(t, &["https://"])),
         Kind::Url => text.is_some_and(|t| is_url(t, &["https://", "http://"])),
     }
