@@ -9,8 +9,9 @@
 #   --out      where the packages go. (<target directory>/dist)
 #
 # Run it on Ubuntu 24.04, because the programs link the C library of the
-# machine. It needs debhelper, libpam0g-dev and the Rust target of musl, for
-# the agent runs in images with any C library or none.
+# machine. It needs debhelper, libpam0g-dev, and the Rust target of musl with
+# musl-tools, for the agent runs in images with any C library or none, and its
+# cryptography has parts in C.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -27,7 +28,7 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument $1" ;;
     esac
 done
-for tool in cargo dh dpkg-buildpackage readelf; do
+for tool in cargo dh dpkg-buildpackage musl-gcc readelf; do
     command -v "$tool" >/dev/null || die "$tool is missing"
 done
 

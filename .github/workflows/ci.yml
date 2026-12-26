@@ -131,7 +131,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q build-essential debhelper libpam0g-dev
+          sudo apt-get install -y -q build-essential debhelper musl-tools libpam0g-dev
           rustup target add "$(uname -m)-unknown-linux-musl"
       # The release profile is for a release. The second build has nothing to
       # compile.
@@ -169,7 +169,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q build-essential debhelper libpam0g-dev tmux dnsmasq-base openssl
+          sudo apt-get install -y -q build-essential debhelper musl-tools libpam0g-dev tmux dnsmasq-base openssl openssh-client ca-certificates
           rustup target add "$(uname -m)-unknown-linux-musl"
       # The products are pinned by version and checksum.
       - name: Products
