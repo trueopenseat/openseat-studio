@@ -1,0 +1,12 @@
+281a270d7a0095ce32aefaacf79d36523806aff6615cbe4895da54781b4383c2
+
+=== the person is signed in when the holder starts, no address of a bus
+  holder: 0 protocol failed failed | pause no file: 
+  podman 12160: /user.slice/user-1000.slice/user@1000.service/user.slice/podman-pause-7018861c.scope
+
+=== the same with an address that leads nowhere
+  holder: 12216 success active running | pause 12216: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  runs after 46 s
+  /run/user/1000: absent; user manager: inactive; linger: no
+  holder: 12216 success active running | pause 12216: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  g43 pid 12348, network: 185.125.190.82:80: CONNECTED after 45 ms

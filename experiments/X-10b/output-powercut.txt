@@ -1,0 +1,8 @@
+
+=== after a power cut of the host, a session ran
+  /run/user/1000: absent; user manager: inactive; linger: no
+  holder: 1158 success active running | pause 1158: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  podman ps -a: g11=created 
+  podman ps -a: 
+  runs after 11 s
+  g13 pid 1310, network: 91.189.91.81:80: CONNECTED after 82 ms

@@ -1,0 +1,107 @@
+281a270d7a0095ce32aefaacf79d36523806aff6615cbe4895da54781b4383c2
+  /run/user/1000: absent; user manager: inactive; linger: no
+
+=== holder with: -p Delegate=no
+  holder: 2510 success active running | pause 2510: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  runs after 37 s
+  g41 pid 2670, network: 91.189.92.24:80: CONNECTED after 25 ms
+  podman ps -a: g41=running 
+
+=== holder with: -p NoNewPrivileges=yes
+  holder: 0 exit-code failed failed | pause no file: 
+  | time="2026-12-26T04:13:56Z" level=error msg="running `/usr/bin/newuidmap 2908 0 1000 1 1 100000 65536`: newuidmap: write to uid_map failed: Operation not permitted\n"
+  | Error: cannot set up namespace using "/usr/bin/newuidmap": exit status 1
+
+=== holder with: -p RestrictNamespaces=yes
+  holder: 0 exit-code failed failed | pause no file: 
+  | cannot clone: Operation not permitted
+  | Error: cannot re-exec process
+
+=== holder with: -p ProtectHome=yes
+  holder: 3032 success active running | pause 3032: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  no container; unit: exit-code 1 failed failed 
+  | cannot chdir to /home/studio-test-1: Permission denied
+  podman ps -a: 
+
+=== holder with: -p ProtectHome=read-only
+  holder: 3201 success active running | pause 3201: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  runs after 8 s
+  g41 pid 3324, network: 91.189.91.81:80: CONNECTED after 60 ms
+  podman ps -a: g41=running 
+
+=== holder with: -p PrivateTmp=yes
+  holder: 3519 success active running | pause 3519: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  runs after 6 s
+  g41 pid 3644, network: 91.189.92.23:80: CONNECTED after 69 ms
+  podman ps -a: g41=running 
+
+=== holder with: -p ProtectSystem=strict
+  holder: 0 exit-code failed failed | pause no file: 
+  | time="2026-12-26T04:16:48Z" level=error msg="mkdir /run/openseat-studio/podman-1000/libpod: read-only file system"
+
+=== holder with: -p PrivateNetwork=yes
+  holder: 3909 success active running | pause 3909: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  runs after 7 s
+  g41 pid 4002, network: 91.189.91.81:80: CONNECTED after 79 ms
+  podman ps -a: g41=running 
+
+=== holder with: -p CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+  holder: 0 exit-code failed failed | pause no file: 
+  | time="2026-12-26T04:18:09Z" level=error msg="running `/usr/bin/newuidmap 4224 0 1000 1 1 100000 65536`: newuidmap: open of uid_map failed: Permission denied\n"
+  | Error: cannot set up namespace using "/usr/bin/newuidmap": exit status 1
+
+=== holder with: -p IPAddressDeny=any
+  holder: 4282 success active running | pause 4282: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  runs after 8 s
+  g41 pid 4395, network: 91.189.91.82:80: CONNECTED after 47 ms
+  podman ps -a: g41=running 
+
+=== holder with: -p TasksMax=16 -p MemoryMax=64M
+  holder: 0 exit-code failed failed | pause no file: 
+  | fs     0x0
+  | gs     0x0
+  | time="2026-12-26T04:19:41Z" level=warning msg="Failed to add pause process to systemd sandbox cgroup: dial unix /nonexistent: connect: no such file or directory"
+
+=== holder with: -p TasksMax=32 -p MemoryMax=64M
+  holder: 4694 success active running | pause 4694: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  runs after 16 s
+  g41 pid 4794, network: 185.125.190.81:80: CONNECTED after 117 ms
+  podman ps -a: g41=running 
+
+=== cgroup manager systemd without a bus
+  holder: 5551 success active running | pause 5551: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  runs after 17 s
+  podman ps -a: g42=running 
+  /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g42.service/libpod-payload-3b5486c38925c18ef336349f964966bdbed3e6cbba73e51dfdec142519d879d2
+
+=== memory: holder
+  holder: 5947 success active running | pause 5947: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  cgroup: 460 KiB, anon 276 KiB
+    /usr/bin/podman : 1321 KiB PSS
+  AppArmor: podman (unconfined); capabilities: CapEff:	000001ffffffffff
+  total  0
+  drwx------ studio-test-1 containers
+  drwx-----T studio-test-1 libpod
+    
+  /run/openseat-studio/podman-1000/containers:  /run/openseat-studio/podman-1000/containers:
+  total  0
+  drwxr-xr-x studio-test-1 networks
+  drwx------ studio-test-1 overlay
+  drwx------ studio-test-1 overlay-containers
+  drwx------ studio-test-1 overlay-layers
+  drwx------ studio-test-1 overlay-locks
+    
+  /run/openseat-studio/podman-1000/containers/networks:  /run/openseat-studio/podman-1000/containers/networks:
+  total  0
+    
+  /run/openseat-studio/podman-1000/containers/overlay:  /run/openseat-studio/podman-1000/containers/overlay:
+  total  0
+  -rw-r--r-- studio-test-1 metacopy()-false
+  -rw-r--r-- studio-test-1 native-diff()-true
+  -rw-r--r-- studio-test-1 overlay-true
+
+=== memory: user manager
+  cgroup: 4096 KiB, anon 3492 KiB
+    /usr/lib/systemd/systemd --user : 3942 KiB PSS
+    (sd-pam) : 1716 KiB PSS
+  AppArmor denials: 0

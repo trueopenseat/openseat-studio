@@ -1,0 +1,95 @@
+
+=== one storage for both, holder first
+  holder: 6141 success active running | pause 6141: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+281a270d7a0095ce32aefaacf79d36523806aff6615cbe4895da54781b4383c2
+  runs after 35 s
+  own: /var/lib/openseat-studio-storage/studio-test-1 /run/openseat-studio/podman-1000/containers systemd
+  own: openseat-studio-s-bbbbbbbbbbbbbbbb-g51 running
+  own: 281a270d7a0095ce32aefaacf79d36523806aff6615cbe4895da54781b4383c2
+  own: works
+  own: 5cb4dd08e181288d3da71fc801e2ea93dc6484a681520dec4ae2fdf247970e8c
+  g51 pid 6334, network: 91.189.90.13:80: CONNECTED after 18 ms
+  podman ps -a: g51=running mine=running 
+  start beside it:
+  runs after 2 s
+  g52 pid 6803, network: 185.125.190.83:80: CONNECTED after 10 ms
+  own: 33
+  sign-out:
+  /run/user/1000: /run/user/1000; user manager: active; linger: no
+  g51 pid 6334, network: 91.189.90.11:80: CONNECTED after 24 ms
+  g52 pid 6803, network: 91.189.92.22:80: CONNECTED after 13 ms
+  podman ps -a: g51=running mine=running g52=running 
+  holder: 6141 success active running | pause 6141: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  own: mine running
+  own: openseat-studio-s-bbbbbbbbbbbbbbbb-g52 running
+  own: time="2026-12-26T04:29:53Z" level=warning msg="StopSignal SIGTERM failed to stop container mine in 10 seconds, resorting to SIGKILL"
+  own: mine
+  the person calls podman system migrate:
+  own: time="2026-12-26T04:30:14Z" level=warning msg="StopSignal SIGTERM failed to stop container openseat-studio-s-bbbbbbbbbbbbbbbb-g51 in 10 seconds, resorting to SIGKILL"
+  own: cannot stop container 79aa0cd6af7c3701e7e702b68293b6f54bfde4b62b0881b93c29fdf7fbc401c9: given PID did not die within timeout
+  g51 unit: success 0 active running | container: stopping exit=0
+  podman ps -a: g51=stopping g52=running 
+  holder: 6141 success active running | pause 6141: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  own: Total reclaimed space: 0B
+  podman ps -a: g51=stopping g52=running 
+  own: time="2026-12-26T04:31:28Z" level=warning msg="StopSignal SIGTERM failed to stop container openseat-studio-s-bbbbbbbbbbbbbbbb-g51 in 10 seconds, resorting to SIGKILL"
+  own: time="2026-12-26T04:31:33Z" level=error msg="removing image 281a270d7a0095ce32aefaacf79d36523806aff6615cbe4895da54781b4383c2: container 79aa0cd6af7c3701e7e702b68293b6f54bfde4b62b0881b93c29fdf7fbc401c9 using image could not be remo
+  g51 unit: success 0 active running | container: stopping exit=0
+  podman ps -a: g51=stopping g52=stopping 
+  holder: 6141 success active running | pause 6141: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  after the sign-out:
+  podman ps -a: g51=stopping g52=stopping 
+  image: 281a270d7a00
+
+=== one storage for both, own Podman first
+  own: 281a270d7a0095ce32aefaacf79d36523806aff6615cbe4895da54781b4383c2
+  holder: 0 exit-code failed failed | pause no file: 
+  Error: default OCI runtime "crun" not found: invalid argument
+  no container; unit: exit-code 125 failed failed 
+  | time="2026-12-26T04:35:32Z" level=warning msg="RunRoot is pointing to a path (/run/user/1000/containers) which is not writable. Most likely podman will fail."
+  | Error: default OCI runtime "crun" not found: invalid argument
+  podman ps -a: Error: default OCI runtime "crun" not found: invalid argument 
+
+=== a storage of the Studio
+  own: 281a270d7a0095ce32aefaacf79d36523806aff6615cbe4895da54781b4383c2
+  holder: 8195 success active running | pause 8195: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+281a270d7a0095ce32aefaacf79d36523806aff6615cbe4895da54781b4383c2
+  /var/lib/openseat-studio-storage/studio-test-1.studio /run/openseat-studio/podman-1000/containers overlay
+  runs after 36 s
+  own: /var/lib/openseat-studio-storage/studio-test-1 /run/user/1000/containers systemd
+  own: 281a270d7a0095ce32aefaacf79d36523806aff6615cbe4895da54781b4383c2
+  own: works
+  own: 587a45475f9bc61736c8fa1616767c0dcc616c7c3a4a88e4eda82099e4dd439f
+  g51 pid 8424, network: 185.125.190.81:80: CONNECTED after 26 ms
+  podman ps -a: g51=running 
+  start beside it:
+  runs after 5 s
+  g52 pid 8902, network: 91.189.92.22:80: CONNECTED after 156 ms
+  own: 33
+  sign-out:
+  /run/user/1000: absent; user manager: failed; linger: no
+  g51 pid 8424, network: 185.125.190.81:80: CONNECTED after 18 ms
+  g52 pid 8902, network: 91.189.91.82:80: CONNECTED after 5 ms
+  podman ps -a: g51=running g52=running 
+  holder: 8195 success active running | pause 8195: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  own: mine created
+  own: mine
+  the person calls podman system migrate:
+  g51 unit: success 0 active running | container: running exit=0
+  podman ps -a: g51=running g52=running 
+  holder: 8195 success active running | pause 8195: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  own: 281a270d7a0095ce32aefaacf79d36523806aff6615cbe4895da54781b4383c2
+  own: Total reclaimed space: 168.2MB
+  podman ps -a: g51=running g52=running 
+  own: time="2026-12-26T04:42:11Z" level=error msg="open /var/lib/openseat-studio-storage: permission denied"
+  g51 unit: success 0 active running | container: running exit=0
+  podman ps -a: g51=running g52=running 
+  holder: 8195 success active running | pause 8195: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  after the sign-out:
+  podman ps -a: g51=running g52=running 
+  image: 281a270d7a00
+
+=== after that
+  runs after 10 s
+  g54 pid 9981, network: 91.189.92.24:80: CONNECTED after 33 ms
+  AppArmor denials: 0

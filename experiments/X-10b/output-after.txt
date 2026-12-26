@@ -1,0 +1,14 @@
+
+=== after the restart of the host
+ 04:03:55 up 3 min,  0 user,  load average: 2.85, 2.68, 1.18
+  /run/user/1000: absent; user manager: inactive; linger: no
+ls: cannot access '/run/openseat-studio/podman-1000': No such file or directory
+  holder: 1003 success active running | pause 1003: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  g29 unit: success 0 inactive dead | container: created exit=0
+  podman ps -a: g29=created 
+  runs after 5 s
+  g30 pid 1167, network: 91.189.92.22:80: CONNECTED after 43 ms
+  podman ps -a: 
+
+=== did a file of the home run at boot
+  ls: cannot access '/home/studio-test-1/proof-*': No such file or directory

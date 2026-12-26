@@ -1,0 +1,60 @@
+  runs after 7 s
+
+=== written from the container
+1000
+ls: cannot access '/run/dbus': No such file or directory ls: cannot access '/run/systemd': No such file or directory ls: cannot access '/run/user': No such file or directory 
+no loginctl
+  /run/user/1000: absent; user manager: inactive; linger: no
+  nothing ran
+  after a job and a new holder:
+  nothing ran
+
+=== enable-linger by a process of the person in a system unit, no sign-in
+  /run/user/1000: absent; user manager: inactive; linger: no
+polkitd	124-2ubuntu1.24.04.4
+  implicit any:      yes
+  implicit inactive: yes
+  implicit active:   yes
+  /run/user/1000: /run/user/1000; user manager: active; linger: studio-test-1
+  proof-unit: 0::/user.slice/user-1000.slice/user@1000.service/app.slice/evil.service linger exit 0 
+  start of the manager itself:
+  says: See system logs and 'systemctl status user@1000.service' for details.
+  /run/user/1000: absent; user manager: inactive; linger: no
+  nothing ran
+
+=== polkit switched off
+  says: Could not enable linger: Unit polkit.service is masked.
+  /run/user/1000: absent; user manager: inactive; linger: no
+  nothing ran
+
+=== with a rule of polkit that says no
+  says: Could not enable linger: Access denied
+  /run/user/1000: absent; user manager: inactive; linger: no
+  nothing ran
+
+=== one sign-in on the host, rule of polkit: 10-x10b.rules
+  /run/user/1000: absent; user manager: inactive; linger: no
+  proof-shell: 0::/user.slice/user-1000.slice/session-2.scope 
+  proof-unit: 0::/user.slice/user-1000.slice/user@1000.service/app.slice/evil.service Could not enable linger: Access denied linger exit 1 
+1003 /usr/bin/podman
+
+=== one sign-in on the host, rule of polkit: none
+  /run/user/1000: /run/user/1000; user manager: active; linger: studio-test-1
+  proof-shell: 0::/user.slice/user-1000.slice/session-4.scope 
+  proof-unit: 0::/user.slice/user-1000.slice/user@1000.service/app.slice/evil.service linger exit 0 
+1003 /usr/bin/podman
+1706 /usr/lib/systemd/systemd --user
+1707 (sd-pam)
+1730 /bin/sh -c cat /proc/self/cgroup >/home/studio-test-1/proof-unit; loginctl 
+1751 sleep 100000
+
+=== control: lingering
+  /run/user/1000: /run/user/1000; user manager: active; linger: studio-test-1
+  proof-unit: 0::/user.slice/user-1000.slice/user@1000.service/app.slice/evil.service linger exit 0 
+
+=== a key of the container in authorized_keys
+  runs after 7 s
+192.0.2.7:22: CONNECTED after 89 ms
+10.0.2.15:22: Connection refused (os error 111) after 18 ms
+  ssh with that key: studio-test-1
+0::/user.slice/user-1000.slice/session-7.scope

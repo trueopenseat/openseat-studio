@@ -1,0 +1,96 @@
+  holder: 2828 success active running | pause 2828: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+281a270d7a0095ce32aefaacf79d36523806aff6615cbe4895da54781b4383c2
+
+=== killed under a session
+  runs after 41 s
+  holder: 0 signal failed failed | pause no file: 
+  g21 pid 2960, network: 91.189.90.12:80: CONNECTED after 22 ms
+  podman ps -a: g21=running 
+  holder: 0 signal failed failed | pause 3073: gone
+  a second session without the holder:
+  runs after 12 s
+  g22 pid 3196, network: 91.189.92.24:80: CONNECTED after 56 ms
+  holder: 0 signal failed failed | pause 3155: /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g22.service/runtime
+
+=== holder again without the removal of the pid file, sessions run
+  holder: 0 protocol failed failed | pause no file: 
+  podman ps -a: g21=running g22=running 
+
+=== the same after a launch without the holder, with the removal
+  runs after 8 s
+  holder: 0 protocol failed failed | pause 3385: /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g23.service/runtime
+  start: exit 0
+  holder: 3485 success active running | pause 3485: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  g21 pid 2960, network: 91.189.90.12:80: CONNECTED after 55 ms
+  g22 pid 3196, network: 91.189.91.82:80: CONNECTED after 27 ms
+  g23 pid 3417, network: 91.189.90.12:80: CONNECTED after 16 ms
+  podman ps -a: g21=running g22=running g23=running 
+  user namespaces: holder user:[4026532292], sessions user:[4026532292] user:[4026531837] user:[4026531837] 
+
+=== restart under sessions
+  restart: exit 0
+  holder: 3636 success active running | pause 3636: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  g21 pid 2960, network: 91.189.92.22:80: CONNECTED after 33 ms
+  g22 pid 3196, network: 185.125.190.81:80: CONNECTED after 71 ms
+  g23 pid 3417, network: 91.189.91.83:80: CONNECTED after 36 ms
+  podman ps -a: g21=running g22=running g23=running 
+openseat-studio-s-bbbbbbbbbbbbbbbb-g21
+  g21 unit: exit-code 137 failed failed | container: exited exit=137
+  runs after 9 s
+  g24 pid 3908, network: 91.189.91.83:80: CONNECTED after 24 ms
+  holder: 3636 success active running | pause 3636: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+
+=== all sessions end, records stay
+  podman ps -a: g22=running g23=running g24=running 
+  holder: 3636 success active running | pause 3636: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  podman ps -a: 
+
+=== restart with a record and no session
+  runs after 5 s
+Job for openseat-studio-podman-1000.service failed because the control process exited with error code.
+See "systemctl status openseat-studio-podman-1000.service" and "journalctl -xeu openseat-studio-podman-1000.service" for details.
+  restart: exit 1
+  holder: 0 exit-code failed failed | pause no file: 
+  | Starting openseat-studio-podman-1000.service - holder...
+  | time="2026-12-26T03:50:39Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process"
+  | openseat-studio-podman-1000.service: Control process exited, code=exited, status=1/FAILURE
+  | openseat-studio-podman-1000.service: Failed with result 'exit-code'.
+  | Failed to start openseat-studio-podman-1000.service - holder.
+  | openseat-studio-podman-1000.service: Consumed 3.182s CPU time.
+  podman ps -a: time="2026-12-26T03:50:45Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process" 
+
+=== repair: migrate in a query unit, then the holder
+stopped fb5026b1024309b791d04d803de6e279defb1ff48484d1cb667c88fb2891c3f5
+  start: exit 0
+  holder: 4297 success active running | pause 4297: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  podman ps -a: g25=stopping 
+  podman ps -a: 
+  runs after 6 s
+  g26 pid 4451, network: 91.189.91.83:80: CONNECTED after 57 ms
+
+=== repair: root removes the runtime directory instead
+  runs after 8 s
+  holder: 4688 success active running | pause 4688: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  podman ps -a: g27=created 
+  podman ps -a: 
+  runs after 7 s
+  g28 pid 4852, network: 91.189.92.23:80: CONNECTED after 58 ms
+
+=== Restart=always, killed with nothing there
+  holder: 4980 success active running | pause 4980: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+
+=== Restart=always, killed under a session
+  runs after 6 s
+  holder: 5097 success active running | pause 5097: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  g27 pid 5061, network: 91.189.92.24:80: CONNECTED after 39 ms
+  podman ps -a: g27=running 
+
+=== Restart=always, killed with a record and no session
+  runs after 9 s
+  holder: 0 success activating start | pause no file: 
+  starts: 10
+  podman ps -a: 
+
+=== ready for a restart of the host: a session runs
+  runs after 7 s
+  podman ps -a: g29=running 

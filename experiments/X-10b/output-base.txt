@@ -1,0 +1,61 @@
+
+=== holder
+  /run/user/1000: absent; user manager: inactive; linger: no
+
+real	0m1.765s
+user	0m0.297s
+sys	0m0.156s
+  holder: 2625 success active running | pause 2625: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  /run/openseat-studio/podman-1000/containers cgroupfs netavark [{0 1000 1} {1 100000 65536}]
+281a270d7a0095ce32aefaacf79d36523806aff6615cbe4895da54781b4383c2
+
+=== two sessions
+  runs after 13 s
+  g1 pid 2805, network: 91.189.92.22:80: CONNECTED after 20 ms
+  runs after 1 s
+  g2 pid 2929, network: 185.125.190.83:80: CONNECTED after 9 ms
+  holder: 2625 success active running | pause 2625: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  podman ps -a: g1=running g2=running 
+    /: /usr/bin/podman ; 
+    /: 
+    /libpod-payload-46ce04ed563f91f1b794d87a9a5b32a2a6921b265aaa50dbc4f4265591d62fc0/: /usr/lib/openseat-studio/openseat-studio-agent serve /run/op ; /proc/self/exe sleep 100000 ; 
+    /runtime/: /usr/bin/podman --cgroup-manager=cgroupfs --storage-driver=o ; /usr/bin/conmon --api-version 1 -c 46ce04ed563f91f1b794d87a9 ; /usr/bin/pasta --config-net -t none -u none -T none -U none ; 
+  same user namespace: holder user:[4026532292], clients user:[4026532292] user:[4026532292] 
+
+=== the first ends
+  g1 unit: timeout 9 failed failed | container: running exit=0
+  g2 pid 2929, network: 91.189.92.22:80: CONNECTED after 17 ms
+  holder: 2625 success active running | pause 2625: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+openseat-studio-s-bbbbbbbbbbbbbbbb-g1
+  podman ps -a: g2=running 
+
+=== sign-in
+  /run/user/1000: /run/user/1000; user manager: active; linger: no
+  g2 pid 2929, network: 91.189.92.24:80: CONNECTED after 3 ms
+  podman ps -a: g2=running 
+  runs after 2 s
+  g3 pid 3335, network: 185.125.190.82:80: CONNECTED after 25 ms
+
+=== sign-out
+  /run/user/1000: absent; user manager: inactive; linger: no
+  g2 unit: success 0 active running | container: running exit=0
+  g2 pid 2929, network: 91.189.91.81:80: CONNECTED after 16 ms
+  g3 unit: success 0 active running | container: running exit=0
+  g3 pid 3335, network: 91.189.92.23:80: CONNECTED after 4 ms
+  podman ps -a: g2=running g3=running 
+  holder: 2625 success active running | pause 2625: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+
+=== stop and rm after the sign-out
+openseat-studio-s-bbbbbbbbbbbbbbbb-g3
+  g3 unit: exit-code 137 failed failed | container: exited exit=137
+openseat-studio-s-bbbbbbbbbbbbbbbb-g3
+  podman ps -a: g2=running 
+
+=== the last ends, its record stays, then a new one
+  podman ps -a: g2=running 
+  runs after 2 s
+  g4 pid 3740, network: 91.189.91.81:80: CONNECTED after 19 ms
+  podman ps -a: 
+  holder: 2625 success active running | pause 2625: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  /run/user/1000: absent; user manager: inactive; linger: no
+  AppArmor denials: 0

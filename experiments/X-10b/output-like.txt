@@ -1,0 +1,64 @@
+  holder: 1158 success active running | pause 1158: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+
+=== limits
+  runs after 16 s
+    cgroup.controllers=cpu memory pids 
+    cpu.max=50000 100000 
+    cpu.weight=100 
+    memory.max=268435456 
+    memory.swap.max=0 
+    pids.max=64 
+    pids.current=15 
+  container: /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g11.service/libpod-payload-cc76ef302206ca5916f7a93c95ad92052a99d0295ed848c222626af46f690391
+  3 threads for 20 s used 10316 ms
+/root/x10/fnb.sh: line 82:  1602 Killed                  ( echo $BASHPID > $CG$(cg $P)/cgroup.procs; exec nsenter -t $P -a -S $i -G $gi "$@" )
+oom_kill 1
+process 47 refused: Resource temporarily unavailable (os error 11)
+47 children
+
+=== files
+uid=1000(studio-test-1) gid=1000(studio-test-1) groups=1000(studio-test-1)
+  /home/studio-test-1/h-person 1000:1000
+  /home/studio-test-1/h-dir/root 100000:100000
+
+=== agent and server
+peer pid 1508 uid 1000 gid 1000 hello
+connection ended
+connect: Connection refused (os error 111)
+connected
+
+=== stops
+openseat-studio-s-bbbbbbbbbbbbbbbb-g11
+
+real	0m9.915s
+user	0m0.623s
+sys	0m0.434s
+  g11 unit: exit-code 137 failed failed | container: exited exit=137
+  runs after 11 s
+openseat-studio-s-bbbbbbbbbbbbbbbb-g11
+  g11 unit: exit-code 3 failed failed | container: exited exit=3
+
+=== pull job
+  33
+281a270d7a0095ce32aefaacf79d36523806aff6615cbe4895da54781b4383c2
+
+=== a file system of the host that is mounted after the holder
+  runs after 49 s
+  runs after 4 s
+late
+  unmounted
+
+=== network
+  runs after 4 s
+  denied addresses: 
+archive.ubuntu.com at 169.254.1.1:53: 228 bytes, rcode 0, 12 answers
+169.254.169.254:8099: connection timed out after 6015 ms
+91.189.92.24:80: CONNECTED after 17 ms
+  runs after 6 s
+  denied addresses: none
+archive.ubuntu.com at 169.254.1.1:53: 228 bytes, rcode 0, 12 answers
+169.254.169.254:8099: CONNECTED after 43 ms
+91.189.90.11:80: CONNECTED after 9 ms
+  holder: 1158 success active running | pause 1158: /openseat.slice/openseat-studio.slice/openseat-studio-podman-1000.service
+  podman ps -a: 
+  AppArmor denials: 0
