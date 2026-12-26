@@ -1064,6 +1064,31 @@ async fn a_cut_connection_that_stood_still_leaves_nothing() {
     assert_eq!(ssh.run("echo well").await, "well\n");
 }
 
+/// A named pipe with nobody at its other end holds up no server of files: its
+/// thread would outlive the connection.
+#[tokio::test]
+async fn a_named_pipe_does_not_hold_the_server_of_files() {
+    if !has_paramiko() {
+        return;
+    }
+    let ssh = Ssh::start(|_| {}).await;
+    ssh.run("mkfifo pipe").await;
+    let threads = || {
+        std::fs::read_dir(format!("/proc/{}/task", ssh.agent.pid()))
+            .unwrap()
+            .count()
+    };
+    let before = threads();
+    let mut client = Command::new("python3");
+    client
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/opens-a-pipe.py"))
+        .args([&ssh.port.to_string(), USER])
+        .arg(ssh.host.home.join("pipe"));
+    let output = within("the client", client.output()).await.unwrap();
+    assert!(output.status.success(), "{output:?}");
+    until("the end of the thread", || threads() <= before).await;
+}
+
 /// A stop of the session ends every connection, and the agent leaves nothing.
 /// AT-SSHX-01-12, the part of the agent.
 #[tokio::test]

@@ -14,6 +14,7 @@ use russh_sftp::protocol::{
     SftpHandle, SftpString, Status, StatusCode, Version,
 };
 use russh_sftp::server::StatusReply;
+use rustix::fs::OFlags;
 use std::collections::HashMap;
 use std::fs::{self, File, FileTimes, OpenOptions, Permissions};
 use std::io;
@@ -30,6 +31,9 @@ const PACKET: u32 = 256 * 1024;
 const PART: u32 = PACKET - 1024;
 const MAX_HANDLES: usize = 1000;
 const NAMES: usize = 100;
+/// An open waits for nobody at the other end of a named pipe, and no terminal
+/// becomes the one of the agent.
+const AT_ONCE: i32 = OFlags::NONBLOCK.union(OFlags::NOCTTY).bits().cast_signed();
 
 enum Open {
     File(File),
@@ -244,6 +248,7 @@ impl russh_sftp::server::Handler for Sftp {
         let mode = attrs.permissions.unwrap_or(0o666) & 0o7777;
         let file = OpenOptions::from(flags)
             .mode(mode)
+            .custom_flags(AT_ONCE)
             .open(self.path(&filename));
         self.keep(id, Open::File(file.map_err(failed)?))
     }
@@ -316,14 +321,21 @@ impl russh_sftp::server::Handler for Sftp {
     ) -> Result<Status, StatusReply> {
         let path = self.path(&path);
         if let Some(size) = attrs.size {
-            let file = OpenOptions::new().write(true).open(&path);
+            let file = OpenOptions::new()
+                .write(true)
+                .custom_flags(AT_ONCE)
+                .open(&path);
             file.and_then(|f| f.set_len(size)).map_err(failed)?;
         }
         if attrs.uid.is_some() || attrs.gid.is_some() {
             chown(&path, attrs.uid, attrs.gid).map_err(failed)?;
         }
         if attrs.atime.is_some() {
-            let file = File::open(&path).map_err(failed)?;
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(AT_ONCE)
+                .open(&path)
+                .map_err(failed)?;
             set_times(&file, &attrs).map_err(failed)?;
         }
         if let Some(mode) = attrs.permissions {
