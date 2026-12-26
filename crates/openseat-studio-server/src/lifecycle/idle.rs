@@ -139,7 +139,9 @@ pub(super) struct Watched {
     frame: Option<(Steady, Work)>,
     /// A frame said busy since the last judgement.
     was_busy: Option<&'static str>,
+    /// The latest input in a terminal and over SSH, as the agent told it.
     terminal_input: Option<Timestamp>,
+    ssh_input: Option<Timestamp>,
     judged: Steady,
     /// The warnings that the audit log had when this instance first looked.
     past: Option<Vec<(PolicyCause, Timestamp, bool)>>,
@@ -277,6 +279,7 @@ impl Lifecycle {
             frame: None,
             was_busy: None,
             terminal_input: None,
+            ssh_input: None,
             judged: now,
             past: None,
         };
@@ -609,16 +612,20 @@ impl Lifecycle {
         if let Work::Busy(what) = work {
             w.was_busy = Some(what);
         }
-        if let Some(at) = typed
-            && w.terminal_input != Some(at)
-        {
+        // Whoever works over SSH works, whatever the type names (DL-384).
+        let ssh = report.ssh_input_at;
+        let known = [(typed, &mut w.terminal_input), (ssh, &mut w.ssh_input)];
+        let new = known.map(|(told, known)| {
+            let at = told.filter(|at| *known != Some(*at))?;
+            Some((at, known.replace(at)))
+        });
+        for (at, before) in new.into_iter().flatten() {
             // The time comes from the wall clock of the session. A new one
             // means input since the report before, however the clock stands.
             let mut ago = (wall.millis() - at.millis()).max(0);
-            if w.terminal_input.is_some() {
+            if before.is_some() {
                 ago = ago.min(interval);
             }
-            w.terminal_input = Some(at);
             let told = Timestamp::from_millis(wall.millis() - ago);
             w.input(now - ago, told);
         }

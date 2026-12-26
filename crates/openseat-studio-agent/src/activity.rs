@@ -57,6 +57,7 @@ pub(crate) async fn report(agent: &Agent, welcome: &Welcome, send: &UnboundedSen
             last_stream_activity_at: agent.traffic.last(),
             open_streams: agent.traffic.open(),
             terminal_input_at: agent.traffic.terminal_input(),
+            ssh_input_at: agent.traffic.ssh_input(),
             child_cpu_ms_delta: now.tree.saturating_sub(before.tree),
             established_connections: now.connections.unwrap_or(0),
             cgroup_cpu_ms_delta: now

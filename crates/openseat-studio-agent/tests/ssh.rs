@@ -11,6 +11,7 @@ use openseat_studio_types::agent::{
 };
 use openseat_studio_types::error::ErrorCode;
 use openseat_studio_types::id::RequestId;
+use openseat_studio_types::time::{Clock, SystemClock, Timestamp};
 use openseat_studio_types::units::Duration as Span;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -157,6 +158,30 @@ impl Ssh {
             .await
     }
 
+    /// Every time of input that the agent tells, to the first one after this.
+    async fn inputs(&mut self, after: Timestamp) -> Vec<Timestamp> {
+        let mut told = Vec::new();
+        while told.last().is_none_or(|t| *t < after) {
+            let next = self.channel.frame("input over SSH", |f| match f {
+                AgentFrame::Activity(a) => {
+                    assert_eq!(a.terminal_input_at, None);
+                    a.ssh_input_at
+                }
+                _ => None,
+            });
+            told.push(next.await);
+        }
+        told
+    }
+
+    /// Nothing between the two times was input. Something has to be after.
+    async fn was_quiet(&mut self, from: Timestamp, to: Timestamp) {
+        assert!(to.millis() - from.millis() > 300, "too short to be seen");
+        self.run("true").await;
+        let told = self.inputs(to).await;
+        assert!(told.iter().all(|t| *t <= from || *t >= to), "{told:?}");
+    }
+
     /// The next refusal, which a client was given for this.
     async fn refusal(&mut self) -> (ErrorCode, Option<String>) {
         let event = self.event(SshHappened::Refused).await;
@@ -283,7 +308,8 @@ impl Typed {
 }
 
 /// AT-SSHX-01-9 and AT-SSHX-02-1, the part of the agent: the login shell on a
-/// terminal, its size and its variables. What is typed counts as activity.
+/// terminal, its size and its variables. What is typed counts as activity over
+/// SSH, and not as input of the terminal of the product.
 #[tokio::test]
 async fn a_shell_runs_on_a_terminal_and_is_resized() {
     let mut ssh = Ssh::start(|_| {}).await;
@@ -292,11 +318,12 @@ async fn a_shell_runs_on_a_terminal_and_is_resized() {
     assert_eq!(event.ssh_user.as_deref(), Some(USER));
     assert_eq!((event.code, event.channel), (None, None));
     let input = |f: &AgentFrame| match f {
-        AgentFrame::Activity(a) => Some(a.terminal_input_at),
+        AgentFrame::Activity(a) => {
+            assert_eq!(a.terminal_input_at, None);
+            Some(a.ssh_input_at)
+        }
         _ => None,
     };
-    let quiet = ssh.channel.frame("activity", input).await;
-    assert_eq!(quiet, None, "an open connection is no input");
     shell.type_in("stty size; echo $0 $TERM; pwd\n").await;
     shell.sees("30 100").await;
     let seen = shell.sees(&ssh.host.home.display().to_string()).await;
@@ -735,6 +762,22 @@ async fn a_key_agent_is_forwarded_only_when_both_want_it() {
     let dir = std::fs::canonicalize(&on.host.dir).unwrap();
     assert!(said.starts_with(dir.to_str().unwrap()), "{output:?}");
     assert!(said.contains("The agent has no identities."), "{output:?}");
+    // What the key agent answers is no input of the person (DL-384).
+    let mut on = on;
+    let mut command = on.program("ssh");
+    let ask = "echo on; sleep 0.5; ssh-add -l; ssh-add -l; echo; sleep 0.5; echo off";
+    command
+        .env("SSH_AUTH_SOCK", &sock)
+        .args(["-A", "s", ask])
+        .stdout(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut out = child.stdout.take().unwrap();
+    within("on", out.read_exact(&mut [0; 3])).await.unwrap();
+    let from = SystemClock.now();
+    let mut said = String::new();
+    within("off", out.read_to_string(&mut said)).await.unwrap();
+    assert_eq!(said.matches("no identities").count(), 2, "{said}");
+    on.was_quiet(from, SystemClock.now()).await;
     // Nothing of it stays.
     until("the end of the socket", || {
         std::fs::read_dir(&dir)
@@ -742,6 +785,75 @@ async fn a_key_agent_is_forwarded_only_when_both_want_it() {
             .all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("ssh-"))
     })
     .await;
+}
+
+/// AT-SSHX-01-15, the part of the agent: a shell, a command, a copy each way
+/// and a forwarded port are input. A connection, its keep-alives, a program
+/// that prints and a terminal of another size are none.
+#[tokio::test]
+async fn work_is_input_and_an_open_connection_is_none() {
+    let mut ssh = Ssh::start(|_| {}).await;
+    let mut held = ssh.program("ssh");
+    held.args(["-M", "-N", "-o", "ServerAliveInterval=1", "s"]);
+    let _held = held.spawn().unwrap();
+    let path = ssh.client.join("c");
+    until("the shared connection", || path.exists()).await;
+    for _ in 0..12 {
+        let input = ssh.channel.frame("activity", |f| match f {
+            AgentFrame::Activity(a) => Some(a.ssh_input_at),
+            _ => None,
+        });
+        assert_eq!(input.await, None, "an open connection is no input");
+    }
+
+    // The command counts, although it reads nothing.
+    let since = SystemClock.now();
+    ssh.run("true").await;
+    ssh.inputs(since).await;
+    std::fs::write(ssh.client.join("there"), "text").unwrap();
+    for (from, to) in [("there", "s:there"), ("s:there", "back")] {
+        let since = SystemClock.now();
+        let mut scp = ssh.program("scp");
+        let output = within("scp", scp.args([from, to]).output()).await.unwrap();
+        assert!(output.status.success(), "{output:?}");
+        ssh.inputs(since).await;
+    }
+    let (_inside, port) = ssh.listener(PERSON);
+    until("the listener", || {
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    })
+    .await;
+    let mine = free_port();
+    let mut forward = ssh.program("ssh");
+    let spec = format!("{mine}:localhost:{port}");
+    forward.args(["-O", "forward", "-L", &spec, "s"]);
+    assert!(forward.output().await.unwrap().status.success());
+    let since = SystemClock.now();
+    assert!(answers(mine).await.contains("inside"));
+    ssh.inputs(since).await;
+
+    // A shell in which nobody types, and a program that prints.
+    let mut shell = Typed::start(&ssh, &["s"]);
+    shell.type_in("echo st$((1+1))ll here\n").await;
+    shell.sees("st2ll here").await;
+    let mut prints = ssh.program("ssh");
+    prints.args(["s", "for i in $(seq 100); do echo $i; sleep 0.1; done"]);
+    let mut prints = prints.spawn().unwrap();
+    let mut out = prints.stdout.take().unwrap();
+    within("a line", out.read_exact(&mut [0; 2])).await.unwrap();
+    let from = SystemClock.now();
+    for rows in 0..12 {
+        shell
+            .pty
+            .resize(pty_process::Size::new(30 + rows, 90))
+            .unwrap();
+        within("more", out.read_exact(&mut [0; 2])).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    ssh.was_quiet(from, SystemClock.now()).await;
+    let since = SystemClock.now();
+    shell.type_in("e").await;
+    ssh.inputs(since).await;
 }
 
 /// AT-SSHX-01-12: channels are counted, and one that has ended is not.

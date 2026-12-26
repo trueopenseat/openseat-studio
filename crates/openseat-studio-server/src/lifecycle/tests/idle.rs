@@ -18,6 +18,7 @@ fn rest() -> ActivityReport {
         last_stream_activity_at: None,
         open_streams: 3,
         terminal_input_at: None,
+        ssh_input_at: None,
         child_cpu_ms_delta: 0,
         established_connections: 2,
         cgroup_cpu_ms_delta: Some(100),
@@ -202,6 +203,44 @@ async fn at_sess_09_3_input_moves_the_idle_clock() {
     world.go(&session, 60, &report).await;
     world.stopped_by(&session, Idle).await;
     assert_eq!(world.warned().await.len(), 3);
+}
+
+/// AT-SSHX-01-15, the part of the server: work over SSH moves the idle clock
+/// whatever the type hears, and without it the session is stopped.
+#[tokio::test]
+async fn at_sshx_01_15_work_over_ssh_counts_for_every_type() {
+    let signals = |text: &str| {
+        let from = text.find("\nsignals = [").unwrap();
+        let to = from + text[from..].find(']').unwrap() + 1;
+        text[from..to].to_owned()
+    };
+    for (name, text) in openseat_studio_types::session_type::BUILT_IN {
+        let mut world = World::with(TWO_HOURS).await;
+        world
+            .define(|own| own.replace(&signals(&own), &signals(text)))
+            .await;
+        let session = world.watched().await;
+        let mut report = rest();
+        for _ in 0..12 {
+            report.ssh_input_at = Some(world.now());
+            world.go(&session, HOUR, &report).await;
+            assert_eq!(world.warnings(&session), [], "{name}");
+        }
+        let signals = world.life.signals(&session);
+        assert_eq!(
+            signals.last_activity_at,
+            Some(report.ssh_input_at.unwrap().max(session.created_at)),
+            "{name}"
+        );
+        // From now on the connection is only open.
+        world.go(&session, HOUR - 300, &report).await;
+        assert_eq!(world.warnings(&session).len(), 1, "{name}");
+        world.go(&session, 270, &report).await;
+        assert_eq!(world.state(&session).await, SessionState::Running, "{name}");
+        world.go(&session, 30, &report).await;
+        world.stopped_by(&session, Idle).await;
+        assert_eq!(world.warned().await.len(), 1, "{name}");
+    }
 }
 
 /// Input in the first seconds counts, before anything was judged.

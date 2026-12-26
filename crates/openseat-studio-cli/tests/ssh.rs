@@ -179,7 +179,7 @@ async fn say(control: &mut ChannelStream, frame: AgentFrame) {
     let _ = write_control(control, &frame).await;
 }
 
-/// Passes on what the agent tells about SSH, and the streams.
+/// Passes on what the agent tells about SSH and activity, and the streams.
 async fn join(
     // The connection ends with its handle.
     (_connection, control): (Mux, ChannelStream),
@@ -219,12 +219,20 @@ async fn join(
                 None => return,
             },
             event = channel.frame("an event", |f| match f {
-                AgentFrame::SshEvent(event) => Some(event.clone()),
+                AgentFrame::SshEvent(_) | AgentFrame::Activity(_) => Some(f.clone()),
                 _ => None,
             }) => {
-                let mut event = event;
-                event.seq = seq;
-                AgentFrame::SshEvent(event)
+                let mut frame = event;
+                match &mut frame {
+                    AgentFrame::SshEvent(event) => event.seq = seq,
+                    AgentFrame::Activity(report) => {
+                        // Of the machine of the test, not of the session.
+                        report.cgroup_cpu_ms_delta = Some(0);
+                        report.seq = seq;
+                    }
+                    _ => {}
+                }
+                frame
             }
             _ = beat.tick() => AgentFrame::Heartbeat(Seq { seq }),
         };
@@ -1221,6 +1229,154 @@ async fn a_silent_stream_ends_too() {
     ends(io).await;
     let events = world.events("ssh.refused", 1).await;
     assert_eq!(events[0].reason.as_deref(), Some("ssh.limit_reached"));
+}
+
+/// AT-SSHX-01-15, all the way: work over SSH alone moves the last activity of
+/// the session, and a connection that only sends keep-alives does not. What
+/// follows from it is judged in the tests of the idle policy.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_moves_the_last_activity_and_an_open_connection_does_not() {
+    let world = World::new(|_| {}).await;
+    let session = world.session().await;
+    world.configure(&[&session]).await;
+    let path = format!("/api/v1/sessions/{}", session.id);
+    let last = async || {
+        let ask = browser(&world.ana, "GET", &path);
+        let reply = world.studio.ask(ask).await.json();
+        reply["last_activity_at"].as_str().map(str::to_owned)
+    };
+    for _ in 0..3 {
+        let before = last().await;
+        world.studio.time.advance(Duration::from_secs(180));
+        world.computer.run(&session, "true").await;
+        within("the activity", async {
+            while last().await <= before {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+    }
+    let mut ssh = world.computer.openssh("ssh");
+    ssh.args(["-N", "-o", "ServerAliveInterval=1", &alias(&session)]);
+    let _open = ssh.spawn().unwrap();
+    world.events("ssh.connected", 4).await;
+    let before = last().await;
+    world.studio.time.advance(Duration::from_secs(180));
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(last().await, before);
+}
+
+/// AT-SSHX-01-16: the lines of the page and a token of the scope `session` are
+/// all that a computer needs, wherever its other files are.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lines_of_the_page_are_enough() {
+    let world = World::new(|_| {}).await;
+    let session = world.session().await;
+    world.configure(&[&session]).await;
+    let computer = &world.computer;
+    let page = world.page(session.id).await;
+    let (_, rest) = page
+        .split_once("<pre id=\"ssh-server\" tabindex=\"0\">")
+        .unwrap();
+    let lines = rest.split_once("</pre>").unwrap().0.replace("&quot;", "\"");
+    let shown = lines
+        .strip_prefix("[profiles.default]\nserver = \"")
+        .unwrap();
+    let shown = shown.strip_suffix("\"\n").unwrap();
+    // The test has no TLS, so only the address is another one.
+    let lines = lines.replace(shown, &format!("http://{}", world.studio.address));
+
+    let first = computer.home.join(".config/openseat-studio");
+    let second = computer.home.join("elsewhere");
+    std::fs::create_dir(&second).unwrap();
+    std::fs::rename(first.join("credentials"), second.join("credentials")).unwrap();
+    std::fs::remove_file(first.join("config.toml")).unwrap();
+    for own in [&first, &second] {
+        if own == &first {
+            std::fs::copy(second.join("credentials"), first.join("credentials")).unwrap();
+        } else {
+            std::fs::remove_dir_all(&first).unwrap();
+        }
+        let ssh = async || {
+            let mut ssh = computer.openssh("ssh");
+            if own == &second {
+                ssh.env("OPENSEAT_STUDIO_CONFIG_DIR", own);
+            }
+            ssh.args([&alias(&session), "echo well"]);
+            within("ssh", ssh.output()).await.unwrap()
+        };
+        // Without the lines no address is guessed.
+        let output = ssh().await;
+        assert_eq!(output.status.code(), Some(255), "{output:?}");
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(said.contains("no server is named"), "{said}");
+        assert!(said.contains("config.toml"), "{said}");
+        std::fs::write(own.join("config.toml"), &lines).unwrap();
+        let output = ssh().await;
+        assert_eq!(output.stdout, b"well\n", "{output:?}");
+        let known = std::fs::read_to_string(computer.known_hosts()).unwrap();
+        assert!(known.starts_with(&alias(&session)), "{known}");
+        assert!(!second.join("known_hosts").exists());
+    }
+    let mut alone = computer.program("openseat-studio");
+    alone.args(["ssh", &session.id.to_string()]);
+    let output = within("the command", alone.output()).await.unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+
+    let reply = world.ask(&world.token, session.id).await;
+    assert_eq!(reply.json()["handle"], session.handle.as_str());
+    let path = format!("/api/v1/sessions/{}/ssh", session.id);
+    let mut cookie = browser(&world.ana, "POST", &path);
+    cookie.body = None;
+    let reply = world.studio.ask(cookie).await;
+    let told = (reply.status, reply.code());
+    assert_eq!(told, (401, "ssh.authentication_failed".into()));
+}
+
+/// AT-SSHX-01-17: a client that is refused without end fills no log, and a
+/// person who is disabled on the host is out inside 5 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_of_refusals_and_a_disabled_user() {
+    let world = World::new(|_| {}).await;
+    let session = world.session().await;
+    world.configure(&[&session]).await;
+    let computer = &world.computer;
+    let mut ssh = computer.openssh("ssh");
+    // The path of the configuration is too long for a socket.
+    let path = computer.home.join("c");
+    let shared = path.to_str().unwrap();
+    ssh.args(["-M", "-N", "-S", shared, &alias(&session)]);
+    let mut held = ssh.spawn().unwrap();
+    until("the shared connection", || path.exists()).await;
+    for _ in 0..70 {
+        let mut ssh = computer.openssh("ssh");
+        ssh.args(["-S", shared, "-s", &alias(&session), "none"]);
+        assert!(!ssh.output().await.unwrap().status.success());
+    }
+    // Everything before this connection has come when its event has.
+    let mut own = computer.openssh("ssh");
+    own.args(["-S", "none", &alias(&session), "true"]);
+    assert!(own.output().await.unwrap().status.success());
+    world.events("ssh.connected", 2).await;
+    world.events("ssh.refused", 10).await;
+    world.studio.time.advance(Duration::from_secs(61));
+    let events = world.events("ssh.refused", 11).await;
+    assert_eq!(events.last().unwrap().detail["suppressed"], 50);
+
+    let sql = format!(
+        "UPDATE users SET disabled_at = 1 WHERE id = '{}'",
+        world.ana.id
+    );
+    let since = Instant::now();
+    world
+        .studio
+        .store
+        .seed(Box::leak(sql.into()))
+        .await
+        .unwrap();
+    let status = within("the disabled user", held.wait()).await.unwrap();
+    assert_eq!(status.code(), Some(255));
+    assert!(since.elapsed() < Duration::from_secs(5));
 }
 
 /// The events of refusals have a cap for each address.

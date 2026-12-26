@@ -221,6 +221,7 @@ async fn idleness_changes_no_state() {
             last_stream_activity_at: Some(world.now()),
             open_streams: 0,
             terminal_input_at: at,
+            ssh_input_at: None,
             child_cpu_ms_delta: 0,
             established_connections: 0,
             cgroup_cpu_ms_delta: None,

@@ -177,6 +177,8 @@ pub struct ActivityReport {
     pub last_stream_activity_at: Option<Timestamp>,
     pub open_streams: u32,
     pub terminal_input_at: Option<Timestamp>,
+    #[serde(default)]
+    pub ssh_input_at: Option<Timestamp>,
     pub child_cpu_ms_delta: u64,
     pub established_connections: u32,
     #[serde(default)]

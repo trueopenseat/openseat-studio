@@ -217,6 +217,8 @@ impl Reports {
 /// requests can still reach of it.
 #[derive(Default)]
 struct Open {
+    /// Whether the client opened it, and not this side for a key agent.
+    of_client: bool,
     channel: Option<Channel<Msg>>,
     /// The bytes of text in its requests.
     asked: usize,
@@ -437,7 +439,10 @@ impl Server {
             None => program.on_pipes(read, write),
         };
         match started {
-            Ok(()) => session.channel_success(id),
+            Ok(()) => {
+                self.agent.traffic.note_ssh_input();
+                session.channel_success(id)
+            }
             Err(error) => {
                 tracing::warn!(%error, "A program cannot be started over SSH.");
                 session.channel_failure(id)
@@ -509,6 +514,7 @@ impl Handler for Server {
         }
         let id = channel.id();
         let open = Open {
+            of_client: true,
             channel: Some(channel),
             ..Open::default()
         };
@@ -524,11 +530,9 @@ impl Handler for Server {
 
     async fn data(&mut self, id: ChannelId, _: &[u8], _: &mut Session) -> Result<(), russh::Error> {
         self.activity.note();
-        let channels = self.channels.lock();
-        // What goes to a terminal was typed, or pasted. A copy of files and
-        // the input of a command say nothing about the person.
-        if channels.get(&id).is_some_and(|o| o.control.get().is_some()) {
-            self.agent.traffic.note_terminal_input();
+        // What a key agent answers was asked by a program of the session.
+        if self.channels.lock().get(&id).is_some_and(|o| o.of_client) {
+            self.agent.traffic.note_ssh_input();
         }
         Ok(())
     }
@@ -620,6 +624,7 @@ impl Handler for Server {
             tracing::warn!(%error, "The SFTP server cannot be started.");
             return session.channel_failure(id);
         }
+        self.agent.traffic.note_ssh_input();
         session.channel_success(id)?;
         let (read, write) = channel.split();
         let (activity, channels) = (self.activity.clone(), self.channels.clone());
@@ -771,7 +776,11 @@ impl Handler for Server {
         }
         // It counts from now on, before the answer.
         let id = channel.id();
-        self.channels.lock().insert(id, Open::default());
+        let open = Open {
+            of_client: true,
+            ..Open::default()
+        };
+        self.channels.lock().insert(id, open);
         let destination = forward::Destination {
             host: host.to_owned(),
             port,

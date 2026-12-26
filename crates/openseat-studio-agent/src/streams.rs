@@ -48,6 +48,7 @@ pub(crate) struct Traffic {
     open: AtomicU32,
     last: AtomicI64,
     terminal_input: AtomicI64,
+    ssh_input: AtomicI64,
 }
 
 impl Traffic {
@@ -65,6 +66,15 @@ impl Traffic {
 
     pub fn note_terminal_input(&self) {
         self.terminal_input
+            .store(SystemClock.now().millis(), Ordering::Relaxed);
+    }
+
+    pub fn ssh_input(&self) -> Option<Timestamp> {
+        time(&self.ssh_input)
+    }
+
+    pub fn note_ssh_input(&self) {
+        self.ssh_input
             .store(SystemClock.now().millis(), Ordering::Relaxed);
     }
 

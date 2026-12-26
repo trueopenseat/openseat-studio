@@ -639,6 +639,7 @@ async fn an_agent() {
                 last_stream_activity_at: None,
                 open_streams: 0,
                 terminal_input_at: None,
+                ssh_input_at: None,
                 child_cpu_ms_delta: 0,
                 established_connections: 0,
                 cgroup_cpu_ms_delta: Some(0),
