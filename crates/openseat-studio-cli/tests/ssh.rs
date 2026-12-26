@@ -1304,3 +1304,45 @@ async fn an_answer_without_a_host_key_opens_nothing() {
     let _ = stop.send(());
     answers.await.unwrap();
 }
+
+/// AT-SSHX-02-7: the pages, the packages, the definitions and the help name no
+/// desktop editor. What the check says of it is tested with the check.
+#[test]
+fn no_text_names_a_desktop_editor() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut shipped = std::fs::read_to_string(root.join("README.md")).unwrap();
+    for part in [
+        "packaging",
+        "crates/openseat-studio-server/src/web",
+        "crates/openseat-studio-types/definitions",
+    ] {
+        let found = everything(&root.join(part));
+        assert!(!found.is_empty(), "{part}");
+        shipped += &found;
+    }
+    for arguments in [&["--help"][..], &["ssh", "--help"], &["session", "--help"]] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_openseat-studio"))
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        shipped += &String::from_utf8(output.stdout).unwrap();
+    }
+    let shipped = shipped.to_lowercase();
+    assert!(shipped.contains("sftp") && shipped.contains("carry the bytes"));
+    for name in [
+        "remote-ssh",
+        "remote ssh",
+        "jetbrains",
+        "intellij",
+        "pycharm",
+        "vscodium",
+        "visual studio code",
+        "vs code desktop",
+        "desktop editor",
+        " zed ",
+        "winscp",
+    ] {
+        assert!(!shipped.contains(name), "{name}");
+    }
+}
