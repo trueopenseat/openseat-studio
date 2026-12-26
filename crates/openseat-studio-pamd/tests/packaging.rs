@@ -432,9 +432,6 @@ fn the_packages_ask_for_no_runtime_and_no_other_product() {
     for name in ["podman", "docker", "uidmap", "passt", "openseat"] {
         assert!(depends.iter().all(|d| !d.contains(name)), "{name}");
     }
-    assert_eq!(
-        fields("Recommends"),
-        ["podman, uidmap, passt, libpam-systemd"]
-    );
+    assert_eq!(fields("Recommends"), ["podman, uidmap, passt, netavark"]);
     assert_eq!(fields("Conflicts"), ["openseat-studio"]);
 }
