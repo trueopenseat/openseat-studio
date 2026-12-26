@@ -149,8 +149,9 @@ pub fn standalone(title: &str, body: &Html) -> (Html, HeaderValue) {
     );
     static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
         let hash = STANDARD.encode(SecretHash::of(STYLES).as_bytes());
-        let policy =
-            format!("default-src 'none'; style-src 'sha256-{hash}'; frame-ancestors 'none'");
+        let policy = format!(
+            "default-src 'none'; style-src 'sha256-{hash}'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        );
         HeaderValue::from_str(&policy).expect("the policy is ASCII")
     });
     let page = html!(

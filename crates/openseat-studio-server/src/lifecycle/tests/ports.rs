@@ -1,11 +1,15 @@
 //! The listeners that an agent reports.
 
 use super::*;
-use openseat_studio_types::agent::{PortListener, PortsReport};
+use openseat_studio_types::agent::{ListenerRole, PortListener, PortsReport};
 
 fn on(port: u16) -> PortListener {
     let address = "127.0.0.1".parse().unwrap();
-    PortListener::Tcp { address, port }
+    PortListener::Tcp {
+        address,
+        port,
+        role: ListenerRole::Program,
+    }
 }
 
 fn report(listeners: Vec<PortListener>) -> AgentFrame {

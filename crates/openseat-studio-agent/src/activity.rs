@@ -6,7 +6,10 @@ use crate::processes::{cpu_of_cgroup, cpu_of_tree};
 use crate::product;
 use crate::session::Agent;
 use crate::sockets::{Tables, own_listeners};
-use openseat_studio_types::agent::{ActivityReport, AgentFrame, PortsReport, Welcome};
+use openseat_studio_types::agent::{
+    ActivityReport, AgentFrame, ListenerRole, PortListener, PortsReport, Welcome,
+};
+use openseat_studio_types::launcher::Listen;
 use std::path::Path;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -68,6 +71,32 @@ pub(crate) async fn report(agent: &Agent, welcome: &Welcome, send: &UnboundedSen
     }
 }
 
+/// Says which listeners are none of the person's own programs. The server
+/// does not know the plan, and offers no share of the others (SHAR-01).
+fn name_role(listener: &mut PortListener, plan: Option<&Listen>, dir: &Path) {
+    match listener {
+        PortListener::Tcp {
+            address,
+            port,
+            role,
+        } => {
+            // The product is given a port of the IPv4 loopback address.
+            let ours = matches!(plan, Some(Listen::Port(own)) if own == port);
+            let bound = address.to_canonical();
+            if ours && (bound.is_ipv4() || bound.is_unspecified()) {
+                *role = ListenerRole::Product;
+            }
+        }
+        PortListener::Unix { path, role } => {
+            if matches!(plan, Some(Listen::Socket(own)) if own == path) {
+                *role = ListenerRole::Product;
+            } else if path.parent() == Some(dir) {
+                *role = ListenerRole::Studio;
+            }
+        }
+    }
+}
+
 /// Reports the listeners when they change and at every interval.
 pub(crate) async fn ports(agent: &Agent, welcome: &Welcome, send: &UnboundedSender<Out>) {
     let every = welcome.ports_interval.std();
@@ -76,7 +105,11 @@ pub(crate) async fn ports(agent: &Agent, welcome: &Welcome, send: &UnboundedSend
         let (dir, uid) = (agent.runtime_dir.clone(), agent.uid);
         let found = spawn_blocking(move || own_listeners(Path::new(&dir), uid)).await;
         // A table that cannot be read is no empty list: nothing is told.
-        if let Ok(Ok(listeners)) = found {
+        if let Ok(Ok(mut listeners)) = found {
+            let plan = agent.accepted.get().map(|a| &a.plan.listen);
+            for listener in &mut listeners {
+                name_role(listener, plan, &agent.runtime_dir);
+            }
             let due = told
                 .as_ref()
                 .is_none_or(|(old, at)| *old != listeners || at.elapsed() >= every);
@@ -92,5 +125,48 @@ pub(crate) async fn ports(agent: &Agent, welcome: &Welcome, send: &UnboundedSend
             }
         }
         sleep(LOOK.min(every)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn role(mut listener: PortListener, plan: &Listen) -> ListenerRole {
+        name_role(&mut listener, Some(plan), Path::new("/run/s"));
+        match listener {
+            PortListener::Tcp { role, .. } | PortListener::Unix { role, .. } => role,
+        }
+    }
+
+    /// AT-PORT-01-3: the agent says which listeners are not the person's.
+    #[test]
+    fn the_listeners_of_the_session_itself_are_named() {
+        let tcp = |address: &str, port| PortListener::Tcp {
+            address: address.parse().unwrap(),
+            port,
+            role: ListenerRole::default(),
+        };
+        let unix = |path: &str| PortListener::Unix {
+            path: path.into(),
+            role: ListenerRole::default(),
+        };
+        let port = Listen::Port(8080);
+        assert_eq!(role(tcp("127.0.0.1", 8080), &port), ListenerRole::Product);
+        assert_eq!(role(tcp("0.0.0.0", 8080), &port), ListenerRole::Product);
+        assert_eq!(role(tcp("::", 8080), &port), ListenerRole::Product);
+        assert_eq!(role(tcp("::1", 8080), &port), ListenerRole::Program);
+        assert_eq!(role(tcp("127.0.0.1", 8081), &port), ListenerRole::Program);
+        let socket = Listen::Socket("/run/s/product.sock".into());
+        assert_eq!(
+            role(unix("/run/s/product.sock"), &socket),
+            ListenerRole::Product
+        );
+        assert_eq!(role(unix("/run/s/x.sock"), &socket), ListenerRole::Studio);
+        assert_eq!(
+            role(unix("/run/s/own/x.sock"), &socket),
+            ListenerRole::Program
+        );
+        assert_eq!(role(tcp("127.0.0.1", 8080), &socket), ListenerRole::Program);
     }
 }

@@ -9,6 +9,9 @@ use crate::authz::Access;
 /// page and no command.
 pub const STAGE: u8 = 2;
 
+/// The operations of the next stage that this build has already.
+const AHEAD: &[&str] = &["port.list", "port.share", "port.unshare"];
+
 /// An HTTP method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[allow(missing_docs)]
@@ -593,7 +596,9 @@ pub const OPERATIONS: &[Operation] = &[
 
 /// The operations that this build has.
 pub fn current() -> impl Iterator<Item = &'static Operation> {
-    OPERATIONS.iter().filter(|o| o.stage <= STAGE)
+    OPERATIONS
+        .iter()
+        .filter(|o| o.stage <= STAGE || AHEAD.contains(&o.id))
 }
 
 /// The operation of an id, where this build has it.
@@ -635,7 +640,8 @@ mod tests {
     #[test]
     fn a_later_operation_is_not_found() {
         assert!(find("session.start").is_some());
-        assert!(find("port.share").is_none());
+        assert!(find("port.share").is_some());
+        assert!(find("repository_credential.store").is_none());
         assert!(find("nothing").is_none());
     }
 }

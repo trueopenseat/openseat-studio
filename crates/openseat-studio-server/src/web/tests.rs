@@ -907,7 +907,7 @@ async fn a_stranger_is_sent_to_the_sign_in() {
 async fn a_refusal_elsewhere_stands_alone() {
     let (app, _, _dir) = app(8490).await;
     let error = Error::of(ErrorCode::ProxyHandoffInvalid);
-    let response = super::refusal(&app.config, &error, RequestId::new());
+    let response = super::refusal(&app.config, &error.clone().into(), RequestId::new());
     assert_eq!(response.status().as_u16(), error.http_status());
     let policy = &response.headers()["content-security-policy"];
     let policy = policy.to_str().unwrap().to_owned();

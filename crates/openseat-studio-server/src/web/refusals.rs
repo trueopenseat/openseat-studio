@@ -7,6 +7,7 @@ use super::visit::{Page, Visit};
 use axum::extract::{Path, State};
 use axum::response::Response;
 use http::{HeaderValue, StatusCode, header};
+use openseat_studio_proxy::Refused;
 use openseat_studio_types::api::{ErrorEntry, Problem};
 use openseat_studio_types::error::{Error, ErrorCode, Fault};
 use openseat_studio_types::id::RequestId;
@@ -16,7 +17,7 @@ use openseat_studio_types::names::ERROR_HEADER;
 /// came from.
 pub fn page(error: &Error, request_id: RequestId, back: Option<&str>) -> Response {
     let shown = shown(error, request_id);
-    let body = content(&shown, error.retry_after, back, "");
+    let body = content(&shown, error.retry_after, back, None, "");
     finish(
         error,
         &shown,
@@ -26,9 +27,14 @@ pub fn page(error: &Error, request_id: RequestId, back: Option<&str>) -> Respons
 
 /// The same page for a host that has none of the files and pages of the
 /// Studio: it holds its styles, and its links lead to `studio`.
-pub fn elsewhere(error: &Error, request_id: RequestId, studio: &str) -> Response {
+///
+/// Who came by an old public link gets a way to the same place with their own
+/// account. It is a link and no redirect, because most visitors have none.
+pub fn elsewhere(refused: &Refused, request_id: RequestId, studio: &str) -> Response {
+    let error = &refused.error;
     let shown = shown(error, request_id);
-    let body = content(&shown, error.retry_after, None, studio);
+    let own = refused.own_account.as_deref();
+    let body = content(&shown, error.retry_after, None, own, studio);
     let (page, policy) = standalone(heading(shown.code), &body);
     let mut response = finish(error, &shown, page);
     let headers = response.headers_mut();
@@ -45,7 +51,13 @@ fn shown(error: &Error, request_id: RequestId) -> Problem {
     shown
 }
 
-fn content(shown: &Problem, wait: Option<u64>, back: Option<&str>, studio: &str) -> Html {
+fn content(
+    shown: &Problem,
+    wait: Option<u64>,
+    back: Option<&str>,
+    own_account: Option<&str>,
+    studio: &str,
+) -> Html {
     let signed_out = shown.code == ErrorCode::AuthSessionExpired;
     let title = heading(shown.code);
     html!(
@@ -62,7 +74,12 @@ fn content(shown: &Problem, wait: Option<u64>, back: Option<&str>, studio: &str)
         back = back
             .filter(|_| !signed_out)
             .map(|to| html!(r#"<a class="btn p" href="{to}">Go back</a>"#, to = to)),
-        home = if signed_out {
+        home = if let Some(to) = own_account {
+            html!(
+                r#"<a class="btn p" href="{to}">Open with your account</a>"#,
+                to = to
+            )
+        } else if signed_out {
             html!(
                 r#"<a class="btn p" href="{studio}/auth/sign-in">Sign in</a>"#,
                 studio = studio

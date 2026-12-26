@@ -49,7 +49,7 @@ pub async fn answer(app: &App, call: Call) -> Result<Answer> {
 }
 
 /// The session of the path and what it is to the rules.
-async fn target(app: &App, call: &Call) -> Result<(SessionId, Option<Session>, Target)> {
+pub(super) async fn target(app: &App, call: &Call) -> Result<(SessionId, Option<Session>, Target)> {
     let id = call.part("id")?;
     let session = app.store.session(id).await?;
     let target = session
@@ -59,7 +59,7 @@ async fn target(app: &App, call: &Call) -> Result<(SessionId, Option<Session>, T
 }
 
 /// What the rules let through exists.
-fn known(session: Option<Session>) -> Result<Session> {
+pub(super) fn known(session: Option<Session>) -> Result<Session> {
     session.ok_or_else(|| Error::of(ErrorCode::AccessDenied))
 }
 
@@ -137,7 +137,7 @@ async fn list(app: &App, call: &Call) -> Result<Answer> {
 /// Writes the event of a refused read where the reader is an administrator
 /// and the session is not theirs (SIGN-16, rule 4), and gives the refusal
 /// back.
-async fn unread(
+pub(super) async fn unread(
     app: &App,
     call: &Call,
     id: SessionId,

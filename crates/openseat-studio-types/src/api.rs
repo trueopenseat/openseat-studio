@@ -4,16 +4,18 @@
 use crate::Handle;
 use crate::authz::{Role, Scope};
 use crate::error::{Error, ErrorCode, Fault};
-use crate::id::{LoginIdentityId, RequestId, SessionId, SignInSessionId, UserId};
+use crate::id::{LoginIdentityId, PortGrantId, RequestId, SessionId, SignInSessionId, UserId};
 use crate::identity::{IdentitySource, SignInMethod};
 use crate::launcher::{BackendKind, Established, HomeSpec, Protection};
 use crate::secret::{ApiTokenId, Secret};
 use crate::session::{Environment, Intent, Session, SessionState, StateReason};
+use crate::sharing::{Audience, Ceiling, Member};
 use crate::time::Timestamp;
 use crate::units::{Cpu, Duration, Size};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 
 /// The media type of [`Problem`].
 pub const PROBLEM_JSON: &str = "application/problem+json";
@@ -446,6 +448,153 @@ pub struct CreatedToken {
     #[serde(flatten)]
     pub metadata: TokenView,
     pub token: Secret,
+}
+
+/// Why a listener cannot be shared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum NotShareable {
+    UnixSocket,
+    ProductListener,
+    StudioListener,
+    NotOnLoopback,
+    NotListening,
+    #[serde(rename = "proxy.ladder_refused")]
+    LadderRefused,
+}
+
+impl NotShareable {
+    /// The reason in a sentence.
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::UnixSocket => "It is a Unix socket, and only TCP ports can be shared.",
+            Self::ProductListener => {
+                "It is the editor or notebook of the session itself, which is for its owner alone."
+            }
+            Self::StudioListener => "It belongs to the Studio's own part of the session.",
+            Self::NotOnLoopback => {
+                "It listens on another address than localhost, where the Studio does not reach it."
+            }
+            Self::NotListening => "Nothing listens on it now.",
+            Self::LadderRefused => {
+                "This Studio serves sessions without hosts of their own, so no port can be opened or shared."
+            }
+        }
+    }
+}
+
+/// The body of `port.share`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharePort {
+    /// Who gets in.
+    pub audience: Audience,
+    /// For the audience `named`: users and groups, as `user:<name or id>`,
+    /// `group:<name>`, or the plain name of a user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub principals: Vec<String>,
+    /// How long the share lasts. A public link without it gets the default
+    /// of the operator, and every other share ends with the session or when
+    /// it is taken back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in: Option<Duration>,
+    /// The same as a time. Only one of the two may stand. `null` asks for no
+    /// end, which a public link cannot have.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expires_at: Option<Option<Timestamp>>,
+}
+
+/// Keeps a member that is `null` apart from one that is not there.
+fn present<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Option<Timestamp>>, D::Error> {
+    Option::deserialize(d).map(Some)
+}
+
+/// A user or a group of a share.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrincipalView {
+    /// `user:<id>` or `group:<name>`.
+    pub principal: Member,
+    /// The name of the user now, where there still is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// One share of a port.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct GrantView {
+    pub id: PortGrantId,
+    pub session: SessionId,
+    pub generation: u32,
+    pub port: u16,
+    pub audience: Audience,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub principals: Vec<PrincipalView>,
+    pub created_at: Timestamp,
+    pub expires_at: Option<Timestamp>,
+    /// It is past its end and lets nobody in.
+    pub expired: bool,
+}
+
+/// The answer of `port.share`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedPort {
+    /// The share.
+    #[serde(flatten)]
+    pub grant: GrantView,
+    /// The address of the port.
+    pub url: String,
+    /// The public link. It is in this one answer and nowhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_link: Option<Secret>,
+}
+
+/// A port or a socket that something in the session listens on, or that is
+/// shared although nothing does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortView {
+    /// The TCP port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// The addresses that it is bound to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<IpAddr>,
+    /// The path of a Unix socket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Whether it can be shared.
+    pub shareable: bool,
+    /// Why not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<NotShareable>,
+    /// The widest audience that gets in now.
+    pub audience: Audience,
+    /// Where the owner opens it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Its shares, an expired one among them.
+    pub grants: Vec<GrantView>,
+}
+
+/// The answer of `port.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortsView {
+    /// When the session said last what listens in it.
+    pub reported_at: Timestamp,
+    /// Whether that is longer ago than it should be.
+    pub stale: bool,
+    /// The widest audience that the operator allows the owner.
+    pub ceiling: Ceiling,
+    /// The ports.
+    pub ports: Vec<PortView>,
 }
 
 /// A sign-in session.

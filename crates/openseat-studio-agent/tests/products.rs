@@ -176,7 +176,7 @@ async fn code_server_on_its_private_socket() {
             AgentFrame::Ports(p) => p
                 .listeners
                 .iter()
-                .any(|l| matches!(l, PortListener::Unix { path } if *path == socket))
+                .any(|l| matches!(l, PortListener::Unix { path, .. } if *path == socket))
                 .then_some(()),
             _ => None,
         })

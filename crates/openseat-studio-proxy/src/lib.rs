@@ -219,6 +219,12 @@ impl Proxy {
         self.studio(&open::open_path(label, path, Some(("retry", "1"))))
     }
 
+    /// The address of a path on a session host or a port host.
+    #[must_use]
+    pub fn address(&self, label: &Label, path: &str) -> String {
+        self.core.on(label, path)
+    }
+
     /// Where the open page sends a browser that brought no challenge.
     #[must_use]
     pub fn begin_address(&self, label: &Label, path: &str, retry: bool) -> String {

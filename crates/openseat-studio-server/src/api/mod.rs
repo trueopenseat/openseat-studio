@@ -7,6 +7,7 @@ mod admin;
 mod audit;
 mod catalogue;
 pub mod description;
+mod ports;
 pub mod request;
 mod sessions;
 mod standing;
@@ -321,6 +322,7 @@ async fn dispatch(app: &App, call: Call) -> Result<Answer> {
         "me" | "token" | "sign_in_session" | "password" => account::answer(app, call).await,
         "user" => users::answer(app, call).await,
         "session" => sessions::answer(app, call).await,
+        "port" => ports::answer(app, call).await,
         "preset" | "session_type" | "resource_profile" | "backend" => {
             catalogue::answer(app, call).await
         }

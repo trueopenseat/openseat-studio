@@ -15,6 +15,7 @@ mod provider;
 mod proxied;
 mod refusals;
 mod sessions;
+mod shared;
 mod sign_in;
 mod tokens;
 mod visit;
@@ -23,6 +24,7 @@ mod visit;
 mod tests;
 
 pub use proxied::sign_in as sign_in_proxied;
+pub use shared::link_warning;
 pub use visit::set_session_cookie;
 
 use crate::App;
@@ -32,8 +34,8 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
 use axum::routing::{get, post};
 use http::{HeaderMap, HeaderValue, header};
+use openseat_studio_proxy::Refused;
 use openseat_studio_types::config::Config;
-use openseat_studio_types::error::Error;
 use openseat_studio_types::id::RequestId;
 
 /// What every page works with.
@@ -112,8 +114,8 @@ pub fn wants_page(headers: &HeaderMap) -> bool {
 /// The page of a refusal for a browser that navigates to a host other than
 /// the Studio host, such as that of a session. It needs no other file.
 #[must_use]
-pub fn refusal(config: &Config, error: &Error, request_id: RequestId) -> Response {
-    refusals::elsewhere(error, request_id, &config.studio_origin())
+pub fn refusal(config: &Config, refused: &Refused, request_id: RequestId) -> Response {
+    refusals::elsewhere(refused, request_id, &config.studio_origin())
 }
 
 /// The content security policy of the pages. A form may lead to a session

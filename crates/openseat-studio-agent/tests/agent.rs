@@ -135,7 +135,7 @@ async fn a_session_from_its_start_to_its_stop() {
             AgentFrame::Ports(p) => p
                 .listeners
                 .iter()
-                .any(|l| matches!(l, PortListener::Unix { path } if *path == socket))
+                .any(|l| matches!(l, PortListener::Unix { path, .. } if *path == socket))
                 .then_some(()),
             _ => None,
         })

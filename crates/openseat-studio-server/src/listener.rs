@@ -16,7 +16,9 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use openseat_studio_auth::Origin;
 use openseat_studio_proxy::framing::{FramingWatch, Guarded, MAX_HEAD, check_headers};
 use openseat_studio_proxy::host::normalize_host;
-use openseat_studio_proxy::{Body as ProxyBody, Peer, fetch_metadata, seal_refusal};
+use openseat_studio_proxy::{
+    Answer, Body as ProxyBody, LinkWarning, Peer, Refused, fetch_metadata, seal_refusal,
+};
 use openseat_studio_types::config::{Config, Tls};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::RequestId;
@@ -387,7 +389,7 @@ impl Site {
         let answer = async {
             // After a violation nothing on the connection can be trusted.
             if let Some(violation) = conn.framing.violation() {
-                return Err(Error::new(ErrorCode::RequestInvalid, violation.message()));
+                return Err(Error::new(ErrorCode::RequestInvalid, violation.message()).into());
             }
             check_headers(request.headers())
                 .map_err(|v| Error::new(ErrorCode::RequestInvalid, v.message()))?;
@@ -399,7 +401,7 @@ impl Site {
                 && !client.trusted
                 && host.as_ref() != Some(name)
             {
-                return Err(misdirected());
+                return Err(misdirected().into());
             }
             match &host {
                 Some(host) if *host == self.app.config.server.host => {
@@ -417,18 +419,28 @@ impl Site {
                         use http_body_util::BodyExt;
                         ProxyBody::new(b.map_err(Into::into))
                     });
-                    Ok(self.app.proxy.handle(peer, request).await?.map(Body::new))
+                    match self.app.proxy.handle(peer, request).await? {
+                        Answer::Response(response) => Ok(response.map(Body::new)),
+                        Answer::Warning(warning) => {
+                            let mut response = web::link_warning(&warning, self.app.clock.now());
+                            LinkWarning::seal(response.headers_mut());
+                            secure(response.headers_mut());
+                            Ok(response)
+                        }
+                    }
                 }
-                _ => Err(misdirected()),
+                _ => Err(misdirected().into()),
             }
         };
         let answer = answer.instrument(span.clone()).await;
-        let mut response = answer.unwrap_or_else(|error| {
+        let mut response = answer.unwrap_or_else(|refused: Refused| {
             let mut response = if page {
-                web::refusal(&self.app.config, &error, request_id)
+                web::refusal(&self.app.config, &refused, request_id)
             } else {
-                api::problem(&error, request_id)
+                api::problem(&refused.error, request_id)
             };
+            // Before the fields that every answer has.
+            refused.seal(response.headers_mut());
             secure(response.headers_mut());
             // It ends the connection too: what follows on it is not trusted.
             seal_refusal(response.headers_mut());
@@ -478,7 +490,7 @@ impl Site {
                 }
                 response
             }
-            Err(error) if page => web::refusal(&self.app.config, &error, request_id),
+            Err(error) if page => web::refusal(&self.app.config, &error.into(), request_id),
             Err(error) => api::problem(&error, request_id),
         };
         secure(response.headers_mut());

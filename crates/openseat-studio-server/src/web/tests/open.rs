@@ -4,8 +4,8 @@ use super::{Got, ORIGIN, World};
 use crate::web::open;
 use axum::body::Body;
 use openseat_studio_auth::NewUser;
-use openseat_studio_proxy::Peer;
 use openseat_studio_proxy::framing::FramingWatch;
+use openseat_studio_proxy::{Answer, Peer};
 use openseat_studio_store::model::{NewSession, SessionChange, SessionObject, Step};
 use openseat_studio_types::Handle;
 use openseat_studio_types::api::SessionView;
@@ -205,6 +205,9 @@ impl World {
             .body(Default::default())
             .unwrap();
         let answer = self.app.proxy.handle(peer, request).await.unwrap();
+        let Answer::Response(answer) = answer else {
+            panic!("{answer:?}")
+        };
         let headers = answer.headers();
         assert!(answer.status().is_redirection(), "{answer:?}");
         let set = headers.get_all("set-cookie").iter();

@@ -1,4 +1,4 @@
-//! `/open`: the way to a session (OPEN-01 to OPEN-03). It leads to the
+//! `/open`: the way to a session and to a port of one (OPEN-01 to OPEN-03). It leads to the
 //! session host, or shows why there is nothing to lead to yet. To look at it
 //! changes nothing; only the Resume button does.
 
@@ -92,16 +92,25 @@ async fn open_page(visit: &Visit) -> Page {
     };
     // Unknown, deleted and foreign look the same from here on.
     let session = app.store.session_of_handle(target.label.handle().clone());
-    let session = match session.await? {
-        Some(session)
-            if session.spec.owner == me.caller.user && session.state != SessionState::Deleted =>
-        {
-            session
+    let session = session.await?.filter(|s| s.state != SessionState::Deleted);
+    let own = matches!(&session, Some(s) if s.spec.owner == me.caller.user);
+    if let Some(port) = target.label.port() {
+        // The host of a port is for whoever a share names too. It is asked
+        // for its owner as well, whom the operator can refuse.
+        let runs = matches!(&session, Some(s) if s.state == SessionState::Running);
+        if !own || runs {
+            may_open_port(visit, &me, &target.label, port).await?;
         }
-        other => return Err(foreign(visit, &me, other.as_ref()).await?.into()),
-    };
+    } else if !own {
+        return Err(foreign(visit, &me, session.as_ref()).await?.into());
+    }
+    let session = session.ok_or_else(|| Error::of(ErrorCode::AccessDenied))?;
     if session.state == SessionState::Running {
         return to_session(visit, &me, &session, &target, &request).await;
+    }
+    if !own {
+        // A share ends with the run of its session, so this one just did.
+        return Err(Error::of(ErrorCode::AccessDenied).into());
     }
     if !visit.is_browser() {
         return Err(Error::of(ErrorCode::ProxySessionNotRunning).into());
@@ -123,6 +132,17 @@ async fn open_page(visit: &Visit) -> Page {
         return Ok(see_other(&address(&target)));
     }
     waiting_page(visit, &view, &target, refused.as_ref()).await
+}
+
+/// Whether the person gets into a shared port. The proxy decides, by the rules
+/// that hold for each request to the port later, and writes what it refuses.
+async fn may_open_port(visit: &Visit, me: &Admitted, label: &Label, port: u16) -> Result<()> {
+    let app = &visit.site.app;
+    let user = app.store.user(me.caller.user).await?;
+    let user = user.ok_or_else(|| Error::of(ErrorCode::AuthSessionExpired))?;
+    app.proxy
+        .may_open_port(label, port, &user, visit.client.address, visit.request_id)
+        .await
 }
 
 /// The refusal for a session of nobody here. The attempt of an administrator
@@ -154,7 +174,11 @@ async fn to_session(
     if app.config.content.level == Level::Path {
         return Err(Error::of(ErrorCode::ProxyLadderRefused).into());
     }
+    let own = session.spec.owner == me.caller.user;
     if !app.agents.is_connected(session.id, session.generation) {
+        if !own {
+            return Err(Error::of(ErrorCode::AgentNotConnected).into());
+        }
         return not_connected(visit, session, target).await;
     }
     let Some(challenge) = request.challenge.clone() else {
@@ -185,10 +209,13 @@ async fn to_session(
                 r#"<h1>Opening does not complete</h1>
 <p>The Studio sent your browser to the session several times, and each time it came back. The browser may refuse the cookies of the session, or the session may not answer.</p>
 {path}
-<p class="actions"><a class="btn p" href="{again}">Try again</a><a class="btn" href="/sessions/{id}">Session details</a></p>"#,
+<p class="actions"><a class="btn p" href="{again}">Try again</a>{details}</p>"#,
                 path = path_of(target),
                 again = app.proxy.retry_address(&target.label, &target.path),
-                id = session.id.to_string(),
+                details = own.then(|| html!(
+                    r#"<a class="btn" href="/sessions/{id}">Session details</a>"#,
+                    id = session.id.to_string(),
+                )),
             );
             answer(
                 StatusCode::OK,

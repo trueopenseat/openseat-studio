@@ -3,6 +3,7 @@
 
 pub mod broker;
 pub mod idp;
+pub mod running;
 pub mod visitor;
 
 use openseat_studio_auth::identity::{Accounts, ChildLookup};

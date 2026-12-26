@@ -4,7 +4,7 @@
 
 //! The kernel's socket tables: who listens where, and for whom.
 
-use openseat_studio_types::agent::PortListener;
+use openseat_studio_types::agent::{ListenerRole, PortListener};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::MetadataExt;
@@ -146,9 +146,13 @@ pub fn own_listeners(dir: &Path, uid: u32) -> io::Result<Vec<PortListener>> {
     let tcp = tcp.into_iter().map(|l| PortListener::Tcp {
         address: l.address,
         port: l.port,
+        role: ListenerRole::default(),
     });
     let unix = unix_listeners(dir, uid)?;
-    let unix = unix.into_iter().map(|path| PortListener::Unix { path });
+    let unix = unix.into_iter().map(|path| PortListener::Unix {
+        path,
+        role: ListenerRole::default(),
+    });
     Ok(tcp.chain(unix).collect())
 }
 
@@ -208,8 +212,10 @@ mod tests {
         let port = tcp.local_addr().unwrap().port();
         assert!(found.contains(&PortListener::Tcp {
             address: "127.0.0.1".parse().unwrap(),
-            port
+            port,
+            role: ListenerRole::Program,
         }));
-        assert!(found.contains(&PortListener::Unix { path }));
+        let role = ListenerRole::Program;
+        assert!(found.contains(&PortListener::Unix { path, role }));
     }
 }

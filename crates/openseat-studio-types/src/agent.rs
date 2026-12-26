@@ -164,6 +164,19 @@ pub struct ActivityReport {
     pub product_busy: Option<bool>,
 }
 
+/// Whose a listener is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListenerRole {
+    /// A program of the person.
+    #[default]
+    Program,
+    /// The editor or notebook of the session.
+    Product,
+    /// A part of the Studio in the session.
+    Studio,
+}
+
 /// A listener of the session user.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -172,9 +185,13 @@ pub enum PortListener {
     Tcp {
         address: std::net::IpAddr,
         port: u16,
+        #[serde(default)]
+        role: ListenerRole,
     },
     Unix {
         path: PathBuf,
+        #[serde(default)]
+        role: ListenerRole,
     },
 }
 
