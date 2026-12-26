@@ -5,6 +5,9 @@ use crate::client::show;
 use crate::output::{Failure, Form, Result, clean, confirm, opt, say, say_json, table};
 use openseat_studio_auth::identity::{Accounts, ChildLookup, Clearer};
 use openseat_studio_auth::{Auth, By, NewUser};
+use openseat_studio_launch::Backends;
+use openseat_studio_launch::systemd::HelperClient;
+use openseat_studio_server::homes::{Cleanup, Reference, Report};
 use openseat_studio_server::lifecycle::DryRun;
 use openseat_studio_server::{check, serve};
 use openseat_studio_store::model::{IdentityPin, LoginIdentity, User as StoredUser};
@@ -15,9 +18,10 @@ use openseat_studio_types::config::{Config, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::id::{LoginIdentityId, UserId};
 use openseat_studio_types::identity::SignInMethod;
-use openseat_studio_types::names::{CONFIG_ENV, CONFIG_FILE};
+use openseat_studio_types::names::{CONFIG_ENV, CONFIG_FILE, HELPER_SOCKET};
 use openseat_studio_types::secret::Secret;
 use openseat_studio_types::time::{SystemClock, Timestamp};
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -62,6 +66,9 @@ pub enum Command {
     /// Work with the host accounts of users.
     #[command(subcommand)]
     Identity(Identity),
+    /// Work with the storage that deleted users left.
+    #[command(subcommand)]
+    Storage(Storage),
     /// Look up one account for the server.
     #[command(hide = true)]
     ResolveIdentity {
@@ -82,6 +89,28 @@ pub enum Identity {
         /// Why, for the audit log.
         #[arg(long)]
         reason: String,
+        #[command(flatten)]
+        file: ConfigFile,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub enum Storage {
+    /// Report the homes of deleted users, and remove those of a report. [storage.cleanup]
+    #[command(group = clap::ArgGroup::new("act").required(true).multiple(true))]
+    Cleanup {
+        /// Print the report and its digest. It removes nothing.
+        #[arg(long, group = "act", conflicts_with_all = ["confirm", "dismiss"])]
+        dry_run: bool,
+        /// Do what the report of this digest says. It does not ask again.
+        #[arg(long, group = "act", value_name = "DIGEST")]
+        confirm: Option<String>,
+        /// Close the entry of this deleted user and remove nothing.
+        #[arg(long, value_name = "USER_ID", value_parser = UserId::parse, requires_all = ["confirm", "backend"])]
+        dismiss: Option<UserId>,
+        /// The backend of the entry to close.
+        #[arg(long, requires = "dismiss")]
+        backend: Option<String>,
         #[command(flatten)]
         file: ConfigFile,
     },
@@ -254,6 +283,19 @@ pub async fn run(command: Command, json: bool) -> Result<()> {
             studio.opened.close().await;
             done
         }
+        Command::Storage(Storage::Cleanup {
+            confirm,
+            dismiss,
+            backend,
+            file,
+            ..
+        }) => {
+            let studio = Studio::open(&file).await?;
+            let act = confirm.map(|digest| (digest, dismiss.zip(backend)));
+            let done = studio.cleanup(act, form).await;
+            studio.opened.close().await;
+            done
+        }
         Command::ResolveIdentity { name } => {
             // The name service may block this process. The parent ends it.
             let answer = openseat_studio_auth::identity::lookup_here(&name);
@@ -302,6 +344,54 @@ fn dry_run(run: &DryRun) -> String {
     parts.join("\n\n")
 }
 
+/// The report about the homes of deleted users for a person.
+fn homes(report: &Report) -> String {
+    let count = report.candidates.len();
+    let mut text = format!("{count} open entries of deleted users");
+    for one in &report.candidates {
+        let last = one.last_session.as_ref().map_or_else(
+            || "none recorded".to_owned(),
+            |s| format!("{}, ended {}", s.id, opt(s.ended_at)),
+        );
+        let used: Vec<String> = one
+            .references
+            .iter()
+            .map(|r| match r {
+                Reference::Session(id) => format!("session {id}"),
+                Reference::User(id) => format!("user {id}"),
+                Reference::DeletedUser(id) => format!("deleted user {id}"),
+            })
+            .collect();
+        let mut row = |name: &str, value: String| {
+            text.push_str(&format!("\n  {name:<13} {}", clean(&value)));
+        };
+        row(
+            "user",
+            format!("{} {}", one.user, opt(one.user_name.as_ref())),
+        );
+        row("backend", one.backend.clone());
+        row("home", opt(one.object.as_ref().map(|o| o.display())));
+        row("uid", opt(one.uid));
+        row("size", one.size.to_owned());
+        row("last session", last);
+        row("deleted", one.deleted_at.to_string());
+        row("not before", one.grace_until.to_string());
+        row(
+            "in use by",
+            if used.is_empty() {
+                "nothing".to_owned()
+            } else {
+                used.join(", ")
+            },
+        );
+        row("action", one.action.as_str().to_owned());
+        if let Some(why) = &one.why {
+            row("why", why.clone());
+        }
+    }
+    text
+}
+
 /// The store of this host, beside a server that may run.
 struct Studio {
     config: Arc<Config>,
@@ -338,6 +428,67 @@ impl Studio {
             store,
             opened,
         })
+    }
+
+    /// The cleanup of the homes of deleted users: the report without a digest,
+    /// and with one its removals, or the end of one entry.
+    async fn cleanup(
+        &self,
+        act: Option<(String, Option<(UserId, String)>)>,
+        form: Form,
+    ) -> Result<()> {
+        let (config, clock) = (self.config.clone(), Arc::new(SystemClock));
+        let lookup = Arc::new(ChildLookup {
+            program: std::env::current_exe().unwrap_or_default(),
+            timeout: config.identity.lookup_timeout.std(),
+        });
+        let installation = self.store.installation_id().await?;
+        let backends = Backends::from_config(&config, installation, HELPER_SOCKET.into());
+        let helper = HelperClient::new(HELPER_SOCKET.into());
+        let store = self.store.clone();
+        let cleanup = Cleanup::new(config, store, clock, lookup, backends, &helper).await;
+        let Some((digest, dismissed)) = act else {
+            let report = cleanup.dry_run().await?;
+            let digest = report.digest()?;
+            match form {
+                Form::Json => say_json(&json!({"report": report, "digest": digest}))?,
+                Form::Human => say(&format!("{}\n\nreport digest: {digest}", homes(&report))),
+            }
+            return Ok(());
+        };
+        if let Some((user, backend)) = dismissed {
+            cleanup.dismiss(user, &backend, &digest).await?;
+            done(
+                form,
+                &format!("closed the entry of {user} on {backend}; nothing was removed"),
+            );
+            return Ok(());
+        }
+        let report = cleanup.confirmed(&digest).await?;
+        if form == Form::Human {
+            // Each object is named before the first of them goes.
+            say(&format!("{}\n", homes(&report)));
+        }
+        let results = cleanup.remove(&report).await?;
+        match form {
+            Form::Json => say_json(&json!({"report": report, "results": results}))?,
+            Form::Human => {
+                for one in &results {
+                    let what = opt(one.object.as_ref().map(|o| o.display()));
+                    let result = match &one.why {
+                        None => "removed".to_owned(),
+                        Some(why) => format!("not removed: {why}"),
+                    };
+                    let line = format!("{} on {}, {what}: {result}", one.user, one.backend);
+                    say(&clean(&line));
+                }
+            }
+        }
+        // What the report said would stay is no failure.
+        if results.iter().any(|r| r.was_tried && !r.removed) {
+            return Err(Failure::Reported);
+        }
+        Ok(())
     }
 
     /// Clears a pin. The right to the store is the right to do it (DL-083).
@@ -542,8 +693,16 @@ async fn change(studio: &Studio, command: User, form: Form) -> Result<()> {
             show_once(view, auth.reset_password(user, by).await?, form)
         }
         User::Delete { user, .. } => {
-            auth.delete_user(id(&user).await?, by).await?;
-            done(form, &format!("deleted {user}"));
+            let left = auth.delete_user(id(&user).await?, by).await?;
+            let home = if left.home_cleanup.is_empty() {
+                "no home is left".to_owned()
+            } else {
+                format!(
+                    "the home stays; `storage cleanup` can remove it from {}",
+                    left.home_cleanup_deadline
+                )
+            };
+            done(form, &format!("deleted {user}; {home}"));
             Ok(())
         }
     }

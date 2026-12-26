@@ -15,6 +15,7 @@ default = ["server"]
 # without it (STK-07).
 server = [
     "dep:openseat-studio-auth",
+    "dep:openseat-studio-launch",
     "dep:openseat-studio-server",
     "dep:openseat-studio-store",
     "dep:rustix",
@@ -37,6 +38,7 @@ tokio = { workspace = true, features = ["io-std"] }
 tokio-tungstenite.workspace = true
 toml.workspace = true
 openseat-studio-auth = { workspace = true, optional = true }
+openseat-studio-launch = { workspace = true, optional = true }
 openseat-studio-server = { workspace = true, optional = true }
 openseat-studio-store = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["thread"], optional = true }

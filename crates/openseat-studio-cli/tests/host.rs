@@ -6,10 +6,10 @@ use openseat_studio_auth::{Auth, Browser, Origin, SignIn};
 use openseat_studio_store::AnyStore;
 use openseat_studio_types::authz::Scope;
 use openseat_studio_types::config::Config;
-use openseat_studio_types::id::RequestId;
+use openseat_studio_types::id::{RequestId, UserId};
 use openseat_studio_types::secret::Secret;
 use openseat_studio_types::time::SystemClock;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
@@ -632,6 +632,51 @@ fn a_user_needs_a_store() {
         "https://studio.example.org",
     ]);
     assert_eq!(status(&output), 2);
+}
+
+/// HOME-04: the cleanup removes nothing without the digest of a report, and
+/// never asks. The rest of it is in tests/e2e/homes.sh, with the root helper.
+#[test]
+fn a_cleanup_needs_the_digest_of_a_report() {
+    let mut host = Host::new();
+    let nobody = UserId::new().to_string();
+    for args in [
+        &["storage", "cleanup"][..],
+        &["storage", "cleanup", "--yes"],
+        &["storage", "cleanup", "--confirm"],
+        &["storage", "cleanup", "--dry-run", "--confirm", "sha256:0"],
+        &[
+            "storage",
+            "cleanup",
+            "--dismiss",
+            &nobody,
+            "--backend",
+            "host",
+        ],
+        &["storage", "cleanup", "--confirm", "x", "--dismiss", &nobody],
+        &["storage", "cleanup", "--confirm", "x", "--backend", "host"],
+    ] {
+        assert_eq!(status(&host.run(args)), 2, "{args:?}");
+    }
+    host.serve();
+    assert_eq!(status(&host.run(&["user", "add", "ana"])), 0);
+    let gone = host.run(&["user", "delete", "ana", "--yes"]);
+    assert!(text(&gone.stdout).contains("no home is left"), "{gone:?}");
+
+    let report = host.json(&["--json", "storage", "cleanup", "--dry-run"]);
+    assert_eq!(report["report"]["candidates"], json!([]));
+    let digest = report["digest"].as_str().unwrap();
+    let again = host.run(&["storage", "cleanup", "--dry-run"]);
+    assert!(text(&again.stdout).contains(digest));
+    let done = host.json(&["--json", "storage", "cleanup", "--confirm", digest]);
+    assert_eq!(done["results"], json!([]));
+    let dismiss = ["--dismiss", &nobody, "--backend", "host"];
+    for (digest, more) in [("sha256:0", &[][..]), (digest, &dismiss)] {
+        let args = [&["storage", "cleanup", "--confirm", digest], more].concat();
+        let refused = host.run(&args);
+        assert_eq!(status(&refused), 1);
+        assert!(text(&refused.stderr).contains("storage.cleanup_refused"));
+    }
 }
 
 /// CLI-06 and AT-INTF-05-1 against the real server: the commands of the host

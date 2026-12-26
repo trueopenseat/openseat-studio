@@ -181,6 +181,22 @@ if ! python3 -I "$here/ports.py" $tls/ca.pem; then
 fi
 [ "${KEEP:-}" != yes ] || exit 0
 
+# homes.sh has the removal itself. Here the account of the home comes from a
+# session that ran.
+step "a person who leaves"
+as $account openseat-studio user delete ben --yes
+report=$(as $account openseat-studio --json storage cleanup --dry-run)
+digest=$(BEN=$(id -u studio-ben) python3 -c '
+import json, os, sys
+report = json.load(sys.stdin)
+[one] = report["report"]["candidates"]
+assert (one["uid"], one["object"], one["action"]) == (int(os.environ["BEN"]), "/home/studio-ben", "not_yet"), one
+assert one["last_session"]["ended_at"], one
+print(report["digest"])' <<<"$report")
+gone=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["report"]["candidates"][0]["user"])' <<<"$report")
+as $account openseat-studio storage cleanup --dismiss "$gone" --backend host --confirm "$digest"
+[ -d /home/studio-ben ] || fail "the home is gone"
+
 step "nothing is left"
 is "the units" "" "$(systemctl list-units --all --plain --no-legend 'openseat-studio-[sq]-*')"
 is "the directories" "" "$(ls /run/openseat-studio/s /run/openseat-studio/canary | grep -v : | xargs)"

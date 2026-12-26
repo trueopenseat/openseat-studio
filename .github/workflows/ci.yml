@@ -245,3 +245,5 @@ jobs:
         run: sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes tests/e2e/launcher.sh "$RUNNER_TEMP/real_host"
       - name: The way of two persons
         run: sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes tests/e2e/session.sh "$RUNNER_TEMP/products"
+      - name: The homes of deleted users
+        run: sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes tests/e2e/homes.sh

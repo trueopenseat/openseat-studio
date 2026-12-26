@@ -4,6 +4,7 @@
 
 mod agent;
 mod crash;
+mod homes;
 mod idle;
 mod ports;
 mod reconcile;

@@ -10,6 +10,7 @@ pub mod api;
 pub mod catalogue;
 pub mod check;
 pub mod health;
+pub mod homes;
 mod keys;
 pub mod lifecycle;
 pub mod listener;

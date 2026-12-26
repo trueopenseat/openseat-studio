@@ -16,6 +16,7 @@ use openseat_studio_types::identity::{
 use openseat_studio_types::launcher::{BackendKind, BoxFuture};
 use openseat_studio_types::time::Clock;
 use openseat_studio_types::{names, nss};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -339,6 +340,22 @@ fn account_name(config: &Config, logins: &[LoginIdentity]) -> Result<(String, bo
         }
     }
     found.ok_or_else(|| Error::of(ErrorCode::IdentityNoAccount))
+}
+
+/// The account names that these login identities give, each with its users.
+/// It asks no host, and a sign-in method that is off counts too.
+#[must_use]
+pub fn accounts_of(
+    config: &Config,
+    logins: &[LoginIdentity],
+) -> BTreeMap<String, BTreeSet<UserId>> {
+    let mut accounts: BTreeMap<String, BTreeSet<UserId>> = BTreeMap::new();
+    for login in logins {
+        if let Ok((name, _)) = name_of(config, login) {
+            accounts.entry(name).or_default().insert(login.user_id);
+        }
+    }
+    accounts
 }
 
 /// The pairs of mapping entries that name one account (CHK-SIGN-11). Two
