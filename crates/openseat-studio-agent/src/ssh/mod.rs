@@ -31,12 +31,15 @@ use russh::{
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
@@ -45,6 +48,8 @@ use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 const ATTEMPTS: usize = 3;
 /// How long a client may take to leave when it was told that it was idle.
 const GOODBYE: Duration = Duration::from_secs(5);
+/// How often a connection is asked whether it was cut.
+const LOOK: Duration = Duration::from_secs(1);
 /// The refusals that one connection may report in a minute. The session can
 /// make them without end, and each goes to the server.
 const REPORTS: u32 = 60;
@@ -120,6 +125,50 @@ impl Activity {
             }
             sleep(limit - silent).await;
         }
+    }
+}
+
+/// The stream of a connection. The library does not read while it waits for a
+/// channel whose program does not, and learns of no end then.
+#[derive(Clone)]
+struct Line(Arc<Mutex<Noted<ChannelStream, Arc<Agent>>>>);
+
+impl Line {
+    fn lock(&self) -> MutexGuard<'_, Noted<ChannelStream, Arc<Agent>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Returns once the server has let the connection go.
+    async fn cut(&self) {
+        while !self.lock().0.get_ref().is_closed() {
+            sleep(LOOK).await;
+        }
+    }
+}
+
+impl AsyncRead for Line {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.lock()).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Line {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut *self.lock()).poll_write(cx, buf)
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.lock()).poll_flush(cx)
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.lock()).poll_shutdown(cx)
     }
 }
 
@@ -229,6 +278,7 @@ pub(crate) async fn serve(
     let (authenticated, mut wait) = oneshot::channel();
     let (going, gone) = watch::channel(false);
     let activity = Activity(Instant::now(), Arc::default());
+    let channels = Channels::default();
     let server = Server {
         agent: Arc::clone(agent),
         rules: Arc::clone(&rules),
@@ -237,13 +287,13 @@ pub(crate) async fn serve(
         attempts: 0,
         authenticated: Some(authenticated),
         activity: activity.clone(),
-        channels: Channels::default(),
+        channels: channels.clone(),
         gone,
     };
-    let stream = Noted(stream, Arc::clone(agent));
+    let line = Line(Arc::new(Mutex::new(Noted(stream, Arc::clone(agent)))));
     let config = Arc::new(config(&agent.host_key));
     // The library waits for the first line of the client without a limit.
-    let started = russh::server::start_stream(config, stream, server);
+    let started = russh::server::start_stream(config, line.clone(), server);
     let (handle, session) = match timeout_at(deadline, started).await {
         Ok(Ok(started)) => started,
         Ok(Err(_)) => return reports.send(SshHappened::Closed, None, None, ""),
@@ -271,6 +321,11 @@ pub(crate) async fn serve(
             };
             tokio::select! {
                 ended = &mut session => ended,
+                () = line.cut() => {
+                    // The library goes on when nothing takes from it any more.
+                    going.send_replace(true);
+                    timeout(GOODBYE, session).await.unwrap_or(Ok(()))
+                }
                 () = idle => {
                     reports.refused(ErrorCode::SshLimitReached, None, user);
                     let text = "The connection was idle for too long.".to_owned();
@@ -287,6 +342,8 @@ pub(crate) async fn serve(
     };
     // The programs learn from it that nobody reads or writes any more.
     going.send_replace(true);
+    // Also the ones that never got a program, with the socket of a key agent.
+    channels.lock().clear();
     if let Err(error) = ended {
         tracing::debug!(%request_id, %error, "an SSH connection ended early");
     }
@@ -566,10 +623,14 @@ impl Handler for Server {
         session.channel_success(id)?;
         let (read, write) = channel.split();
         let (activity, channels) = (self.activity.clone(), self.channels.clone());
+        let mut gone = self.gone.clone();
         tokio::spawn(async move {
             let (from, to) = tokio::io::split(near);
             let input = tokio::spawn(pump_in(read, to));
-            pump_out(from, &write, None, &activity).await;
+            tokio::select! {
+                () = pump_out(from, &write, None, &activity) => {}
+                _ = gone.wait_for(|gone| *gone) => {}
+            }
             channels.lock().remove(&id);
             // `scp` asks how the subsystem ended.
             finish(&write, None).await;
@@ -720,6 +781,7 @@ impl Handler for Server {
         };
         let (reports, user) = (self.reports.clone(), self.rules.user.clone());
         let (activity, channels) = (self.activity.clone(), self.channels.clone());
+        let mut gone = self.gone.clone();
         // A slow connection must not hold up the other channels.
         tokio::spawn(async move {
             let local = match destination.connect().await {
@@ -742,7 +804,10 @@ impl Handler for Server {
                 pump_out(from, &write, None, &activity).await;
                 let _ = write.eof().await;
             };
-            tokio::join!(copy_in(&mut read, to), output);
+            tokio::select! {
+                _ = async { tokio::join!(copy_in(&mut read, to), output) } => {}
+                _ = gone.wait_for(|gone| *gone) => return,
+            }
             channels.lock().remove(&id);
             let _ = write.close().await;
         });

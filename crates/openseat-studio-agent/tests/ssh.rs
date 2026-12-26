@@ -56,8 +56,14 @@ async fn front(mux: Mux) -> u16 {
                     target: StreamTarget::Ssh {},
                     request_id: RequestId::new(),
                 };
-                if let Ok(mut stream) = open_stream(&mux, &open).await {
-                    let _ = tokio::io::copy_bidirectional(&mut io, &mut stream).await;
+                if let Ok(stream) = open_stream(&mux, &open).await {
+                    let (mut from, mut to) = io.split();
+                    let (mut back, mut forth) = tokio::io::split(stream);
+                    // As the server does, the end of one side ends both.
+                    tokio::select! {
+                        _ = tokio::io::copy(&mut from, &mut forth) => {}
+                        _ = tokio::io::copy(&mut back, &mut to) => {}
+                    }
                 }
             });
         }
@@ -1025,6 +1031,36 @@ async fn a_cut_connection_ends_its_programs() {
     until("the end of the programs", || pids.iter().all(|p| !runs(*p))).await;
     assert!(begun.elapsed() < Duration::from_secs(5));
     assert!(runs(left), "a program under nohup goes on");
+    assert_eq!(ssh.run("echo well").await, "well\n");
+}
+
+/// AT-SSHX-01-14: also a connection on which nothing moves any more, and one
+/// that never started a program.
+#[tokio::test]
+async fn a_cut_connection_that_stood_still_leaves_nothing() {
+    if !has_paramiko() {
+        return;
+    }
+    let ssh = Ssh::start(|r| r.agent_forwarding = true).await;
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vanishes.py");
+    let vanish = async |how: &str| {
+        let mut client = Command::new("python3");
+        client.arg(&script).args([&ssh.port.to_string(), USER, how]);
+        let output = within("the client", client.output()).await.unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    vanish("full").await;
+    let pid = std::fs::read_to_string(ssh.host.home.join("pid")).unwrap();
+    let pid: i32 = pid.trim().parse().unwrap();
+    until("the end of the program", || !runs(pid)).await;
+
+    vanish("forward").await;
+    until("the end of the socket", || {
+        std::fs::read_dir(&ssh.host.dir)
+            .unwrap()
+            .all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("ssh-"))
+    })
+    .await;
     assert_eq!(ssh.run("echo well").await, "well\n");
 }
 
