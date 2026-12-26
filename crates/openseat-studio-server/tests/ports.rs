@@ -643,6 +643,28 @@ async fn at_port_05_2_a_visitor_meets_the_page_first() {
     w.studio.stop().await;
 }
 
+/// A disabled owner takes everybody with them: whoever holds a link, and
+/// whoever is named.
+#[tokio::test]
+async fn at_port_07_1_the_shares_of_a_disabled_owner_admit_nobody() {
+    let w = World::new().await;
+    let admin = w.studio.person("root", true).await;
+    w.shared(9090, named(&["bob"])).await;
+    let made = w.shared(8080, json!({"audience": "public_link"})).await;
+    let url = made["public_link"].as_str().unwrap();
+    let (_, answer) = w.visit(&w.bob, &w.url(9090, "/")).await;
+    assert!(answer.contains("port 9090 saw"), "{answer}");
+
+    let disable = format!("/api/v1/users/{}/disable", w.ana.id);
+    let reply = w.studio.ask(browser(&admin, "POST", &disable)).await;
+    assert_eq!(reply.status, 200, "{}", reply.text);
+    let (_, answer) = Jar::default().go(&w.studio, url).await;
+    assert!(answer.starts_with("HTTP/1.1 404 "), "{answer}");
+    let (_, answer) = w.visit(&w.bob, &w.url(9090, "/")).await;
+    assert!(!answer.contains("saw"), "{answer}");
+    w.studio.stop().await;
+}
+
 /// AT-PORT-05-10 over the server.
 #[tokio::test]
 async fn at_port_05_10_an_old_link_keeps_nobody_out() {
