@@ -1202,8 +1202,8 @@ async fn the_real_agent_works_against_this_endpoint() {
     host.end().await;
 }
 
-/// SSH-05: the events of refusals have a cap for each source, and whoever has
-/// one address of IPv6 has a whole network of them.
+/// AT-SSHX-01-18: the events of refusals have a cap for each source, and
+/// whoever has one address of IPv6 has a whole network of them.
 #[tokio::test]
 async fn the_refusals_of_one_network_are_few_events() {
     let host = Host::new().await;
@@ -1213,18 +1213,20 @@ async fn the_refusals_of_one_network_are_few_events() {
             .from_request(RequestId::new(), Some(address));
         host.agents.ssh_refused(event).await;
     };
-    for n in 1..=20 {
+    for n in 1..=30 {
         refuse(format!("2001:db8::{n:x}")).await;
     }
     refuse("2001:db8:0:1::1".into()).await;
     let options = options_for_check(&host.dir.join("studio.db")).unwrap();
     let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
-    let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE kind = 'ssh.refused'")
-            .fetch_one(&pool)
+    let sources: Vec<String> =
+        sqlx::query_scalar("SELECT source_addr FROM audit_events WHERE kind = 'ssh.refused'")
+            .fetch_all(&pool)
             .await
             .unwrap();
     pool.close().await;
-    assert_eq!(count, 11);
+    let mut wanted: Vec<_> = (1..=10).map(|n| format!("2001:db8::{n:x}")).collect();
+    wanted.push("2001:db8:0:1::1".into());
+    assert_eq!(sources, wanted);
     host.end().await;
 }

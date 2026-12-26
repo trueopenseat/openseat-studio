@@ -998,7 +998,8 @@ async fn a_client_that_ignores_the_window_fills_no_memory() {
     assert_eq!(ssh.run("echo well").await, "well\n");
 }
 
-/// AT-SSHX-01-12: the same with requests, which no window holds back.
+/// AT-SSHX-01-12 and AT-SSHX-01-18: the same with requests, which no window
+/// holds back.
 #[tokio::test]
 async fn long_requests_fill_no_memory() {
     if !has_paramiko() {
@@ -1006,7 +1007,7 @@ async fn long_requests_fill_no_memory() {
     }
     let ssh = Ssh::start(|_| {}).await;
     let (sent, before, most) = flooded(&ssh, "sends-long-requests.py").await;
-    assert!(most - before < 32, "{before} to {most} MiB after {sent}");
+    assert!(most - before < 4, "{before} to {most} MiB after {sent}");
     assert_eq!(ssh.run("echo well").await, "well\n");
 }
 

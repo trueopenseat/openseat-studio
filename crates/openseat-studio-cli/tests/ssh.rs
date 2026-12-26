@@ -1484,6 +1484,76 @@ async fn an_answer_without_a_host_key_opens_nothing() {
     answers.await.unwrap();
 }
 
+/// AT-SSHX-01-18: a server that lies writes nothing on the computer of the
+/// person, gets no token to another host and prints nothing that a terminal
+/// obeys.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_sshx_01_18_a_hostile_server_does_nothing_to_the_client() {
+    let world = World::new(|_| {}).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let elsewhere = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let target = format!("http://{}/api", elsewhere.local_addr().unwrap());
+    let good = |member: &str, value: &str| {
+        let mut body = json!({
+            "generation": 1, "handle": "abcdefghijklmnop", "ssh_user": ACCOUNT,
+            "host_public_key": KEY,
+            "stream_token": "A".repeat(43), "expires_at": "2030-01-01T00:00:00.000Z",
+        });
+        body[member] = value.into();
+        ("200 OK", body.to_string())
+    };
+    let evil = "* ssh-ed25519 AAAA";
+    let word = "\u{1b}]0;owned\u{7}\u{1b}[2J\u{9b}31m\r\u{202e}well";
+    let refusal = json!({
+        "code": format!("session.not_running{word}"), "detail": word, "request_id": word,
+    });
+    let bodies = [
+        good("handle", &format!("abcdefghijklmnop\n{evil}")),
+        good("handle", &format!("abcdefghijklmnop {evil}\n")),
+        good("host_public_key", &format!("{KEY}\n{evil}")),
+        good("host_public_key", &format!("{KEY} {word}\n{evil}")),
+        good("stream_token", &format!("A\r\nX-More: {word}")),
+        ("307 Go", String::new()),
+        ("409 Conflict", refusal.to_string()),
+        ("500 No", word.to_owned()),
+    ];
+    let own = world.computer.home.join(".config/openseat-studio");
+    let profile = format!("[profiles.default]\nserver = \"{address}\"\n");
+    std::fs::write(own.join("config.toml"), profile).unwrap();
+    world.computer.hold(&address, &world.token);
+    for (status, body) in bodies {
+        let answer = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nLocation: {target}\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let one = async {
+            let (mut io, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(io.read_u8().await.unwrap());
+            }
+            io.write_all(answer.as_bytes()).await.unwrap();
+            // Until the command has ended, also where it asks for more.
+            let mut more = Vec::new();
+            let _ = io.read_to_end(&mut more).await;
+        };
+        let ((code, said), ()) = tokio::join!(world.computer.studio(SessionId::new()), one);
+        assert_ne!(code, 0, "{body}");
+        let obeyed = |c: char| (c.is_control() && c != '\n') || c == '\u{202e}';
+        assert!(!said.is_empty() && !said.contains(obeyed), "{said:?}");
+        let pins = std::fs::read_to_string(world.computer.known_hosts()).unwrap_or_default();
+        assert!(!pins.contains('*'), "{pins:?}");
+        // The key of the answer with a wrong token is a good one.
+        let pinned = body.contains("X-More");
+        assert_eq!(pins.lines().count(), usize::from(pinned), "{pins:?}");
+        let _ = std::fs::remove_file(world.computer.known_hosts());
+    }
+    let asked = tokio::time::timeout(Duration::from_millis(200), elsewhere.accept()).await;
+    assert!(asked.is_err(), "the target of the redirect was asked");
+}
+
 /// AT-SSHX-02-7: the pages, the packages, the definitions and the help name no
 /// desktop editor. What the check says of it is tested with the check.
 #[test]
