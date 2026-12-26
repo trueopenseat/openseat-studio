@@ -1,9 +1,10 @@
 //! Users and their login identities.
 
+use super::common::maybe_number;
 use super::sessions::end_sessions_of;
 use super::sign_ins::{end_live_sign_ins, still_admitted, use_step_in};
 use super::tokens::revoke_live_tokens;
-use super::{SqliteStore, db, finish};
+use super::{Connection, Database, Engine, Record, Tx, db, dialect, finish};
 use crate::model::{
     DeletedUser, LoginIdentity, NewPassword, Page, PasswordChange, Proof, Shown, User, UserChange,
 };
@@ -18,30 +19,29 @@ use openseat_studio_types::launcher::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Row, Sqlite, Transaction};
+use sqlx::Row;
 use std::time::Duration;
 
 /// A column of a row.
-pub(super) fn get<'r, T>(row: &'r SqliteRow, name: &str) -> Result<T>
+pub(super) fn get<'r, T>(row: &'r Record, name: &str) -> Result<T>
 where
-    T: sqlx::Decode<'r, Sqlite> + sqlx::Type<Sqlite>,
+    T: sqlx::Decode<'r, Database> + sqlx::Type<Database>,
 {
     row.try_get(name).map_err(db)
 }
 
 /// A time that may be absent.
-pub(super) fn time(row: &SqliteRow, name: &str) -> Result<Option<Timestamp>> {
+pub(super) fn time(row: &Record, name: &str) -> Result<Option<Timestamp>> {
     Ok(get::<Option<i64>>(row, name)?.map(Timestamp::from_millis))
 }
 
 /// A time that every row has.
-pub(super) fn must_time(row: &SqliteRow, name: &str) -> Result<Timestamp> {
+pub(super) fn must_time(row: &Record, name: &str) -> Result<Timestamp> {
     get(row, name).map(Timestamp::from_millis)
 }
 
 /// A column with JSON text.
-pub(super) fn json<T: DeserializeOwned>(row: &SqliteRow, name: &str) -> Result<T> {
+pub(super) fn json<T: DeserializeOwned>(row: &Record, name: &str) -> Result<T> {
     serde_json::from_str(get(row, name)?).map_err(unavailable)
 }
 
@@ -51,7 +51,7 @@ pub(super) fn to_json<T: Serialize>(value: &T) -> Result<String> {
 }
 
 /// A column that holds one word of a closed set.
-pub(super) fn word<T: DeserializeOwned>(row: &SqliteRow, name: &str) -> Result<T> {
+pub(super) fn word<T: DeserializeOwned>(row: &Record, name: &str) -> Result<T> {
     serde_json::from_value(Value::String(get(row, name)?)).map_err(unavailable)
 }
 
@@ -73,7 +73,7 @@ macro_rules! select_user {
     };
 }
 
-fn user(row: &SqliteRow) -> Result<User> {
+fn user(row: &Record) -> Result<User> {
     Ok(User {
         id: UserId::parse(get(row, "id")?).map_err(unavailable)?,
         name: get(row, "name")?,
@@ -81,7 +81,7 @@ fn user(row: &SqliteRow) -> Result<User> {
         disabled_at: time(row, "disabled_at")?,
         external_groups: json(row, "external_groups")?,
         groups_at: time(row, "groups_at")?,
-        allocated_uid: get(row, "allocated_uid")?,
+        allocated_uid: maybe_number(row, "allocated_uid")?,
         created_at: must_time(row, "created_at")?,
         row_version: get(row, "row_version")?,
         administrator: get(row, "administrator")?,
@@ -89,8 +89,8 @@ fn user(row: &SqliteRow) -> Result<User> {
 }
 
 /// A user, read by a connection that may be inside a transaction.
-pub(super) async fn user_by_id(db_: &mut SqliteConnection, id: UserId) -> Result<Option<User>> {
-    sqlx::query(select_user!("WHERE u.id = ?"))
+pub(super) async fn user_by_id(db_: &mut Connection, id: UserId) -> Result<Option<User>> {
+    sqlx::query(select_user!("WHERE u.id = $1"))
         .bind(id.to_string())
         .fetch_optional(db_)
         .await
@@ -100,7 +100,7 @@ pub(super) async fn user_by_id(db_: &mut SqliteConnection, id: UserId) -> Result
         .transpose()
 }
 
-fn identity(row: &SqliteRow) -> Result<LoginIdentity> {
+fn identity(row: &Record) -> Result<LoginIdentity> {
     Ok(LoginIdentity {
         id: LoginIdentityId::parse(get(row, "id")?).map_err(unavailable)?,
         user_id: UserId::parse(get(row, "user_id")?).map_err(unavailable)?,
@@ -112,11 +112,11 @@ fn identity(row: &SqliteRow) -> Result<LoginIdentity> {
     })
 }
 
-async fn add_identity(tx: &mut SqliteConnection, new: &LoginIdentity) -> Result<()> {
+async fn add_identity(tx: &mut Connection, new: &LoginIdentity) -> Result<()> {
     sqlx::query(
         "INSERT INTO login_identities (id, user_id, method, account_key, posix_name_proposals,
              password_hash, one_time_expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(new.id.to_string())
     .bind(new.user_id.to_string())
@@ -138,12 +138,12 @@ async fn add_identity(tx: &mut SqliteConnection, new: &LoginIdentity) -> Result<
 }
 
 /// The user that a change is about, or why there is none.
-async fn present(tx: &mut SqliteConnection, id: UserId) -> Result<User> {
+async fn present(tx: &mut Connection, id: UserId) -> Result<User> {
     if let Some(user) = user_by_id(&mut *tx, id).await? {
         return Ok(user);
     }
     let deleted: Option<i64> =
-        sqlx::query_scalar("SELECT deleted_at FROM deleted_users WHERE user_id = ?")
+        sqlx::query_scalar("SELECT deleted_at FROM deleted_users WHERE user_id = $1")
             .bind(id.to_string())
             .fetch_optional(tx)
             .await
@@ -156,7 +156,7 @@ async fn present(tx: &mut SqliteConnection, id: UserId) -> Result<User> {
 
 /// Refuses a change after which no enabled user holds the role by hand
 /// (SIGN-15).
-async fn keep_an_administrator(tx: &mut SqliteConnection) -> Result<()> {
+async fn keep_an_administrator(tx: &mut Connection) -> Result<()> {
     let left: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM user_roles r JOIN users u ON u.id = r.user_id
          WHERE r.role = 'administrator' AND u.disabled_at IS NULL",
@@ -172,7 +172,7 @@ async fn keep_an_administrator(tx: &mut SqliteConnection) -> Result<()> {
 
 /// Ends the sign-in sessions and the tokens of a user who may not go on.
 async fn end_access(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     user: UserId,
     events: &mut Events,
     now: Timestamp,
@@ -193,7 +193,7 @@ async fn end_access(
 
 /// Sets a password and ends what the user has. It gives the events to write.
 async fn store_password(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     change: PasswordChange,
     mut events: Events,
     now: Timestamp,
@@ -205,7 +205,7 @@ async fn store_password(
     }
     let row = sqlx::query(
         "SELECT i.user_id, i.password_hash, u.disabled_at FROM login_identities i
-         JOIN users u ON u.id = i.user_id WHERE i.id = ? AND i.method = 'local'",
+         JOIN users u ON u.id = i.user_id WHERE i.id = $1 AND i.method = 'local'",
     )
     .bind(change.identity.to_string())
     .fetch_optional(&mut *tx)
@@ -239,7 +239,7 @@ async fn store_password(
         return Err(Error::of(ErrorCode::AuthNotPermitted));
     }
     sqlx::query(
-        "UPDATE login_identities SET password_hash = ?, one_time_expires_at = ? WHERE id = ?",
+        "UPDATE login_identities SET password_hash = $1, one_time_expires_at = $2 WHERE id = $3",
     )
     .bind(hash)
     .bind(one_time_expires_at.map(Timestamp::millis))
@@ -250,7 +250,7 @@ async fn store_password(
     // A step belongs to the password that opened it.
     sqlx::query(
         "DELETE FROM flow_steps
-         WHERE kind = 'password_change' AND user_id = ? AND used_at IS NULL",
+         WHERE kind = 'password_change' AND user_id = $1 AND used_at IS NULL",
     )
     .bind(user.to_string())
     .execute(&mut *tx)
@@ -279,7 +279,7 @@ async fn store_password(
     Ok(events)
 }
 
-impl Users for SqliteStore {
+impl Users for Engine {
     fn create_user(
         &self,
         user: User,
@@ -296,7 +296,7 @@ impl Users for SqliteStore {
             sqlx::query(
                 "INSERT INTO users (id, name, display_name, disabled_at, external_groups, groups_at,
                      allocated_uid, created_at, row_version)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             )
             .bind(user.id.to_string())
             .bind(&user.name)
@@ -304,7 +304,7 @@ impl Users for SqliteStore {
             .bind(user.disabled_at.map(Timestamp::millis))
             .bind(to_json(&user.external_groups)?)
             .bind(user.groups_at.map(Timestamp::millis))
-            .bind(user.allocated_uid)
+            .bind(user.allocated_uid.map(i64::from))
             .bind(user.created_at.millis())
             .bind(user.row_version)
             .execute(&mut *tx)
@@ -326,7 +326,7 @@ impl Users for SqliteStore {
 
     fn user(&self, id: UserId) -> BoxFuture<'_, Result<Option<User>>> {
         Box::pin(async move {
-            let mut reader = self.readers.acquire().await.map_err(db)?;
+            let mut reader = self.readers().acquire().await.map_err(db)?;
             user_by_id(&mut reader, id).await
         })
     }
@@ -337,14 +337,15 @@ impl Users for SqliteStore {
         account_key: String,
     ) -> BoxFuture<'_, Result<Option<(User, LoginIdentity)>>> {
         Box::pin(async move {
-            let mut reader = self.readers.begin().await.map_err(db)?;
-            let found =
-                sqlx::query("SELECT * FROM login_identities WHERE method = ? AND account_key = ?")
-                    .bind(method.as_str())
-                    .bind(account_key)
-                    .fetch_optional(&mut *reader)
-                    .await
-                    .map_err(db)?;
+            let mut reader = self.snapshot().await?;
+            let found = sqlx::query(
+                "SELECT * FROM login_identities WHERE method = $1 AND account_key = $2",
+            )
+            .bind(method.as_str())
+            .bind(account_key)
+            .fetch_optional(&mut *reader)
+            .await
+            .map_err(db)?;
             let Some(found) = found.as_ref().map(identity).transpose()? else {
                 return Ok(None);
             };
@@ -356,19 +357,14 @@ impl Users for SqliteStore {
     fn half_known(&self, method: SignInMethod, account_key: String) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
             let (first, second) = account_key.split_once('|').unwrap_or((&account_key, ""));
-            let found: Option<i64> = sqlx::query_scalar(
-                "SELECT 1 FROM login_identities WHERE method = ?1 AND account_key <> ?2
-                     AND (substr(account_key, 1, instr(account_key, '|') - 1) = ?3
-                          OR substr(account_key, instr(account_key, '|') + 1) = ?4)
-                 LIMIT 1",
-            )
-            .bind(method.as_str())
-            .bind(&account_key)
-            .bind(first)
-            .bind(second)
-            .fetch_optional(&self.readers)
-            .await
-            .map_err(db)?;
+            let found: Option<i64> = sqlx::query_scalar(dialect::HALF_OF_A_KEY)
+                .bind(method.as_str())
+                .bind(&account_key)
+                .bind(first)
+                .bind(second)
+                .fetch_optional(&self.readers())
+                .await
+                .map_err(db)?;
             Ok(found.is_some())
         })
     }
@@ -381,16 +377,16 @@ impl Users for SqliteStore {
     ) -> BoxFuture<'_, Result<Vec<User>>> {
         Box::pin(async move {
             sqlx::query(select_user!(
-                "WHERE (?1 IS NULL OR u.name = ?1)
-                   AND (?2 IS NULL OR (u.disabled_at IS NOT NULL) = ?2)
-                   AND (?3 IS NULL OR u.name > ?3)
-                 ORDER BY u.name LIMIT ?4"
+                "WHERE ($1 IS NULL OR u.name = $1)
+                   AND ($2 IS NULL OR (u.disabled_at IS NOT NULL) = $2)
+                   AND ($3 IS NULL OR u.name > $3)
+                 ORDER BY u.name LIMIT $4"
             ))
             .bind(name)
             .bind(disabled)
             .bind(page.after)
-            .bind(page.limit)
-            .fetch_all(&self.readers)
+            .bind(i64::from(page.limit))
+            .fetch_all(&self.readers())
             .await
             .map_err(db)?
             .iter()
@@ -401,9 +397,9 @@ impl Users for SqliteStore {
 
     fn login_identities(&self, user: UserId) -> BoxFuture<'_, Result<Vec<LoginIdentity>>> {
         Box::pin(async move {
-            sqlx::query("SELECT * FROM login_identities WHERE user_id = ? ORDER BY id")
+            sqlx::query("SELECT * FROM login_identities WHERE user_id = $1 ORDER BY id")
                 .bind(user.to_string())
-                .fetch_all(&self.readers)
+                .fetch_all(&self.readers())
                 .await
                 .map_err(db)?
                 .iter()
@@ -452,8 +448,8 @@ impl Users for SqliteStore {
                 },
             };
             sqlx::query(
-                "UPDATE users SET display_name = ?, disabled_at = ?, row_version = row_version + 1
-                 WHERE id = ?",
+                "UPDATE users SET display_name = $1, disabled_at = $2, row_version = row_version + 1
+                 WHERE id = $3",
             )
             .bind(after.display_name)
             .bind(after.disabled_at.map(Timestamp::millis))
@@ -485,7 +481,7 @@ impl Users for SqliteStore {
                     .await?;
                 }
                 UserChange::RevokeAdministrator { mapped } => {
-                    sqlx::query("DELETE FROM user_roles WHERE user_id = ? AND role = ?")
+                    sqlx::query("DELETE FROM user_roles WHERE user_id = $1 AND role = $2")
                         .bind(id.to_string())
                         .bind(Role::Administrator.as_str())
                         .execute(&mut *tx)
@@ -528,7 +524,7 @@ impl Users for SqliteStore {
             }
             present(&mut tx, identity.user_id).await?;
             let holder: Option<String> = sqlx::query_scalar(
-                "SELECT user_id FROM login_identities WHERE method = ? AND account_key = ?",
+                "SELECT user_id FROM login_identities WHERE method = $1 AND account_key = $2",
             )
             .bind(identity.method.as_str())
             .bind(&identity.account_key)
@@ -560,14 +556,14 @@ impl Users for SqliteStore {
                 still_admitted(&mut tx, by, now).await?;
             }
             present(&mut tx, user).await?;
-            let gone = sqlx::query("DELETE FROM login_identities WHERE id = ? AND user_id = ?")
+            let gone = sqlx::query("DELETE FROM login_identities WHERE id = $1 AND user_id = $2")
                 .bind(identity.to_string())
                 .bind(user.to_string())
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
             let left: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM login_identities WHERE user_id = ?")
+                sqlx::query_scalar("SELECT COUNT(*) FROM login_identities WHERE user_id = $1")
                     .bind(user.to_string())
                     .fetch_one(&mut *tx)
                     .await
@@ -628,16 +624,13 @@ impl Users for SqliteStore {
         new: String,
     ) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            sqlx::query(
-                "UPDATE login_identities SET password_hash = ? WHERE id = ? AND password_hash = ?",
+            let one = sqlx::query(
+                "UPDATE login_identities SET password_hash = $1 WHERE id = $2 AND password_hash = $3",
             )
             .bind(new)
             .bind(identity.to_string())
-            .bind(old)
-            .execute(&self.writer)
-            .await
-            .map(drop)
-            .map_err(db)
+            .bind(old);
+            self.change_one(one).await
         })
     }
 
@@ -670,13 +663,13 @@ impl Users for SqliteStore {
             end_access(&mut tx, id, &mut events, now).await?;
             events.extend(end_sessions_of(&mut tx, id, actor, now).await?);
             for sql in [
-                "DELETE FROM user_roles WHERE user_id = ?",
-                "DELETE FROM login_identities WHERE user_id = ?",
-                "DELETE FROM identity_pins WHERE user_id = ?",
-                "DELETE FROM flow_steps WHERE user_id = ?",
-                "DELETE FROM device_grants WHERE approver_id = ?",
-                "DELETE FROM idempotency_keys WHERE principal_id = ?",
-                "DELETE FROM users WHERE id = ?",
+                "DELETE FROM user_roles WHERE user_id = $1",
+                "DELETE FROM login_identities WHERE user_id = $1",
+                "DELETE FROM identity_pins WHERE user_id = $1",
+                "DELETE FROM flow_steps WHERE user_id = $1",
+                "DELETE FROM device_grants WHERE approver_id = $1",
+                "DELETE FROM idempotency_keys WHERE principal_id = $1",
+                "DELETE FROM users WHERE id = $1",
             ] {
                 sqlx::query(sql)
                     .bind(id.to_string())
@@ -687,9 +680,9 @@ impl Users for SqliteStore {
             // Every right of the user to a session host, and every right to a
             // session of the user.
             sqlx::query(
-                "UPDATE content_cookies SET revoked_at = ?1, revoked_cause = 'user_deleted'
-                 WHERE revoked_at IS NULL AND (user_id = ?2
-                     OR session_id IN (SELECT id FROM sessions WHERE owner_id = ?2))",
+                "UPDATE content_cookies SET revoked_at = $1, revoked_cause = 'user_deleted'
+                 WHERE revoked_at IS NULL AND (user_id = $2
+                     OR session_id IN (SELECT id FROM sessions WHERE owner_id = $2))",
             )
             .bind(now.millis())
             .bind(id.to_string())
@@ -707,9 +700,9 @@ impl Users for SqliteStore {
 
     fn deleted_user(&self, id: UserId) -> BoxFuture<'_, Result<Option<DeletedUser>>> {
         Box::pin(async move {
-            let row = sqlx::query("SELECT * FROM deleted_users WHERE user_id = ?")
+            let row = sqlx::query("SELECT * FROM deleted_users WHERE user_id = $1")
                 .bind(id.to_string())
-                .fetch_optional(&self.readers)
+                .fetch_optional(&self.readers())
                 .await
                 .map_err(db)?;
             let Some(row) = row else { return Ok(None) };
@@ -725,7 +718,7 @@ impl Users for SqliteStore {
                         .transpose()
                         .map_err(unavailable)?,
                 },
-                allocated_uid: get(&row, "allocated_uid")?,
+                allocated_uid: maybe_number(&row, "allocated_uid")?,
                 home_cleanup_state: get(&row, "home_cleanup_state")?,
                 home_cleanup_deadline: must_time(&row, "home_cleanup_deadline")?,
                 home_cleanup: json(&row, "home_cleanup")?,
@@ -739,8 +732,8 @@ struct UserUpdate {
     disabled_at: Option<Timestamp>,
 }
 
-async fn grant(tx: &mut SqliteConnection, id: UserId) -> Result<()> {
-    sqlx::query("INSERT INTO user_roles (user_id, role) VALUES (?, ?)")
+async fn grant(tx: &mut Connection, id: UserId) -> Result<()> {
+    sqlx::query("INSERT INTO user_roles (user_id, role) VALUES ($1, $2)")
         .bind(id.to_string())
         .bind(Role::Administrator.as_str())
         .execute(tx)
@@ -749,8 +742,8 @@ async fn grant(tx: &mut SqliteConnection, id: UserId) -> Result<()> {
         .map_err(db)
 }
 
-async fn raise_version(tx: &mut Transaction<'static, Sqlite>, id: UserId) -> Result<()> {
-    sqlx::query("UPDATE users SET row_version = row_version + 1 WHERE id = ?")
+async fn raise_version(tx: &mut Tx, id: UserId) -> Result<()> {
+    sqlx::query("UPDATE users SET row_version = row_version + 1 WHERE id = $1")
         .bind(id.to_string())
         .execute(&mut **tx)
         .await
@@ -761,7 +754,7 @@ async fn raise_version(tx: &mut Transaction<'static, Sqlite>, id: UserId) -> Res
 /// What stays of a user who is deleted, with one cleanup entry for each
 /// backend that has a pin or a session of the user.
 async fn tombstone(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     user: &User,
     actor: Actor,
     grace: Duration,
@@ -769,8 +762,8 @@ async fn tombstone(
 ) -> Result<DeletedUser> {
     let id = user.id.to_string();
     let backends: Vec<String> = sqlx::query_scalar(
-        "SELECT backend FROM identity_pins WHERE user_id = ?1
-         UNION SELECT backend FROM sessions WHERE owner_id = ?1 ORDER BY backend",
+        "SELECT backend FROM identity_pins WHERE user_id = $1
+         UNION SELECT backend FROM sessions WHERE owner_id = $1 ORDER BY backend",
     )
     .bind(&id)
     .fetch_all(&mut *tx)
@@ -785,7 +778,7 @@ async fn tombstone(
     for backend in backends {
         let last = sqlx::query(
             "SELECT id, state, state_changed_at FROM sessions
-             WHERE owner_id = ? AND backend = ? ORDER BY id DESC LIMIT 1",
+             WHERE owner_id = $1 AND backend = $2 ORDER BY id DESC LIMIT 1",
         )
         .bind(&id)
         .bind(&backend)
@@ -829,7 +822,7 @@ async fn tombstone(
     })
 }
 
-async fn add_tombstone(tx: &mut SqliteConnection, new: &DeletedUser) -> Result<()> {
+async fn add_tombstone(tx: &mut Connection, new: &DeletedUser) -> Result<()> {
     let actor_kind = match new.deleting_actor.kind {
         ActorKind::Anonymous => "anonymous",
         ActorKind::Policy => "policy",
@@ -840,16 +833,16 @@ async fn add_tombstone(tx: &mut SqliteConnection, new: &DeletedUser) -> Result<(
         "INSERT INTO deleted_users (user_id, name, deleted_at, deleting_actor_kind,
              deleting_actor_id, allocated_uid, allocated_gid, home_cleanup_state,
              home_cleanup_deadline, home_cleanup)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(new.user_id.to_string())
     .bind(&new.name)
     .bind(new.deleted_at.millis())
     .bind(actor_kind)
     .bind(new.deleting_actor.id.map(|id| id.to_string()))
-    .bind(new.allocated_uid)
+    .bind(new.allocated_uid.map(i64::from))
     // The allocated gid is the allocated uid (SIGN-12).
-    .bind(new.allocated_uid)
+    .bind(new.allocated_uid.map(i64::from))
     .bind(&new.home_cleanup_state)
     .bind(new.home_cleanup_deadline.millis())
     .bind(to_json(&new.home_cleanup)?)

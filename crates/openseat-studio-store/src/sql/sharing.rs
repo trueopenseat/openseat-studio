@@ -1,8 +1,9 @@
 //! The shares of ports, and the visitors of public links.
 
+use super::common::number;
 use super::content_cookies::{access_in, user_in};
 use super::sign_ins::still_admitted;
-use super::{SqliteStore, db, finish};
+use super::{Connection, Database, Engine, Record, db, dialect, finish};
 use crate::model::{
     GrantState, LinkCookie, LinkProof, PortAccess, PortGrant, PortQuery, Proof, StandingGrant,
 };
@@ -13,12 +14,11 @@ use openseat_studio_types::id::{PortGrantId, SessionId};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::SecretHash;
 use openseat_studio_types::sharing::Audience;
-use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Row, Sqlite};
+use sqlx::Row;
 
-fn get<'r, T>(row: &'r SqliteRow, name: &str) -> Result<T>
+fn get<'r, T>(row: &'r Record, name: &str) -> Result<T>
 where
-    T: sqlx::Decode<'r, Sqlite> + sqlx::Type<Sqlite>,
+    T: sqlx::Decode<'r, Database> + sqlx::Type<Database>,
 {
     row.try_get(name).map_err(db)
 }
@@ -28,7 +28,7 @@ fn known<T>(found: Option<T>) -> Result<T> {
     found.ok_or_else(|| unavailable("a stored value of a share is not known"))
 }
 
-fn grant_of(row: &SqliteRow) -> Result<PortGrant> {
+fn grant_of(row: &Record) -> Result<PortGrant> {
     let state = match get(row, "state")? {
         "live" => GrantState::Live,
         "revoked" => GrantState::Revoked,
@@ -39,8 +39,8 @@ fn grant_of(row: &SqliteRow) -> Result<PortGrant> {
     Ok(PortGrant {
         id: PortGrantId::parse(get(row, "id")?).map_err(unavailable)?,
         session_id: SessionId::parse(get(row, "session_id")?).map_err(unavailable)?,
-        generation: get(row, "generation")?,
-        port: get(row, "port")?,
+        generation: number(row, "generation")?,
+        port: number(row, "port")?,
         audience: known(Audience::from_word(get(row, "audience")?))?,
         principals: serde_json::from_str(get(row, "principals")?).map_err(unavailable)?,
         expires_at: get::<Option<i64>>(row, "expires_at")?.map(Timestamp::from_millis),
@@ -52,12 +52,12 @@ fn grant_of(row: &SqliteRow) -> Result<PortGrant> {
     })
 }
 
-fn link_cookie_of(row: &SqliteRow) -> Result<LinkCookie> {
+fn link_cookie_of(row: &Record) -> Result<LinkCookie> {
     Ok(LinkCookie {
         id_hash: known(SecretHash::from_hex(get(row, "id_hash")?))?,
         grant: PortGrantId::parse(get(row, "port_grant_id")?).map_err(unavailable)?,
         session_id: SessionId::parse(get(row, "session_id")?).map_err(unavailable)?,
-        generation: get(row, "generation")?,
+        generation: number(row, "generation")?,
         port_host: get(row, "port_host")?,
         created_at: Timestamp::from_millis(get(row, "created_at")?),
         expires_at: Timestamp::from_millis(get(row, "expires_at")?),
@@ -65,7 +65,7 @@ fn link_cookie_of(row: &SqliteRow) -> Result<LinkCookie> {
 }
 
 async fn grant_by(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     sql: &'static str,
     key: String,
 ) -> Result<Option<PortGrant>> {
@@ -73,23 +73,23 @@ async fn grant_by(
     row.map_err(db)?.as_ref().map(grant_of).transpose()
 }
 
-const BY_ID: &str = "SELECT * FROM port_grants WHERE id = ?";
+const BY_ID: &str = "SELECT * FROM port_grants WHERE id = $1";
 
 /// Ends every grant of a session whose generation ends, in the transaction of
 /// that change (SHAR-04). The event of the change says it.
 pub(super) async fn end_grants(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     session: SessionId,
     now: Timestamp,
 ) -> Result<()> {
-    sqlx::query("DELETE FROM public_link_cookies WHERE session_id = ?")
+    sqlx::query("DELETE FROM public_link_cookies WHERE session_id = $1")
         .bind(session.to_string())
         .execute(&mut *tx)
         .await
         .map_err(db)?;
     sqlx::query(
-        "UPDATE port_grants SET state = 'ended', revoked_at = ?
-         WHERE session_id = ? AND state = 'live'",
+        "UPDATE port_grants SET state = 'ended', revoked_at = $1
+         WHERE session_id = $2 AND state = 'live'",
     )
     .bind(now.millis())
     .bind(session.to_string())
@@ -99,7 +99,7 @@ pub(super) async fn end_grants(
     Ok(())
 }
 
-impl SqliteStore {
+impl Engine {
     async fn share(
         &self,
         grant: PortGrant,
@@ -113,12 +113,12 @@ impl SqliteStore {
         let session = grant.session_id.to_string();
         // A stop that came first has ended every grant, and none may follow.
         let runs: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM sessions
-             WHERE id = ? AND owner_id = ? AND generation = ? AND state = 'running'",
+            "SELECT CAST(1 AS BIGINT) FROM sessions
+             WHERE id = $1 AND owner_id = $2 AND generation = $3 AND state = 'running'",
         )
         .bind(&session)
         .bind(by.user.to_string())
-        .bind(grant.generation)
+        .bind(i64::from(grant.generation))
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
@@ -126,16 +126,16 @@ impl SqliteStore {
             return Err(Error::of(ErrorCode::SharingNotShareable));
         }
         let (others, same): (i64, i64) = sqlx::query_as(
-            "SELECT COUNT(*) FILTER (WHERE NOT (port = ?1 AND audience = ?2)),
-                    COUNT(*) FILTER (WHERE port = ?1 AND audience = ?2)
+            "SELECT COUNT(*) FILTER (WHERE NOT (port = $1 AND audience = $2)),
+                    COUNT(*) FILTER (WHERE port = $1 AND audience = $2)
              FROM port_grants
-             WHERE session_id = ?3 AND generation = ?4 AND state = 'live'
-               AND (expires_at IS NULL OR expires_at > ?5)",
+             WHERE session_id = $3 AND generation = $4 AND state = 'live'
+               AND (expires_at IS NULL OR expires_at > $5)",
         )
-        .bind(grant.port)
+        .bind(i64::from(grant.port))
         .bind(grant.audience.as_str())
         .bind(&session)
-        .bind(grant.generation)
+        .bind(i64::from(grant.generation))
         .bind(now.millis())
         .fetch_one(&mut *tx)
         .await
@@ -145,22 +145,24 @@ impl SqliteStore {
             return Err(Error::of(ErrorCode::SharingGrantLimitReached).with("most", most));
         }
         // With it go the cookies of its visitors.
-        sqlx::query("DELETE FROM port_grants WHERE session_id = ? AND port = ? AND audience = ?")
-            .bind(&session)
-            .bind(grant.port)
-            .bind(grant.audience.as_str())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+        sqlx::query(
+            "DELETE FROM port_grants WHERE session_id = $1 AND port = $2 AND audience = $3",
+        )
+        .bind(&session)
+        .bind(i64::from(grant.port))
+        .bind(grant.audience.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         sqlx::query(
             "INSERT INTO port_grants (id, session_id, generation, port, audience, principals,
                  expires_at, state, created_at, credential_hash)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'live', ?, ?)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'live', $8, $9)",
         )
         .bind(grant.id.to_string())
         .bind(&session)
-        .bind(grant.generation)
-        .bind(grant.port)
+        .bind(i64::from(grant.generation))
+        .bind(i64::from(grant.port))
         .bind(grant.audience.as_str())
         .bind(serde_json::to_string(&grant.principals).map_err(unavailable)?)
         .bind(grant.expires_at.map(Timestamp::millis))
@@ -182,9 +184,9 @@ impl SqliteStore {
         let mut tx = self.begin().await?;
         still_admitted(&mut tx, &by, now).await?;
         let done = sqlx::query(
-            "UPDATE port_grants SET state = 'revoked', revoked_at = ?1
-             WHERE id = ?2 AND state = 'live' AND (expires_at IS NULL OR expires_at > ?1)
-               AND session_id IN (SELECT id FROM sessions WHERE owner_id = ?3)",
+            "UPDATE port_grants SET state = 'revoked', revoked_at = $1
+             WHERE id = $2 AND state = 'live' AND (expires_at IS NULL OR expires_at > $1)
+               AND session_id IN (SELECT id FROM sessions WHERE owner_id = $3)",
         )
         .bind(now.millis())
         .bind(id.to_string())
@@ -196,7 +198,7 @@ impl SqliteStore {
         if done == 0 {
             return Ok(false);
         }
-        sqlx::query("DELETE FROM public_link_cookies WHERE port_grant_id = ?")
+        sqlx::query("DELETE FROM public_link_cookies WHERE port_grant_id = $1")
             .bind(id.to_string())
             .execute(&mut *tx)
             .await
@@ -214,7 +216,7 @@ impl SqliteStore {
     ) -> Result<bool> {
         let mut tx = self.begin().await?;
         let held: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM public_link_cookies WHERE port_grant_id = ? AND expires_at > ?",
+            "SELECT COUNT(*) FROM public_link_cookies WHERE port_grant_id = $1 AND expires_at > $2",
         )
         .bind(cookie.grant.to_string())
         .bind(now.millis())
@@ -227,8 +229,8 @@ impl SqliteStore {
         let kept = sqlx::query(
             "INSERT INTO public_link_cookies
                  (id_hash, port_grant_id, session_id, generation, port_host, created_at, expires_at)
-             SELECT ?1, id, session_id, generation, ?2, ?3, expires_at FROM port_grants
-             WHERE id = ?4 AND state = 'live' AND audience = 'public_link' AND expires_at > ?3",
+             SELECT $1, id, session_id, generation, $2, $3, expires_at FROM port_grants
+             WHERE id = $4 AND state = 'live' AND audience = 'public_link' AND expires_at > $3",
         )
         .bind(cookie.id_hash.to_hex())
         .bind(cookie.port_host)
@@ -247,7 +249,7 @@ impl SqliteStore {
 
     async fn access_to_port(&self, query: PortQuery) -> Result<PortAccess> {
         // One read transaction: all rows are from one point in time.
-        let mut tx = self.readers.begin().await.map_err(db)?;
+        let mut tx = self.snapshot().await?;
         let content = access_in(&mut tx, &query.handle, Some(query.port), query.cookie).await?;
         let mut access = PortAccess {
             content,
@@ -259,11 +261,11 @@ impl SqliteStore {
         if let Some(session) = &access.content.session {
             access.owner = user_in(&mut tx, session.spec.owner).await?;
             let rows = sqlx::query(
-                "SELECT * FROM port_grants WHERE session_id = ? AND port = ? AND generation = ?",
+                "SELECT * FROM port_grants WHERE session_id = $1 AND port = $2 AND generation = $3",
             )
             .bind(session.id.to_string())
-            .bind(query.port)
-            .bind(session.generation)
+            .bind(i64::from(query.port))
+            .bind(i64::from(session.generation))
             .fetch_all(&mut *tx)
             .await
             .map_err(db)?;
@@ -272,11 +274,11 @@ impl SqliteStore {
         match query.link {
             None => {}
             Some(LinkProof::Credential(hash)) => {
-                let sql = "SELECT * FROM port_grants WHERE credential_hash = ?";
+                let sql = "SELECT * FROM port_grants WHERE credential_hash = $1";
                 access.link = grant_by(&mut tx, sql, hash.to_hex()).await?;
             }
             Some(LinkProof::Cookie(hash)) => {
-                let row = sqlx::query("SELECT * FROM public_link_cookies WHERE id_hash = ?")
+                let row = sqlx::query("SELECT * FROM public_link_cookies WHERE id_hash = $1")
                     .bind(hash.to_hex())
                     .fetch_optional(&mut *tx)
                     .await
@@ -291,7 +293,7 @@ impl SqliteStore {
     }
 }
 
-impl Sharing for SqliteStore {
+impl Sharing for Engine {
     fn port_grants(
         &self,
         session: SessionId,
@@ -300,12 +302,12 @@ impl Sharing for SqliteStore {
         Box::pin(async move {
             let rows = sqlx::query(
                 "SELECT * FROM port_grants
-                 WHERE session_id = ? AND generation = ? AND state = 'live'
+                 WHERE session_id = $1 AND generation = $2 AND state = 'live'
                  ORDER BY port, CASE audience WHEN 'named' THEN 1 WHEN 'signed_in' THEN 2 ELSE 3 END",
             )
             .bind(session.to_string())
-            .bind(generation)
-            .fetch_all(&self.readers)
+            .bind(i64::from(generation))
+            .fetch_all(&self.readers())
             .await
             .map_err(db)?;
             rows.iter().map(grant_of).collect()
@@ -314,7 +316,7 @@ impl Sharing for SqliteStore {
 
     fn port_grant(&self, id: PortGrantId) -> BoxFuture<'_, Result<Option<PortGrant>>> {
         Box::pin(async move {
-            let mut reader = self.readers.acquire().await.map_err(db)?;
+            let mut reader = self.readers().acquire().await.map_err(db)?;
             grant_by(&mut reader, BY_ID, id.to_string()).await
         })
     }
@@ -325,14 +327,11 @@ impl Sharing for SqliteStore {
             for group in groups {
                 // A group is what a sign-in said of a user; there is no list
                 // of its own.
-                let found: Option<i64> = sqlx::query_scalar(
-                    "SELECT 1 FROM users, json_each(users.external_groups)
-                     WHERE json_each.value = ? LIMIT 1",
-                )
-                .bind(&group)
-                .fetch_optional(&self.readers)
-                .await
-                .map_err(db)?;
+                let found: Option<i64> = sqlx::query_scalar(dialect::GROUP_OF_A_USER)
+                    .bind(&group)
+                    .fetch_optional(&self.readers())
+                    .await
+                    .map_err(db)?;
                 if found.is_none() {
                     unknown.push(group);
                 }
@@ -386,7 +385,7 @@ impl Sharing for SqliteStore {
                  WHERE g.state = 'live' AND s.state = 'running'
                  ORDER BY g.session_id, g.port, g.audience",
             )
-            .fetch_all(&self.readers)
+            .fetch_all(&self.readers())
             .await
             .map_err(db)?;
             rows.iter()

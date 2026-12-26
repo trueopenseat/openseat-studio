@@ -4,64 +4,61 @@
 //! close are adapted from the Hub, `crates/openseat-store/src/sqlite/mod.rs`
 //! at 4689afc401cec0114899cb0c1bb891bb3dc08c6b.
 
+#[path = "../sql/agent_credentials.rs"]
 mod agent_credentials;
+#[path = "../sql/audit.rs"]
 mod audit;
+#[path = "../sql/cleanup.rs"]
 mod cleanup;
+#[path = "../sql/common.rs"]
+mod common;
+#[path = "../sql/content_cookies.rs"]
 mod content_cookies;
+mod dialect;
+#[path = "../sql/idempotency.rs"]
 mod idempotency;
 mod installation;
+#[path = "../sql/migrations.rs"]
+mod migrations;
+#[path = "../sql/pins.rs"]
 mod pins;
+#[path = "../sql/sessions.rs"]
 mod sessions;
+#[path = "../sql/sharing.rs"]
 mod sharing;
+#[path = "../sql/sign_ins.rs"]
 mod sign_ins;
+#[path = "../sql/tokens.rs"]
 mod tokens;
+#[path = "../sql/users.rs"]
 mod users;
 
-use crate::repo::{Events, unavailable};
+use crate::repo::unavailable;
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::InstallationId;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
-use sqlx::{Row, Sqlite, Transaction};
+use sqlx::{Sqlite, Transaction};
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-/// One step of the schema. Forward only: a file is never changed after a
-/// release contains it (DATA-03).
-struct Migration {
-    version: i64,
-    sql: &'static str,
-    /// Set where the step removes something that an older program needs.
-    min_binary_version: Option<&'static str>,
-}
+// The names that the files of `src/sql` use for this engine.
+use SqliteStore as Engine;
+use common::finish;
+#[cfg(test)]
+use migrations::{MIGRATIONS, Migration, migrate_by};
+use migrations::{judge, migrate, start_first};
+use sqlx::sqlite::{SqliteConnection as Connection, SqliteRow as Record};
+use sqlx::{Sqlite as Database, SqlitePool as Migrator};
 
-const MIGRATIONS: &[Migration] = &[
-    Migration {
-        version: 1,
-        sql: include_str!("../../migrations/0001_initial.sql"),
-        min_binary_version: Some("0.1.0"),
-    },
-    Migration {
-        version: 2,
-        sql: include_str!("../../migrations/0002_start_mark.sql"),
-        min_binary_version: None,
-    },
-    Migration {
-        version: 3,
-        sql: include_str!("../../migrations/0003_sharing.sql"),
-        min_binary_version: None,
-    },
-];
-
-/// The version of this program.
-const PROGRAM: &str = env!("CARGO_PKG_VERSION");
+type Tx = Transaction<'static, Sqlite>;
 
 /// Each commit reaches the disk before it is answered. The object of a session
 /// is made after its intent is written, and an audit event says that something
@@ -158,20 +155,7 @@ impl SqliteStore {
             .busy_timeout(busy_timeout);
         // The second connection serves a read beside an open change.
         let store = Self::open_existing(options, 2).await?;
-        let judged = async {
-            let row = sqlx::query("SELECT version, min_binary_version FROM schema_version")
-                .fetch_one(&store.writer)
-                .await
-                .map_err(db)?;
-            let found: i64 = row.try_get("version").map_err(db)?;
-            let oldest: String = row.try_get("min_binary_version").map_err(db)?;
-            match found.cmp(&MIGRATIONS.last().map_or(0, |m| m.version)) {
-                std::cmp::Ordering::Less => Err(start_first()),
-                std::cmp::Ordering::Equal => Ok(()),
-                std::cmp::Ordering::Greater => newer_is_served(found, &oldest),
-            }
-        };
-        match judged.await {
+        match judge(&store.writer).await {
             Ok(()) => Ok(store),
             Err(error) => {
                 store.close().await;
@@ -243,34 +227,34 @@ impl SqliteStore {
 
     /// Begins a change. It takes the one writer, so nothing slow happens
     /// before [`finish`]. A transaction that is dropped changes nothing.
-    pub(crate) async fn begin(&self) -> Result<Transaction<'static, Sqlite>> {
+    pub(crate) async fn begin(&self) -> Result<Tx> {
         self.writer.begin_with("BEGIN IMMEDIATE").await.map_err(db)
     }
 
-    /// [`Self::begin`] for a change of the lifecycle or of an agent: a store
-    /// that lost its lease changes nothing and says `store.lease_held`
-    /// (RECN-02 rule 6).
-    pub(crate) async fn begin_under_lease(&self) -> Result<Transaction<'static, Sqlite>> {
-        let mut tx = self.begin().await?;
-        let held: Option<i64> = sqlx::query_scalar("SELECT epoch FROM leases WHERE epoch = ?")
-            .bind(self.epoch.load(Ordering::SeqCst))
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db)?;
-        held.map(|_| tx)
-            .ok_or_else(|| Error::of(ErrorCode::StoreLeaseHeld))
+    /// The connection that writes.
+    #[cfg(test)]
+    pub(crate) fn writer(&self) -> SqlitePool {
+        self.writer.clone()
+    }
+
+    /// The connections that read.
+    pub(crate) fn readers(&self) -> SqlitePool {
+        self.readers.clone()
+    }
+
+    /// Several reads of one state of the store.
+    pub(crate) async fn snapshot(&self) -> Result<Tx> {
+        self.readers.begin().await.map_err(db)
     }
 }
 
-/// Ends a change with its audit events. They are written last, so that the
-/// order of their numbers is the order of the commits.
-async fn finish(
-    mut tx: Transaction<'static, Sqlite>,
-    events: Events,
-    now: Timestamp,
-) -> Result<()> {
-    audit::append(&mut tx, events, now).await?;
-    tx.commit().await.map_err(db)
+/// Begins one step of the schema.
+async fn begin_step(writer: &Migrator) -> Result<Tx> {
+    writer.begin_with("BEGIN IMMEDIATE").await.map_err(db)
+}
+
+fn reader(writer: &Migrator) -> SqlitePool {
+    writer.clone()
 }
 
 /// How `check` opens the file: it reads, and leaves no file beside it.
@@ -323,112 +307,6 @@ async fn close_pool(pool: &SqlitePool) {
         }
     }
     pool.close().await;
-}
-
-fn start_first() -> Error {
-    Error::new(
-        ErrorCode::StoreUnavailable,
-        "There is no store of this version yet. Start the server first.",
-    )
-}
-
-/// Whether this program may serve a store that is newer than itself
-/// (DATA-03).
-fn newer_is_served(found: i64, oldest: &str) -> Result<()> {
-    if version(PROGRAM) < version(oldest) {
-        return Err(Error::of(ErrorCode::StoreSchemaNewer)
-            .with("store_version", found)
-            .with("min_binary_version", oldest)
-            .with("binary_version", PROGRAM));
-    }
-    Ok(())
-}
-
-/// `1.2.3` as numbers. A version of another form is the lowest.
-fn version(text: &str) -> (u64, u64, u64) {
-    let mut parts = text.split(['.', '-', '+']).map(|p| p.parse().unwrap_or(0));
-    let mut next = || parts.next().unwrap_or(0);
-    (next(), next(), next())
-}
-
-/// Brings the schema to the version of this program, each step in one
-/// transaction with its mark, and gives the id of the installation.
-async fn migrate(writer: &SqlitePool, now: Timestamp) -> Result<InstallationId> {
-    migrate_by(MIGRATIONS, writer, now).await
-}
-
-async fn migrate_by(
-    steps: &[Migration],
-    writer: &SqlitePool,
-    now: Timestamp,
-) -> Result<InstallationId> {
-    sqlx::raw_sql(
-        "CREATE TABLE IF NOT EXISTS schema_version (
-             one INTEGER PRIMARY KEY CHECK (one = 1),
-             version BIGINT NOT NULL,
-             applied_at BIGINT NOT NULL,
-             min_binary_version TEXT NOT NULL
-         )",
-    )
-    .execute(writer)
-    .await
-    .map_err(db)?;
-    let row = sqlx::query("SELECT version, min_binary_version FROM schema_version")
-        .fetch_optional(writer)
-        .await
-        .map_err(db)?;
-    let from: i64 = row
-        .as_ref()
-        .map_or(Ok(0), |r| r.try_get("version"))
-        .map_err(db)?;
-    let known = steps.last().map_or(0, |m| m.version);
-    if from > known {
-        let oldest: String = row
-            .map_or(Ok(String::new()), |r| r.try_get("min_binary_version"))
-            .map_err(db)?;
-        newer_is_served(from, &oldest)?;
-        tracing::warn!(
-            store = from,
-            program = known,
-            "the store is newer than this program"
-        );
-    }
-    for step in steps.iter().filter(|m| m.version > from) {
-        apply(writer, step, now).await.map_err(|error| {
-            tracing::error!(%error, version = step.version, "a migration failed");
-            Error::of(ErrorCode::StoreMigrationFailed).with("version", step.version)
-        })?;
-    }
-    let id: String = sqlx::query_scalar("SELECT installation_id FROM meta")
-        .fetch_one(writer)
-        .await
-        .map_err(db)?;
-    InstallationId::parse(&id).map_err(unavailable)
-}
-
-async fn apply(writer: &SqlitePool, step: &Migration, now: Timestamp) -> sqlx::Result<()> {
-    let mut tx = writer.begin_with("BEGIN IMMEDIATE").await?;
-    sqlx::raw_sql(step.sql).execute(&mut *tx).await?;
-    if step.version == 1 {
-        sqlx::query("INSERT INTO meta (one, installation_id, created_at, serving_version) VALUES (1, ?, ?, ?)")
-            .bind(InstallationId::new().to_string())
-            .bind(now.millis())
-            .bind(PROGRAM)
-            .execute(&mut *tx)
-            .await?;
-    }
-    sqlx::query(
-        "INSERT INTO schema_version (one, version, applied_at, min_binary_version) VALUES (1, ?, ?, ?)
-         ON CONFLICT (one) DO UPDATE SET version = excluded.version, applied_at = excluded.applied_at,
-             min_binary_version = CASE excluded.min_binary_version WHEN '' THEN min_binary_version
-                                  ELSE excluded.min_binary_version END",
-    )
-    .bind(step.version)
-    .bind(now.millis())
-    .bind(step.min_binary_version.unwrap_or_default())
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await
 }
 
 #[cfg(test)]

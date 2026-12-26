@@ -14,7 +14,7 @@ const SIGN_IN: &str = "01900000-0000-7000-8000-000000000002";
 const SESSION: &str = "01900000-0000-7000-8000-000000000003";
 const HANDLE: &str = "abcdefgh234567ab";
 
-async fn seeded(dir: &Dir) -> SqliteStore {
+async fn seeded(dir: &Dir) -> Engine {
     let store = dir.open().await.unwrap();
     let (now, end) = (NOW.millis(), later(7200).millis());
     let spec = serde_json::json!({
@@ -75,7 +75,7 @@ fn shared() -> Events {
     )]
 }
 
-async fn share(store: &SqliteStore, grant: &PortGrant, most: u32) -> Result<()> {
+async fn share(store: &Engine, grant: &PortGrant, most: u32) -> Result<()> {
     store
         .share_port(grant.clone(), most, proof(), shared(), NOW)
         .await
@@ -95,7 +95,7 @@ fn cookie_of(grant: &PortGrant) -> (LinkCookie, SecretHash) {
     (cookie, hash)
 }
 
-async fn access(store: &SqliteStore, port: u16, link: Option<LinkProof>) -> PortAccess {
+async fn access(store: &Engine, port: u16, link: Option<LinkProof>) -> PortAccess {
     let query = PortQuery {
         handle: Handle::parse(HANDLE).unwrap(),
         port,
@@ -105,17 +105,17 @@ async fn access(store: &SqliteStore, port: u16, link: Option<LinkProof>) -> Port
     store.port_access(query).await.unwrap()
 }
 
-async fn events(store: &SqliteStore) -> i64 {
+async fn events(store: &Engine) -> i64 {
     let sql = "SELECT COUNT(*) FROM audit_events";
-    let count = sqlx::query_scalar(sql).fetch_one(&store.readers);
-    count.await.unwrap()
+    let count = sqlx::query_scalar(sql).fetch_one(&store.readers()).await;
+    count.unwrap()
 }
 
 /// AT-PORT-07-5, AT-PORT-05-8: a new share takes the place of the old one,
 /// with its credential and its visitors.
 #[tokio::test]
 async fn a_second_share_replaces_the_first() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = seeded(&dir).await;
     let mut first = grant(8080, Audience::PublicLink);
     first.principals = vec![Member::Group("dev".into())];
@@ -148,7 +148,7 @@ async fn a_second_share_replaces_the_first() {
 /// AT-PORT-08-5.
 #[tokio::test]
 async fn the_cap_counts_the_grants_that_live() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = seeded(&dir).await;
     let mut named = grant(8080, Audience::Named);
     named.expires_at = Some(later(5));
@@ -173,7 +173,7 @@ async fn the_cap_counts_the_grants_that_live() {
 /// Whoever has a link cannot fill the disk with cookies and events.
 #[tokio::test]
 async fn a_link_has_so_many_visitors_and_no_more() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = seeded(&dir).await;
     let (one, two) = (
         grant(8080, Audience::PublicLink),
@@ -198,7 +198,7 @@ async fn a_link_has_so_many_visitors_and_no_more() {
 /// AT-PORT-07-1, AT-PORT-07-3.
 #[tokio::test]
 async fn a_grant_is_taken_back_once() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = seeded(&dir).await;
     let (named, link) = (
         grant(8080, Audience::Named),
@@ -236,7 +236,7 @@ async fn a_grant_is_taken_back_once() {
 /// expired link gives no cookie.
 #[tokio::test]
 async fn what_has_expired_is_over() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = seeded(&dir).await;
     let link = grant(8080, Audience::PublicLink);
     share(&store, &link, 9).await.unwrap();
@@ -253,7 +253,7 @@ async fn what_has_expired_is_over() {
 /// none, and a new one is not made behind a stop.
 #[tokio::test]
 async fn a_grant_ends_with_its_generation() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = seeded(&dir).await;
     let named = grant(8080, Audience::Named);
     share(&store, &named, 9).await.unwrap();
@@ -288,7 +288,7 @@ async fn a_grant_ends_with_its_generation() {
 /// AT-PORT-01-1: the cookie of one host is none of another.
 #[tokio::test]
 async fn a_cookie_is_bound_to_its_port() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = seeded(&dir).await;
     let hash = Secret::random().unwrap().hash();
     let cookie = ContentCookie {
@@ -328,7 +328,7 @@ async fn a_cookie_is_bound_to_its_port() {
 /// AT-PORT-03-3.
 #[tokio::test]
 async fn a_group_is_known_by_its_members() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = seeded(&dir).await;
     let asked = vec!["dev".into(), "ghost-team".into(), "de".into()];
     let unknown = store.unknown_groups(asked).await.unwrap();

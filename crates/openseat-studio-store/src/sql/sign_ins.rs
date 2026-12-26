@@ -2,10 +2,10 @@
 
 use super::tokens::deny_approved_grants;
 use super::users::{get, json, must_time, time, to_json, user_by_id, word};
-use super::{SqliteStore, db, finish};
+use super::{Connection, Engine, Record, db, finish};
 use crate::model::{
     Counter, FlowStep, FlowStepKind, NewSignIn, Page, Proof, Shown, SignInSession, SignedInWith,
-    ThrottleKind, ThrottleRule, User,
+    ThrottleKind, User,
 };
 use crate::repo::{Events, SignIns, unavailable};
 use openseat_studio_types::Timestamp;
@@ -16,7 +16,6 @@ use openseat_studio_types::id::{LoginIdentityId, SignInSessionId, UserId};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::SecretHash;
 use serde_json::Value;
-use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -24,7 +23,7 @@ fn hash(text: &str) -> Result<SecretHash> {
     SecretHash::from_hex(text).ok_or_else(|| unavailable("a stored hash is not a hash"))
 }
 
-fn session(row: &SqliteRow) -> Result<SignInSession> {
+fn session(row: &Record) -> Result<SignInSession> {
     Ok(SignInSession {
         id: SignInSessionId::parse(get(row, "id")?).map_err(unavailable)?,
         user_id: UserId::parse(get(row, "user_id")?).map_err(unavailable)?,
@@ -43,10 +42,10 @@ fn session(row: &SqliteRow) -> Result<SignInSession> {
 /// A sign-in session by its id, also an ended one.
 #[allow(dead_code)] // The rights to session hosts are read with it.
 pub(super) async fn sign_in_by_id(
-    reader: &mut SqliteConnection,
+    reader: &mut Connection,
     id: SignInSessionId,
 ) -> Result<Option<SignInSession>> {
-    sqlx::query("SELECT * FROM sign_in_sessions WHERE id = ?")
+    sqlx::query("SELECT * FROM sign_in_sessions WHERE id = $1")
         .bind(id.to_string())
         .fetch_optional(reader)
         .await
@@ -74,24 +73,20 @@ pub(super) fn consequence(kind: AuditKind, cause: Option<&NewAuditEvent>) -> New
 /// Refuses a change whose requester was signed out, or lost the token or the
 /// role, after the request was admitted. The transaction of the change calls
 /// it before it writes.
-pub(super) async fn still_admitted(
-    tx: &mut SqliteConnection,
-    by: &Proof,
-    now: Timestamp,
-) -> Result<()> {
+pub(super) async fn still_admitted(tx: &mut Connection, by: &Proof, now: Timestamp) -> Result<()> {
     let (query, refusal) = match &by.shown {
         Shown::SignIn(id) => (
             sqlx::query_scalar::<_, i64>(
-                "SELECT 1 FROM sign_in_sessions
-                 WHERE id = ? AND user_id = ? AND ended_at IS NULL AND expires_at / 1000 > ?",
+                "SELECT CAST(1 AS BIGINT) FROM sign_in_sessions
+                 WHERE id = $1 AND user_id = $2 AND ended_at IS NULL AND expires_at / 1000 > $3",
             )
             .bind(id.to_string()),
             ErrorCode::AuthSessionExpired,
         ),
         Shown::Token(id) => (
             sqlx::query_scalar::<_, i64>(
-                "SELECT 1 FROM api_tokens
-                 WHERE id = ? AND user_id = ? AND revoked_at IS NULL AND expires_at / 1000 > ?",
+                "SELECT CAST(1 AS BIGINT) FROM api_tokens
+                 WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at / 1000 > $3",
             )
             .bind(id.to_string()),
             ErrorCode::AuthInvalidToken,
@@ -117,14 +112,9 @@ pub(super) async fn still_admitted(
 
 /// Ends one session that is live, and the rights to session hosts that came
 /// from it. `false` where it had ended already.
-async fn end_one(
-    tx: &mut SqliteConnection,
-    id: &str,
-    reason: &str,
-    now: Timestamp,
-) -> Result<bool> {
+async fn end_one(tx: &mut Connection, id: &str, reason: &str, now: Timestamp) -> Result<bool> {
     let done = sqlx::query(
-        "UPDATE sign_in_sessions SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL",
+        "UPDATE sign_in_sessions SET ended_at = $1, end_reason = $2 WHERE id = $3 AND ended_at IS NULL",
     )
     .bind(now.millis())
     .bind(reason)
@@ -136,8 +126,8 @@ async fn end_one(
         return Ok(false);
     }
     sqlx::query(
-        "UPDATE content_cookies SET revoked_at = ?, revoked_cause = 'sign_in_ended'
-         WHERE sign_in_session_id = ? AND revoked_at IS NULL",
+        "UPDATE content_cookies SET revoked_at = $1, revoked_cause = 'sign_in_ended'
+         WHERE sign_in_session_id = $2 AND revoked_at IS NULL",
     )
     .bind(now.millis())
     .bind(id)
@@ -151,7 +141,7 @@ async fn end_one(
 /// device grants that the user approved are denied with them, because whoever
 /// ends sign-ins wants nobody to come back through one.
 pub(super) async fn end_live_sign_ins(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     user: UserId,
     keep: Option<SignInSessionId>,
     reason: &str,
@@ -161,7 +151,7 @@ pub(super) async fn end_live_sign_ins(
 ) -> Result<u32> {
     let live: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM sign_in_sessions
-         WHERE user_id = ? AND ended_at IS NULL AND expires_at / 1000 > ? ORDER BY id",
+         WHERE user_id = $1 AND ended_at IS NULL AND expires_at / 1000 > $2 ORDER BY id",
     )
     .bind(user.to_string())
     .bind(now.seconds())
@@ -188,13 +178,13 @@ pub(super) async fn end_live_sign_ins(
 
 /// Whether a live sign-in session of the user holds the administrator role.
 pub(super) async fn signed_in_as_administrator(
-    reader: &mut SqliteConnection,
+    reader: &mut Connection,
     user: UserId,
     now: Timestamp,
 ) -> Result<bool> {
     let roles: Vec<String> = sqlx::query_scalar(
         "SELECT roles FROM sign_in_sessions
-         WHERE user_id = ? AND ended_at IS NULL AND expires_at / 1000 > ?",
+         WHERE user_id = $1 AND ended_at IS NULL AND expires_at / 1000 > $2",
     )
     .bind(user.to_string())
     .bind(now.seconds())
@@ -210,78 +200,6 @@ pub(super) async fn signed_in_as_administrator(
     Ok(false)
 }
 
-const HOUR: i64 = 3600;
-
-impl ThrottleRule {
-    /// The delay after `count` failures.
-    fn delay(free: u32, max_delay: u64, count: usize) -> i64 {
-        let over = u32::try_from(count).unwrap_or(u32::MAX).checked_sub(free);
-        let delay = over.map_or(0, |n| {
-            1u64.checked_shl(n).unwrap_or(u64::MAX).min(max_delay)
-        });
-        i64::try_from(delay).unwrap_or(i64::MAX)
-    }
-
-    /// Drops the failures that count no more, and those above what the rule
-    /// can tell apart, so that a counter never grows without end.
-    fn keep(self, failures: &mut Vec<Timestamp>, now: Timestamp) {
-        let window = match self {
-            Self::Delay { window, .. } => window,
-            Self::Cap { window, .. } => Some(window),
-        };
-        match (self, window) {
-            (_, Some(window)) => {
-                let window = i64::try_from(window).unwrap_or(i64::MAX);
-                failures.retain(|at| at.seconds().saturating_add(window) > now.seconds());
-            }
-            (
-                Self::Delay {
-                    free, max_delay, ..
-                },
-                None,
-            ) => {
-                let delay = Self::delay(free, max_delay, failures.len());
-                if failures
-                    .last()
-                    .is_some_and(|last| now.seconds() >= last.seconds() + delay + HOUR)
-                {
-                    failures.clear();
-                }
-            }
-            (Self::Cap { .. }, None) => {}
-        }
-        // Twelve doublings reach the longest delay that a key allows.
-        let most = match self {
-            Self::Delay { free, .. } => free as usize + 13,
-            Self::Cap { most, .. } => most as usize,
-        };
-        failures.drain(..failures.len().saturating_sub(most));
-    }
-
-    /// The seconds until the next attempt may be made.
-    fn wait(self, failures: &[Timestamp], now: Timestamp) -> i64 {
-        let left = |at: Timestamp, span: i64| {
-            // A clock that was set back makes nobody wait longer than the rule.
-            (at.seconds() + span - now.seconds()).clamp(0, span)
-        };
-        match self {
-            Self::Delay {
-                free, max_delay, ..
-            } => failures.last().map_or(0, |last| {
-                left(*last, Self::delay(free, max_delay, failures.len()))
-            }),
-            Self::Cap { most, window } => {
-                if failures.len() < most as usize {
-                    0
-                } else {
-                    let window = i64::try_from(window).unwrap_or(i64::MAX);
-                    failures.first().map_or(0, |first| left(*first, window))
-                }
-            }
-        }
-    }
-}
-
 const fn kind_word(kind: ThrottleKind) -> &'static str {
     match kind {
         ThrottleKind::Pair => "pair",
@@ -291,17 +209,18 @@ const fn kind_word(kind: ThrottleKind) -> &'static str {
 }
 
 async fn read_failures(
-    reader: &mut SqliteConnection,
+    reader: &mut Connection,
     counter: &Counter,
     now: Timestamp,
 ) -> Result<Vec<Timestamp>> {
-    let text: Option<String> =
-        sqlx::query_scalar("SELECT failures FROM sign_in_throttle WHERE kind = ? AND subject = ?")
-            .bind(kind_word(counter.kind))
-            .bind(&counter.subject)
-            .fetch_optional(reader)
-            .await
-            .map_err(db)?;
+    let text: Option<String> = sqlx::query_scalar(
+        "SELECT failures FROM sign_in_throttle WHERE kind = $1 AND subject = $2",
+    )
+    .bind(kind_word(counter.kind))
+    .bind(&counter.subject)
+    .fetch_optional(reader)
+    .await
+    .map_err(db)?;
     let mut failures: Vec<i64> = match text {
         Some(text) => serde_json::from_str(&text).map_err(unavailable)?,
         None => Vec::new(),
@@ -313,13 +232,13 @@ async fn read_failures(
 }
 
 async fn write_failures(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     counter: &Counter,
     failures: &[Timestamp],
 ) -> Result<()> {
     let failures: Vec<i64> = failures.iter().map(|at| at.millis()).collect();
     sqlx::query(
-        "INSERT INTO sign_in_throttle (kind, subject, failures) VALUES (?, ?, ?)
+        "INSERT INTO sign_in_throttle (kind, subject, failures) VALUES ($1, $2, $3)
          ON CONFLICT (kind, subject) DO UPDATE SET failures = excluded.failures",
     )
     .bind(kind_word(counter.kind))
@@ -331,7 +250,7 @@ async fn write_failures(
     .map_err(db)
 }
 
-fn step(row: &SqliteRow) -> Result<FlowStep> {
+fn step(row: &Record) -> Result<FlowStep> {
     let user: Option<&str> = get(row, "user_id")?;
     Ok(FlowStep {
         id_hash: hash(get(row, "id_hash")?)?,
@@ -345,11 +264,11 @@ fn step(row: &SqliteRow) -> Result<FlowStep> {
     })
 }
 
-async fn add_step(tx: &mut SqliteConnection, step: &FlowStep) -> Result<()> {
+async fn add_step(tx: &mut Connection, step: &FlowStep) -> Result<()> {
     sqlx::query(
         "INSERT INTO flow_steps (id_hash, kind, user_id, source_address, created_at,
              expires_at, used_at, \"values\")
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(step.id_hash.to_hex())
     .bind(match step.kind {
@@ -376,13 +295,13 @@ const VERIFIER: &str = "verifier";
 /// Uses a step inside a transaction, and gives it as it was. `None` where it
 /// is used, over or unknown.
 pub(super) async fn use_step_in(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     id_hash: SecretHash,
     now: Timestamp,
 ) -> Result<Option<FlowStep>> {
     let row = sqlx::query(
-        "SELECT * FROM flow_steps WHERE id_hash = ? AND used_at IS NULL
-             AND expires_at / 1000 > ?",
+        "SELECT * FROM flow_steps WHERE id_hash = $1 AND used_at IS NULL
+             AND expires_at / 1000 > $2",
     )
     .bind(id_hash.to_hex())
     .bind(now.seconds())
@@ -397,8 +316,8 @@ pub(super) async fn use_step_in(
         values.remove(VERIFIER);
     }
     let used = sqlx::query(
-        "UPDATE flow_steps SET used_at = ?, \"values\" = ?
-         WHERE id_hash = ? AND used_at IS NULL",
+        "UPDATE flow_steps SET used_at = $1, \"values\" = $2
+         WHERE id_hash = $3 AND used_at IS NULL",
     )
     .bind(now.millis())
     .bind(to_json(&left)?)
@@ -413,7 +332,7 @@ pub(super) async fn use_step_in(
 /// Judges again what a person signed in with, and keeps the name that a
 /// provider proposed in place of the one before.
 async fn still_linked(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     session: &SignInSession,
     with: &SignedInWith,
 ) -> Result<()> {
@@ -421,7 +340,7 @@ async fn still_linked(
     let (done, refusal) = match with {
         SignedInWith::Password(identity, checked) => (
             sqlx::query(
-                "SELECT 1 FROM login_identities WHERE id = ? AND user_id = ? AND password_hash = ?
+                "SELECT 1 FROM login_identities WHERE id = $1 AND user_id = $2 AND password_hash = $3
                      AND one_time_expires_at IS NULL",
             )
             .bind(identity.to_string())
@@ -439,8 +358,8 @@ async fn still_linked(
             ..
         } => (
             sqlx::query(
-                "UPDATE login_identities SET posix_name_proposals = ?
-                 WHERE method = ? AND account_key = ? AND user_id = ?",
+                "UPDATE login_identities SET posix_name_proposals = $1
+                 WHERE method = $2 AND account_key = $3 AND user_id = $4",
             )
             .bind(to_json(&posix_name.iter().collect::<Vec<_>>())?)
             .bind(session.method.as_str())
@@ -457,7 +376,7 @@ async fn still_linked(
     done.then_some(()).ok_or_else(|| Error::of(refusal))
 }
 
-impl SignIns for SqliteStore {
+impl SignIns for Engine {
     fn create_sign_in(
         &self,
         new: NewSignIn,
@@ -501,7 +420,7 @@ impl SignIns for SqliteStore {
             if let Some(previous) = new.previous {
                 let row = sqlx::query(
                     "SELECT id, user_id FROM sign_in_sessions
-                     WHERE id_hash = ? AND ended_at IS NULL AND expires_at / 1000 > ?",
+                     WHERE id_hash = $1 AND ended_at IS NULL AND expires_at / 1000 > $2",
                 )
                 .bind(previous.to_hex())
                 .bind(now.seconds())
@@ -524,7 +443,7 @@ impl SignIns for SqliteStore {
 
             let live: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM sign_in_sessions
-                 WHERE user_id = ? AND ended_at IS NULL AND expires_at / 1000 > ?
+                 WHERE user_id = $1 AND ended_at IS NULL AND expires_at / 1000 > $2
                  ORDER BY last_active_at, id",
             )
             .bind(session.user_id.to_string())
@@ -542,7 +461,7 @@ impl SignIns for SqliteStore {
             sqlx::query(
                 "INSERT INTO sign_in_sessions (id, id_hash, user_id, method, created_at, auth_time,
                      last_active_at, expires_at, proposed_uid, proposed_gid, groups, roles)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
             )
             .bind(session.id.to_string())
             .bind(new.id_hash.to_hex())
@@ -552,14 +471,14 @@ impl SignIns for SqliteStore {
             .bind(session.auth_time.millis())
             .bind(session.last_active_at.millis())
             .bind(session.expires_at.millis())
-            .bind(uid)
-            .bind(gid)
+            .bind(uid.map(i64::from))
+            .bind(gid.map(i64::from))
             .bind(&groups)
             .bind(to_json(&session.roles)?)
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-            sqlx::query("UPDATE users SET external_groups = ?, groups_at = ? WHERE id = ?")
+            sqlx::query("UPDATE users SET external_groups = $1, groups_at = $2 WHERE id = $3")
                 .bind(&groups)
                 .bind(now.millis())
                 .bind(session.user_id.to_string())
@@ -577,8 +496,8 @@ impl SignIns for SqliteStore {
             let groups = to_json(&session.groups)?;
             let live = sqlx::query(
                 "UPDATE sign_in_sessions
-                 SET groups = ?, auth_time = ?, last_active_at = ?, expires_at = ?
-                 WHERE id = ? AND ended_at IS NULL",
+                 SET groups = $1, auth_time = $2, last_active_at = $3, expires_at = $4
+                 WHERE id = $5 AND ended_at IS NULL",
             )
             .bind(&groups)
             .bind(session.auth_time.millis())
@@ -590,8 +509,8 @@ impl SignIns for SqliteStore {
             .map_err(db)?;
             if live.rows_affected() == 1 {
                 sqlx::query(
-                    "UPDATE users SET external_groups = ?1, groups_at = ?2
-                     WHERE id = ?3 AND external_groups <> ?1",
+                    "UPDATE users SET external_groups = $1, groups_at = $2
+                     WHERE id = $3 AND external_groups <> $1",
                 )
                 .bind(&groups)
                 .bind(now.millis())
@@ -606,8 +525,8 @@ impl SignIns for SqliteStore {
 
     fn sign_in(&self, id_hash: SecretHash) -> BoxFuture<'_, Result<Option<(SignInSession, User)>>> {
         Box::pin(async move {
-            let mut reader = self.readers.begin().await.map_err(db)?;
-            let row = sqlx::query("SELECT * FROM sign_in_sessions WHERE id_hash = ?")
+            let mut reader = self.snapshot().await?;
+            let row = sqlx::query("SELECT * FROM sign_in_sessions WHERE id_hash = $1")
                 .bind(id_hash.to_hex())
                 .fetch_optional(&mut *reader)
                 .await
@@ -627,17 +546,14 @@ impl SignIns for SqliteStore {
         expires_at: Timestamp,
     ) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            sqlx::query(
-                "UPDATE sign_in_sessions SET last_active_at = ?1, expires_at = ?2
-                 WHERE id = ?3 AND ended_at IS NULL AND last_active_at < ?1",
+            let one = sqlx::query(
+                "UPDATE sign_in_sessions SET last_active_at = $1, expires_at = $2
+                 WHERE id = $3 AND ended_at IS NULL AND last_active_at < $1",
             )
             .bind(last_active_at.millis())
             .bind(expires_at.millis())
-            .bind(id.to_string())
-            .execute(&self.writer)
-            .await
-            .map(drop)
-            .map_err(db)
+            .bind(id.to_string());
+            self.change_one(one).await
         })
     }
 
@@ -651,13 +567,14 @@ impl SignIns for SqliteStore {
     ) -> BoxFuture<'_, Result<Option<bool>>> {
         Box::pin(async move {
             let mut tx = self.begin().await?;
-            let own: Option<i64> =
-                sqlx::query_scalar("SELECT 1 FROM sign_in_sessions WHERE id = ? AND user_id = ?")
-                    .bind(id.to_string())
-                    .bind(user.to_string())
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(db)?;
+            let own: Option<i64> = sqlx::query_scalar(
+                "SELECT CAST(1 AS BIGINT) FROM sign_in_sessions WHERE id = $1 AND user_id = $2",
+            )
+            .bind(id.to_string())
+            .bind(user.to_string())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
             if own.is_none() {
                 return Ok(None);
             }
@@ -700,15 +617,15 @@ impl SignIns for SqliteStore {
         Box::pin(async move {
             sqlx::query(
                 "SELECT * FROM sign_in_sessions
-                 WHERE user_id = ?1 AND ended_at IS NULL AND expires_at / 1000 > ?2
-                   AND (?3 IS NULL OR id < ?3)
-                 ORDER BY id DESC LIMIT ?4",
+                 WHERE user_id = $1 AND ended_at IS NULL AND expires_at / 1000 > $2
+                   AND ($3 IS NULL OR id < $3)
+                 ORDER BY id DESC LIMIT $4",
             )
             .bind(user.to_string())
             .bind(now.seconds())
             .bind(page.after.map(|id| id.to_string()))
-            .bind(page.limit)
-            .fetch_all(&self.readers)
+            .bind(i64::from(page.limit))
+            .fetch_all(&self.readers())
             .await
             .map_err(db)?
             .iter()
@@ -720,16 +637,15 @@ impl SignIns for SqliteStore {
     fn recompute_sign_in_ends(&self, idle: Duration, max: Duration) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let millis = |span: Duration| i64::try_from(span.as_millis()).unwrap_or(i64::MAX / 4);
-            sqlx::query(
-                "UPDATE sign_in_sessions SET expires_at = MIN(last_active_at + ?, created_at + ?)
+            let one = sqlx::query(
+                "UPDATE sign_in_sessions SET expires_at =
+                     CASE WHEN last_active_at + $1 < created_at + $2 THEN last_active_at + $1
+                          ELSE created_at + $2 END
                  WHERE ended_at IS NULL",
             )
             .bind(millis(idle))
-            .bind(millis(max))
-            .execute(&self.writer)
-            .await
-            .map(drop)
-            .map_err(db)
+            .bind(millis(max));
+            self.change_one(one).await
         })
     }
 
@@ -785,20 +701,18 @@ impl SignIns for SqliteStore {
 
     fn clear_failures(&self, kind: ThrottleKind, subject: String) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            sqlx::query("DELETE FROM sign_in_throttle WHERE kind = ? AND subject = ?")
+            let one = sqlx::query("DELETE FROM sign_in_throttle WHERE kind = $1 AND subject = $2")
                 .bind(kind_word(kind))
-                .bind(subject)
-                .execute(&self.writer)
-                .await
-                .map(drop)
-                .map_err(db)
+                .bind(subject);
+            self.change_one(one).await
         })
     }
 
     fn create_step(&self, step: FlowStep) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            let mut writer = self.writer.acquire().await.map_err(db)?;
-            add_step(&mut writer, &step).await
+            let mut tx = self.begin().await?;
+            add_step(&mut tx, &step).await?;
+            tx.commit().await.map_err(db)
         })
     }
 
@@ -808,8 +722,8 @@ impl SignIns for SqliteStore {
             let now = step.created_at.seconds();
             let live: Vec<i64> = sqlx::query_scalar(
                 "SELECT expires_at / 1000 FROM flow_steps
-                 WHERE kind = 'oidc' AND source_address = ? AND used_at IS NULL
-                   AND expires_at / 1000 > ? ORDER BY expires_at",
+                 WHERE kind = 'oidc' AND source_address = $1 AND used_at IS NULL
+                   AND expires_at / 1000 > $2 ORDER BY expires_at",
             )
             .bind(&step.source_address)
             .bind(now)
@@ -835,8 +749,8 @@ impl SignIns for SqliteStore {
         Box::pin(async move {
             let mut tx = self.begin().await?;
             let same: Option<i64> = sqlx::query_scalar(
-                "SELECT 1 FROM login_identities
-                 WHERE id = ? AND password_hash = ? AND one_time_expires_at IS NOT NULL",
+                "SELECT CAST(1 AS BIGINT) FROM login_identities
+                 WHERE id = $1 AND password_hash = $2 AND one_time_expires_at IS NOT NULL",
             )
             .bind(identity.to_string())
             .bind(checked)
@@ -849,7 +763,7 @@ impl SignIns for SqliteStore {
             // Only the newest change step of a user works (SIGN-02).
             sqlx::query(
                 "DELETE FROM flow_steps
-                 WHERE kind = 'password_change' AND user_id = ? AND used_at IS NULL",
+                 WHERE kind = 'password_change' AND user_id = $1 AND used_at IS NULL",
             )
             .bind(step.user_id.map(|id| id.to_string()))
             .execute(&mut *tx)
@@ -863,9 +777,9 @@ impl SignIns for SqliteStore {
 
     fn step(&self, id_hash: SecretHash) -> BoxFuture<'_, Result<Option<FlowStep>>> {
         Box::pin(async move {
-            sqlx::query("SELECT * FROM flow_steps WHERE id_hash = ?")
+            sqlx::query("SELECT * FROM flow_steps WHERE id_hash = $1")
                 .bind(id_hash.to_hex())
-                .fetch_optional(&self.readers)
+                .fetch_optional(&self.readers())
                 .await
                 .map_err(db)?
                 .as_ref()
@@ -889,13 +803,10 @@ impl SignIns for SqliteStore {
 
     fn note_step(&self, id_hash: SecretHash, values: Value) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            sqlx::query("UPDATE flow_steps SET \"values\" = ? WHERE id_hash = ?")
+            let one = sqlx::query("UPDATE flow_steps SET \"values\" = $1 WHERE id_hash = $2")
                 .bind(to_json(&values)?)
-                .bind(id_hash.to_hex())
-                .execute(&self.writer)
-                .await
-                .map(drop)
-                .map_err(db)
+                .bind(id_hash.to_hex());
+            self.change_one(one).await
         })
     }
 }
@@ -909,61 +820,9 @@ mod tests {
     use openseat_studio_types::secret::Secret;
     use std::time::Duration;
 
-    const PAIR: ThrottleRule = ThrottleRule::Delay {
-        free: 5,
-        max_delay: 300,
-        window: None,
-    };
-
-    fn at(second: i64) -> Timestamp {
-        Timestamp::from_millis(second * 1000)
-    }
-
-    /// The numbers that SIGN-11 gives for the default keys.
-    #[test]
-    fn the_delay_doubles_from_the_fifth_failure_to_its_cap() {
-        for (count, delay) in [(4, 0), (5, 1), (6, 2), (13, 256), (14, 300), (900, 300)] {
-            assert_eq!(ThrottleRule::delay(5, 300, count), delay, "{count}");
-        }
-    }
-
-    /// One pair can make at most 24 attempts in the first hour, 14 of them
-    /// in the first 511 seconds, and 12 an hour after that.
-    #[test]
-    fn a_guesser_who_never_waits_too_long_gets_24_attempts_in_an_hour() {
-        let mut failures = Vec::new();
-        let mut made = Vec::new();
-        for second in 0..7200 {
-            PAIR.keep(&mut failures, at(second));
-            while PAIR.wait(&failures, at(second)) == 0 {
-                failures.push(at(second));
-                made.push(second);
-            }
-        }
-        let within = |from, to| made.iter().filter(|s| (from..to).contains(*s)).count();
-        assert_eq!(within(0, 512), 14);
-        assert_eq!(within(0, 3600), 24);
-        assert_eq!(within(3600, 7200), 12);
-        assert!(failures.len() <= 19);
-    }
-
-    #[test]
-    fn a_pair_is_forgotten_an_hour_after_its_last_delay() {
-        let mut failures = vec![at(0); 6];
-        PAIR.keep(&mut failures, at(3601));
-        assert_eq!(failures.len(), 6);
-        PAIR.keep(&mut failures, at(3602));
-        assert!(failures.is_empty());
-    }
-
-    #[test]
-    fn a_clock_that_was_set_back_adds_no_wait() {
-        assert_eq!(PAIR.wait(&[at(10_000); 5], at(0)), 1);
-    }
-
     const USER: &str = "01900000-0000-7000-8000-000000000001";
 
-    async fn with_user(dir: &Dir) -> SqliteStore {
+    async fn with_user(dir: &Dir) -> Engine {
         let store = dir.open().await.unwrap();
         let sql = format!(
             "INSERT INTO users (id, name, created_at, row_version) VALUES ('{USER}', 'ana', 0, 1);
@@ -1010,7 +869,7 @@ mod tests {
     /// at the provider.
     #[tokio::test]
     async fn an_account_that_was_unlinked_meanwhile_does_not_sign_in() {
-        let dir = Dir::new();
+        let Some(dir) = Dir::ready() else { return };
         let store = with_user(&dir).await;
         let user = UserId::parse(USER).unwrap();
         for name in [Some("ana"), None] {
@@ -1035,7 +894,7 @@ mod tests {
     /// The verifier of a flow is gone from the row as soon as it was used.
     #[tokio::test]
     async fn a_used_flow_keeps_no_verifier() {
-        let dir = Dir::new();
+        let Some(dir) = Dir::ready() else { return };
         let store = with_user(&dir).await;
         let id_hash = Secret::random().unwrap().hash();
         let step = FlowStep {
@@ -1052,7 +911,7 @@ mod tests {
         let used = store.use_step(id_hash, NOW).await.unwrap().unwrap();
         assert_eq!(used.values[VERIFIER], "sealed");
         let left: String = sqlx::query_scalar("SELECT \"values\" FROM flow_steps")
-            .fetch_one(&store.writer)
+            .fetch_one(&store.writer())
             .await
             .unwrap();
         assert_eq!(left, "{\"state\":\"s\"}");
@@ -1063,7 +922,7 @@ mod tests {
     /// does its user.
     #[tokio::test]
     async fn an_ended_sign_in_follows_no_proxy() {
-        let dir = Dir::new();
+        let Some(dir) = Dir::ready() else { return };
         let store = with_user(&dir).await;
         let mut session = store
             .create_sign_in(external("i|s-1", None), vec![], NOW)

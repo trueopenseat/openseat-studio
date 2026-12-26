@@ -293,12 +293,3 @@ CREATE TABLE audit_events (
     detail TEXT NOT NULL
 );
 CREATE INDEX audit_events_time ON audit_events (created_at);
-
--- Events are added and never changed, but for the cleanup of the retention.
-CREATE TRIGGER audit_events_no_update BEFORE UPDATE ON audit_events
-WHEN (SELECT cleanup FROM audit_seq) = 0
-BEGIN SELECT RAISE(ABORT, 'audit events are append-only'); END;
-
-CREATE TRIGGER audit_events_no_delete BEFORE DELETE ON audit_events
-WHEN (SELECT cleanup FROM audit_seq) = 0
-BEGIN SELECT RAISE(ABORT, 'audit events are append-only'); END;

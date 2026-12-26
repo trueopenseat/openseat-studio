@@ -1,7 +1,9 @@
 //! Sessions, objects, history, start-up tails and findings.
 
+use super::common::number;
+use super::dialect::session_type_is;
 use super::sign_ins::still_admitted;
-use super::{SqliteStore, db, finish, idempotency};
+use super::{Connection, Database, Engine, Record, db, finish, idempotency};
 use crate::model::{
     ContentCookie, Finding, IntentChange, LiveObjects, NewSession, ObjectChange, Page,
     SessionChange, SessionFilter, SessionObject, StartupLog, Step,
@@ -19,8 +21,7 @@ use openseat_studio_types::session::{
 use openseat_studio_types::{Handle, Timestamp};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{QueryBuilder, Row, Sqlite};
+use sqlx::{QueryBuilder, Row};
 use std::collections::HashMap;
 use std::sync::PoisonError;
 
@@ -35,18 +36,18 @@ const OBJECT: &str =
     "SELECT session_id, generation, backend, object_name, nonce, start_mark, needs,
      status, identity, created_at, removed_at FROM session_objects WHERE ";
 
-fn get<'r, T>(row: &'r SqliteRow, name: &str) -> Result<T>
+fn get<'r, T>(row: &'r Record, name: &str) -> Result<T>
 where
-    T: sqlx::Decode<'r, Sqlite> + sqlx::Type<Sqlite>,
+    T: sqlx::Decode<'r, Database> + sqlx::Type<Database>,
 {
     row.try_get(name).map_err(db)
 }
 
-fn time(row: &SqliteRow, name: &str) -> Result<Timestamp> {
+fn time(row: &Record, name: &str) -> Result<Timestamp> {
     get(row, name).map(Timestamp::from_millis)
 }
 
-fn maybe_time(row: &SqliteRow, name: &str) -> Result<Option<Timestamp>> {
+fn maybe_time(row: &Record, name: &str) -> Result<Option<Timestamp>> {
     Ok(get::<Option<i64>>(row, name)?.map(Timestamp::from_millis))
 }
 
@@ -71,18 +72,18 @@ fn known<T>(found: Option<T>) -> Result<T> {
     found.ok_or_else(|| unavailable("a stored word is not known"))
 }
 
-pub(super) fn session_of(row: &SqliteRow) -> Result<Session> {
+pub(super) fn session_of(row: &Record) -> Result<Session> {
     Ok(Session {
         id: SessionId::parse(get(row, "id")?).map_err(unavailable)?,
         handle: Handle::parse(get(row, "handle")?).map_err(unavailable)?,
         spec: from_json(get(row, "spec")?)?,
         state: known(SessionState::from_word(get(row, "state")?))?,
         reason: from_json(get(row, "state_reason")?)?,
-        generation: get(row, "generation")?,
+        generation: number(row, "generation")?,
         intent: known(Intent::from_word(get(row, "intent")?))?,
         intent_at: maybe_time(row, "intent_at")?,
         intent_actor: from_maybe_json(get(row, "intent_actor")?)?,
-        intent_attempts: get(row, "intent_attempts")?,
+        intent_attempts: number(row, "intent_attempts")?,
         intent_last_error: from_maybe_json(get(row, "intent_last_error")?)?,
         created_at: time(row, "created_at")?,
         state_changed_at: time(row, "state_changed_at")?,
@@ -90,10 +91,10 @@ pub(super) fn session_of(row: &SqliteRow) -> Result<Session> {
     })
 }
 
-fn object_of(row: &SqliteRow) -> Result<SessionObject> {
+fn object_of(row: &Record) -> Result<SessionObject> {
     Ok(SessionObject {
         session_id: SessionId::parse(get(row, "session_id")?).map_err(unavailable)?,
-        generation: get(row, "generation")?,
+        generation: number(row, "generation")?,
         backend: get(row, "backend")?,
         object_name: ObjectName::parse(get(row, "object_name")?).map_err(unavailable)?,
         nonce: get(row, "nonce")?,
@@ -109,7 +110,7 @@ fn object_of(row: &SqliteRow) -> Result<SessionObject> {
     })
 }
 
-fn event_of(row: &SqliteRow) -> Result<SessionEvent> {
+fn event_of(row: &Record) -> Result<SessionEvent> {
     let state = |name| -> Result<Option<SessionState>> {
         let word: Option<&str> = get(row, name)?;
         word.map(|w| known(SessionState::from_word(w))).transpose()
@@ -126,29 +127,29 @@ fn event_of(row: &SqliteRow) -> Result<SessionEvent> {
             kind: known(LifecycleActor::from_word(get(row, "actor_kind")?))?,
             id: actor.map(UserId::parse).transpose().map_err(unavailable)?,
         },
-        generation: get(row, "generation")?,
+        generation: number(row, "generation")?,
     })
 }
 
-fn finding_of(row: &SqliteRow) -> Result<Finding> {
+fn finding_of(row: &Record) -> Result<Finding> {
     Ok(Finding {
         key: get(row, "finding_key")?,
         class: get(row, "class")?,
         first_seen_at: time(row, "first_seen_at")?,
         last_seen_at: time(row, "last_seen_at")?,
-        listings_seen: get(row, "listings_seen")?,
+        listings_seen: number(row, "listings_seen")?,
         removing_since: maybe_time(row, "removing_since")?,
     })
 }
 
-async fn insert_object(tx: &mut SqliteConnection, object: &SessionObject) -> Result<()> {
+async fn insert_object(tx: &mut Connection, object: &SessionObject) -> Result<()> {
     sqlx::query(
         "INSERT INTO session_objects (session_id, generation, backend, object_name, nonce,
              start_mark, needs, status, identity, created_at, removed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(object.session_id.to_string())
-    .bind(object.generation)
+    .bind(i64::from(object.generation))
     .bind(&object.backend)
     .bind(object.object_name.as_str())
     .bind(&object.nonce)
@@ -164,11 +165,11 @@ async fn insert_object(tx: &mut SqliteConnection, object: &SessionObject) -> Res
     .map_err(db)
 }
 
-async fn insert_event(tx: &mut SqliteConnection, event: &SessionEvent) -> Result<()> {
+async fn insert_event(tx: &mut Connection, event: &SessionEvent) -> Result<()> {
     sqlx::query(
         "INSERT INTO session_events (id, session_id, at, from_state, to_state, reason, actor_kind,
              actor, generation)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(event.id.to_string())
     .bind(event.session_id.to_string())
@@ -178,7 +179,7 @@ async fn insert_event(tx: &mut SqliteConnection, event: &SessionEvent) -> Result
     .bind(event.reason.as_str())
     .bind(event.actor.kind.as_str())
     .bind(event.actor.id.map(|id| id.to_string()))
-    .bind(event.generation)
+    .bind(i64::from(event.generation))
     .execute(tx)
     .await
     .map(drop)
@@ -189,18 +190,18 @@ async fn insert_event(tx: &mut SqliteConnection, event: &SessionEvent) -> Result
 /// identity that are recorded stay: an object row names one incarnation for
 /// ever.
 async fn update_object(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     session: SessionId,
     change: &ObjectChange,
     now: Timestamp,
 ) -> Result<()> {
     let removed = change.status == Some(ObjectRowStatus::Removed);
     sqlx::query(
-        "UPDATE session_objects SET nonce = COALESCE(nonce, ?),
-             start_mark = COALESCE(start_mark, ?), needs = COALESCE(?, needs),
-             status = COALESCE(?, status), identity = COALESCE(identity, ?),
-             removed_at = COALESCE(removed_at, ?)
-         WHERE session_id = ? AND generation = ?",
+        "UPDATE session_objects SET nonce = COALESCE(nonce, $1),
+             start_mark = COALESCE(start_mark, $2), needs = COALESCE($3, needs),
+             status = COALESCE($4, status), identity = COALESCE(identity, $5),
+             removed_at = COALESCE(removed_at, $6)
+         WHERE session_id = $7 AND generation = $8",
     )
     .bind(&change.nonce)
     .bind(change.start_mark.as_ref().map(StartMark::as_str))
@@ -209,7 +210,7 @@ async fn update_object(
     .bind(maybe_json(change.identity.as_ref())?)
     .bind(removed.then_some(now.millis()))
     .bind(session.to_string())
-    .bind(change.generation)
+    .bind(i64::from(change.generation))
     .execute(tx)
     .await
     .map(drop)
@@ -218,15 +219,15 @@ async fn update_object(
 
 /// Marks every object row of a session that is not removed.
 async fn mark_objects(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     session: SessionId,
     status: ObjectRowStatus,
     now: Timestamp,
 ) -> Result<()> {
     let removed = status == ObjectRowStatus::Removed;
     sqlx::query(
-        "UPDATE session_objects SET status = ?, removed_at = ?
-         WHERE session_id = ? AND status <> 'removed'",
+        "UPDATE session_objects SET status = $1, removed_at = $2
+         WHERE session_id = $3 AND status <> 'removed'",
     )
     .bind(status.as_str())
     .bind(removed.then_some(now.millis()))
@@ -237,8 +238,8 @@ async fn mark_objects(
     .map_err(db)
 }
 
-async fn delete_tails(tx: &mut SqliteConnection, session: SessionId, below: i64) -> Result<()> {
-    sqlx::query("DELETE FROM session_startup_log WHERE session_id = ? AND generation < ?")
+async fn delete_tails(tx: &mut Connection, session: SessionId, below: i64) -> Result<()> {
+    sqlx::query("DELETE FROM session_startup_log WHERE session_id = $1 AND generation < $2")
         .bind(session.to_string())
         .bind(below)
         .execute(tx)
@@ -262,7 +263,7 @@ const fn intent_after(t: Transition) -> Option<Intent> {
 /// Moves the record, and the rows that the transition means, as
 /// [`SessionChange`] says.
 async fn transition(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     session: &mut Session,
     t: Transition,
     reason: StateReason,
@@ -355,7 +356,7 @@ fn step_aside(session: &mut Session, change: &SessionChange) -> Result<()> {
 /// Makes one change inside a transaction. `None` where the version is another
 /// one; then nothing is written.
 async fn change_in(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     change: SessionChange,
     now: Timestamp,
 ) -> Result<Option<Session>> {
@@ -378,12 +379,13 @@ async fn change_in(
     if resumed {
         // Disabling leaves a stopped session as it is, so its version does
         // not show that the owner was disabled in the meantime.
-        let disabled: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM users WHERE id = ? AND disabled_at IS NOT NULL")
-                .bind(session.spec.owner.to_string())
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db)?;
+        let disabled: Option<i64> = sqlx::query_scalar(
+            "SELECT CAST(1 AS BIGINT) FROM users WHERE id = $1 AND disabled_at IS NOT NULL",
+        )
+        .bind(session.spec.owner.to_string())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
         if disabled.is_some() {
             return Err(Error::of(ErrorCode::AccessDenied));
         }
@@ -402,8 +404,8 @@ async fn change_in(
     }
     if let Some(cause) = &change.end_content_access {
         sqlx::query(
-            "UPDATE content_cookies SET revoked_at = ?, revoked_cause = ?
-                 WHERE session_id = ? AND revoked_at IS NULL",
+            "UPDATE content_cookies SET revoked_at = $1, revoked_cause = $2
+                 WHERE session_id = $3 AND revoked_at IS NULL",
         )
         .bind(now.millis())
         .bind(cause)
@@ -417,18 +419,18 @@ async fn change_in(
     }
     session.row_version += 1;
     sqlx::query(
-        "UPDATE sessions SET state = ?, state_reason = ?, generation = ?, intent = ?,
-                 intent_at = ?, intent_actor = ?, intent_attempts = ?, intent_last_error = ?,
-                 state_changed_at = ?, row_version = ?
-             WHERE id = ?",
+        "UPDATE sessions SET state = $1, state_reason = $2, generation = $3, intent = $4,
+                 intent_at = $5, intent_actor = $6, intent_attempts = $7, intent_last_error = $8,
+                 state_changed_at = $9, row_version = $10
+             WHERE id = $11",
     )
     .bind(session.state.as_str())
     .bind(json(&session.reason)?)
-    .bind(session.generation)
+    .bind(i64::from(session.generation))
     .bind(session.intent.as_str())
     .bind(session.intent_at.map(Timestamp::millis))
     .bind(maybe_json(session.intent_actor.as_ref())?)
-    .bind(session.intent_attempts)
+    .bind(i64::from(session.intent_attempts))
     .bind(maybe_json(session.intent_last_error.as_ref())?)
     .bind(session.state_changed_at.millis())
     .bind(session.row_version)
@@ -460,7 +462,7 @@ async fn change_in(
 /// It asks for no lease, because a command on the server host does this
 /// beside the server; the server's own changes see another `row_version`.
 pub(super) async fn end_sessions_of(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     user: UserId,
     actor: Actor,
     now: Timestamp,
@@ -533,13 +535,14 @@ pub(super) async fn end_sessions_of(
 }
 
 /// Whether a user was disabled or deleted.
-async fn owner_is_gone(tx: &mut SqliteConnection, owner: UserId) -> Result<bool> {
-    let active: Option<i64> =
-        sqlx::query_scalar("SELECT 1 FROM users WHERE id = ? AND disabled_at IS NULL")
-            .bind(owner.to_string())
-            .fetch_optional(tx)
-            .await
-            .map_err(db)?;
+async fn owner_is_gone(tx: &mut Connection, owner: UserId) -> Result<bool> {
+    let active: Option<i64> = sqlx::query_scalar(
+        "SELECT CAST(1 AS BIGINT) FROM users WHERE id = $1 AND disabled_at IS NULL",
+    )
+    .bind(owner.to_string())
+    .fetch_optional(tx)
+    .await
+    .map_err(db)?;
     Ok(active.is_none())
 }
 
@@ -578,14 +581,14 @@ fn policy_stop(session: &Session) -> (SessionChange, NewAuditEvent) {
     (stop, event)
 }
 
-impl SqliteStore {
+impl Engine {
     async fn one_session(&self, by: &'static str, value: String) -> Result<Option<Session>> {
         QueryBuilder::new(SESSION)
             .push(by)
             .push(" = ")
             .push_bind(value)
             .build()
-            .fetch_optional(&self.readers)
+            .fetch_optional(&self.readers())
             .await
             .map_err(db)?
             .as_ref()
@@ -641,7 +644,7 @@ impl SqliteStore {
         if let Some(cap) = cap {
             let active: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM sessions
-                 WHERE owner_id = ? AND state NOT IN ('stopped', 'deleted')",
+                 WHERE owner_id = $1 AND state NOT IN ('stopped', 'deleted')",
             )
             .bind(s.spec.owner.to_string())
             .fetch_one(&mut *tx)
@@ -655,7 +658,7 @@ impl SqliteStore {
             "INSERT INTO sessions (id, owner_id, spec, backend, handle, state, state_reason,
                  generation, intent, intent_at, intent_actor, intent_attempts, created_at,
                  state_changed_at, row_version)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(s.id.to_string())
         .bind(s.spec.owner.to_string())
@@ -664,11 +667,11 @@ impl SqliteStore {
         .bind(s.handle.as_str())
         .bind(s.state.as_str())
         .bind(json(&s.reason)?)
-        .bind(s.generation)
+        .bind(i64::from(s.generation))
         .bind(s.intent.as_str())
         .bind(s.intent_at.map(Timestamp::millis))
         .bind(maybe_json(s.intent_actor.as_ref())?)
-        .bind(s.intent_attempts)
+        .bind(i64::from(s.intent_attempts))
         .bind(s.created_at.millis())
         .bind(s.state_changed_at.millis())
         .bind(s.row_version)
@@ -701,9 +704,7 @@ impl SqliteStore {
                 query.push(" AND backend = ").push_bind(backend.clone());
             }
             if let Some(name) = &filter.session_type {
-                query
-                    .push(" AND json_extract(spec, '$.session_type') = ")
-                    .push_bind(name.clone());
+                session_type_is(&mut query, name);
             }
             if !filter.states.is_empty() {
                 query.push(" AND state IN (");
@@ -721,7 +722,7 @@ impl SqliteStore {
             query
                 .push(" ORDER BY id DESC LIMIT ")
                 .push_bind(i64::try_from(wanted).unwrap_or(i64::MAX));
-            let rows = query.build().fetch_all(&self.readers).await.map_err(db)?;
+            let rows = query.build().fetch_all(&self.readers()).await.map_err(db)?;
             found.extend(
                 rows.iter()
                     .filter_map(|row| self.readable(row, "id", session_of)),
@@ -738,9 +739,9 @@ impl SqliteStore {
     /// server looks at its sessions every few seconds.
     fn readable<T>(
         &self,
-        row: &SqliteRow,
+        row: &Record,
         column: &str,
-        read: impl Fn(&SqliteRow) -> Result<T>,
+        read: impl Fn(&Record) -> Result<T>,
     ) -> Option<T> {
         // An object row that is broken does not hide its session in a list.
         let id: String = row.try_get(column).unwrap_or_default();
@@ -766,7 +767,7 @@ impl SqliteStore {
 
     async fn unremoved(&self, backend: String) -> Result<LiveObjects> {
         // Both queries see one state of the store.
-        let mut tx = self.readers.begin().await.map_err(db)?;
+        let mut tx = self.snapshot().await?;
         let sessions = QueryBuilder::new(SESSION)
             .push("id IN (SELECT session_id FROM session_objects WHERE status <> 'removed' AND backend = ")
             .push_bind(&backend)
@@ -804,7 +805,7 @@ impl SqliteStore {
     }
 }
 
-impl Sessions for SqliteStore {
+impl Sessions for Engine {
     fn create_session(
         &self,
         new: NewSession,
@@ -840,10 +841,10 @@ impl Sessions for SqliteStore {
             let rows = sqlx::query(
                 "SELECT id, session_id, at, from_state, to_state, reason, actor_kind, actor,
                      generation
-                 FROM session_events WHERE session_id = ? ORDER BY rowid",
+                 FROM session_events WHERE session_id = $1 ORDER BY rowid",
             )
             .bind(id.to_string())
-            .fetch_all(&self.readers)
+            .fetch_all(&self.readers())
             .await
             .map_err(db)?;
             rows.iter().map(event_of).collect()
@@ -859,9 +860,9 @@ impl Sessions for SqliteStore {
                 .push("session_id = ")
                 .push_bind(session.to_string())
                 .push(" AND generation = ")
-                .push_bind(generation)
+                .push_bind(i64::from(generation))
                 .build()
-                .fetch_optional(&self.readers)
+                .fetch_optional(&self.readers())
                 .await
                 .map_err(db)?
                 .as_ref()
@@ -876,7 +877,7 @@ impl Sessions for SqliteStore {
                 .push_bind(session.to_string())
                 .push(" ORDER BY generation")
                 .build()
-                .fetch_all(&self.readers)
+                .fetch_all(&self.readers())
                 .await
                 .map_err(db)?;
             rows.iter().map(object_of).collect()
@@ -903,15 +904,15 @@ impl Sessions for SqliteStore {
             // A late copy must not bring back a tail that T15 or T17 deleted.
             sqlx::query(
                 "INSERT INTO session_startup_log (session_id, generation, tail, truncated, updated_at)
-                 SELECT id, ?2, ?3, ?4, ?5 FROM sessions
-                 WHERE id = ?1 AND state <> 'deleted' AND ?2 > generation - ?6
+                 SELECT id, $2, $3, $4, $5 FROM sessions
+                 WHERE id = $1 AND state <> 'deleted' AND $2 > generation - $6
                  ON CONFLICT (session_id, generation) DO UPDATE SET tail = excluded.tail,
                      truncated = excluded.truncated, updated_at = excluded.updated_at",
             )
             .bind(log.session_id.to_string())
-            .bind(log.generation)
+            .bind(i64::from(log.generation))
             .bind(json(&log.tail)?)
-            .bind(log.truncated)
+            .bind(i64::from(log.truncated))
             .bind(log.updated_at.millis())
             .bind(TAILS)
             .execute(&mut *tx)
@@ -927,12 +928,12 @@ impl Sessions for SqliteStore {
     ) -> BoxFuture<'_, Result<Option<StartupLog>>> {
         Box::pin(async move {
             let row = sqlx::query(
-                "SELECT tail, truncated, updated_at FROM session_startup_log
-                 WHERE session_id = ? AND generation = ?",
+                "SELECT tail, truncated <> 0 AS truncated, updated_at FROM session_startup_log
+                 WHERE session_id = $1 AND generation = $2",
             )
             .bind(session.to_string())
-            .bind(generation)
-            .fetch_optional(&self.readers)
+            .bind(i64::from(generation))
+            .fetch_optional(&self.readers())
             .await
             .map_err(db)?;
             row.map(|row| {
@@ -954,7 +955,7 @@ impl Sessions for SqliteStore {
                      removing_since
                  FROM reconcile_findings ORDER BY class, finding_key",
             )
-            .fetch_all(&self.readers)
+            .fetch_all(&self.readers())
             .await
             .map_err(db)?;
             rows.iter().map(finding_of).collect()
@@ -973,7 +974,7 @@ impl Sessions for SqliteStore {
                 sqlx::query(
                     "INSERT INTO reconcile_findings (finding_key, class, first_seen_at,
                          last_seen_at, listings_seen, removing_since)
-                     VALUES (?, ?, ?, ?, ?, ?)
+                     VALUES ($1, $2, $3, $4, $5, $6)
                      ON CONFLICT (finding_key, class) DO UPDATE SET
                          first_seen_at = excluded.first_seen_at,
                          last_seen_at = excluded.last_seen_at,
@@ -984,14 +985,14 @@ impl Sessions for SqliteStore {
                 .bind(finding.class)
                 .bind(finding.first_seen_at.millis())
                 .bind(finding.last_seen_at.millis())
-                .bind(finding.listings_seen)
+                .bind(i64::from(finding.listings_seen))
                 .bind(finding.removing_since.map(Timestamp::millis))
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
             }
             for (key, class) in drop {
-                sqlx::query("DELETE FROM reconcile_findings WHERE finding_key = ? AND class = ?")
+                sqlx::query("DELETE FROM reconcile_findings WHERE finding_key = $1 AND class = $2")
                     .bind(key)
                     .bind(class)
                     .execute(&mut *tx)

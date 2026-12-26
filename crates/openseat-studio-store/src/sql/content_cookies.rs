@@ -1,7 +1,8 @@
 //! Rights to session hosts.
 
+use super::common::{maybe_number, number};
 use super::sessions::session_of;
-use super::{SqliteStore, db, finish};
+use super::{Connection, Database, Engine, Record, db, finish};
 use crate::model::{ContentAccess, ContentCookie, ContentQuery, SignInSession, User};
 use crate::repo::{ContentCookies, Events, unavailable};
 use openseat_studio_types::authz::Role;
@@ -11,25 +12,24 @@ use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::SecretHash;
 use openseat_studio_types::{Handle, Timestamp};
 use serde::de::DeserializeOwned;
-use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Row, Sqlite};
+use sqlx::Row;
 
-fn get<'r, T>(row: &'r SqliteRow, name: &str) -> Result<T>
+fn get<'r, T>(row: &'r Record, name: &str) -> Result<T>
 where
-    T: sqlx::Decode<'r, Sqlite> + sqlx::Type<Sqlite>,
+    T: sqlx::Decode<'r, Database> + sqlx::Type<Database>,
 {
     row.try_get(name).map_err(db)
 }
 
-fn time(row: &SqliteRow, name: &str) -> Result<Timestamp> {
+fn time(row: &Record, name: &str) -> Result<Timestamp> {
     get(row, name).map(Timestamp::from_millis)
 }
 
-fn maybe_time(row: &SqliteRow, name: &str) -> Result<Option<Timestamp>> {
+fn maybe_time(row: &Record, name: &str) -> Result<Option<Timestamp>> {
     Ok(get::<Option<i64>>(row, name)?.map(Timestamp::from_millis))
 }
 
-fn json<T: DeserializeOwned>(row: &SqliteRow, name: &str) -> Result<T> {
+fn json<T: DeserializeOwned>(row: &Record, name: &str) -> Result<T> {
     serde_json::from_str(get(row, name)?).map_err(unavailable)
 }
 
@@ -38,13 +38,13 @@ fn known<T>(found: Option<T>) -> Result<T> {
     found.ok_or_else(|| unavailable("a stored word is not known"))
 }
 
-fn cookie_of(row: &SqliteRow) -> Result<ContentCookie> {
+fn cookie_of(row: &Record) -> Result<ContentCookie> {
     Ok(ContentCookie {
         id_hash: known(SecretHash::from_hex(get(row, "id_hash")?))?,
         user_id: UserId::parse(get(row, "user_id")?).map_err(unavailable)?,
         session_id: SessionId::parse(get(row, "session_id")?).map_err(unavailable)?,
-        generation: get(row, "generation")?,
-        port: get(row, "port")?,
+        generation: number(row, "generation")?,
+        port: maybe_number(row, "port")?,
         sign_in_session_id: SignInSessionId::parse(get(row, "sign_in_session_id")?)
             .map_err(unavailable)?,
         created_at: time(row, "created_at")?,
@@ -54,7 +54,7 @@ fn cookie_of(row: &SqliteRow) -> Result<ContentCookie> {
     })
 }
 
-fn sign_in_of(row: &SqliteRow) -> Result<SignInSession> {
+fn sign_in_of(row: &Record) -> Result<SignInSession> {
     let method: &str = get(row, "method")?;
     Ok(SignInSession {
         id: SignInSessionId::parse(get(row, "id")?).map_err(unavailable)?,
@@ -71,7 +71,7 @@ fn sign_in_of(row: &SqliteRow) -> Result<SignInSession> {
     })
 }
 
-fn user_of(row: &SqliteRow) -> Result<User> {
+fn user_of(row: &Record) -> Result<User> {
     Ok(User {
         id: UserId::parse(get(row, "id")?).map_err(unavailable)?,
         name: get(row, "name")?,
@@ -79,18 +79,14 @@ fn user_of(row: &SqliteRow) -> Result<User> {
         disabled_at: maybe_time(row, "disabled_at")?,
         external_groups: json(row, "external_groups")?,
         groups_at: maybe_time(row, "groups_at")?,
-        allocated_uid: get(row, "allocated_uid")?,
+        allocated_uid: maybe_number(row, "allocated_uid")?,
         created_at: time(row, "created_at")?,
         row_version: get(row, "row_version")?,
         administrator: get(row, "administrator")?,
     })
 }
 
-async fn row(
-    tx: &mut SqliteConnection,
-    sql: &'static str,
-    key: String,
-) -> Result<Option<SqliteRow>> {
+async fn row(tx: &mut Connection, sql: &'static str, key: String) -> Result<Option<Record>> {
     sqlx::query(sql)
         .bind(key)
         .fetch_optional(tx)
@@ -98,11 +94,11 @@ async fn row(
         .map_err(db)
 }
 
-pub(super) async fn user_in(tx: &mut SqliteConnection, id: UserId) -> Result<Option<User>> {
+pub(super) async fn user_in(tx: &mut Connection, id: UserId) -> Result<Option<User>> {
     sqlx::query(
-        "SELECT *, EXISTS (SELECT 1 FROM user_roles WHERE user_id = users.id AND role = ?)
+        "SELECT *, EXISTS (SELECT 1 FROM user_roles WHERE user_id = users.id AND role = $1)
              AS administrator
-         FROM users WHERE id = ?",
+         FROM users WHERE id = $2",
     )
     .bind(Role::Administrator.as_str())
     .bind(id.to_string())
@@ -117,14 +113,14 @@ pub(super) async fn user_in(tx: &mut SqliteConnection, id: UserId) -> Result<Opt
 /// The session of a handle, and what a cookie of its session host, or of the
 /// host of this port, stands for. The cookie of one is none of the other.
 pub(super) async fn access_in(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     handle: &Handle,
     port: Option<u16>,
     cookie: Option<SecretHash>,
 ) -> Result<ContentAccess> {
     let session = row(
         &mut *tx,
-        "SELECT * FROM sessions WHERE handle = ?",
+        "SELECT * FROM sessions WHERE handle = $1",
         handle.to_string(),
     )
     .await?
@@ -141,11 +137,11 @@ pub(super) async fn access_in(
         return Ok(access);
     };
     let found = sqlx::query(
-        "SELECT * FROM content_cookies WHERE id_hash = ? AND host_form = ? AND port IS ?",
+        "SELECT * FROM content_cookies WHERE id_hash = $1 AND host_form = $2 AND port IS NOT DISTINCT FROM $3",
     )
     .bind(hash.to_hex())
     .bind(form_of(port))
-    .bind(port)
+    .bind(port.map(i64::from))
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
@@ -154,7 +150,7 @@ pub(super) async fn access_in(
     };
     access.sign_in = row(
         &mut *tx,
-        "SELECT * FROM sign_in_sessions WHERE id = ?",
+        "SELECT * FROM sign_in_sessions WHERE id = $1",
         cookie.sign_in_session_id.to_string(),
     )
     .await?
@@ -173,10 +169,10 @@ const fn form_of(port: Option<u16>) -> &'static str {
     }
 }
 
-impl SqliteStore {
+impl Engine {
     async fn access(&self, query: ContentQuery) -> Result<ContentAccess> {
         // One read transaction: the four rows are from one point in time.
-        let mut tx = self.readers.begin().await.map_err(db)?;
+        let mut tx = self.snapshot().await?;
         access_in(&mut tx, &query.handle, None, query.cookie).await
     }
 
@@ -189,7 +185,7 @@ impl SqliteStore {
         let mut tx = self.begin().await?;
         let end: Option<i64> = sqlx::query_scalar(
             "SELECT expires_at FROM sign_in_sessions
-             WHERE id = ? AND user_id = ? AND ended_at IS NULL AND expires_at > ?",
+             WHERE id = $1 AND user_id = $2 AND ended_at IS NULL AND expires_at > $3",
         )
         .bind(cookie.sign_in_session_id.to_string())
         .bind(cookie.user_id.to_string())
@@ -202,14 +198,14 @@ impl SqliteStore {
         sqlx::query(
             "INSERT INTO content_cookies (id_hash, user_id, session_id, generation, host_form, port,
                  sign_in_session_id, created_at, expires_at, revoked_at, revoked_cause)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(cookie.id_hash.to_hex())
         .bind(cookie.user_id.to_string())
         .bind(cookie.session_id.to_string())
-        .bind(cookie.generation)
+        .bind(i64::from(cookie.generation))
         .bind(form_of(cookie.port))
-        .bind(cookie.port)
+        .bind(cookie.port.map(i64::from))
         .bind(cookie.sign_in_session_id.to_string())
         .bind(cookie.created_at.millis())
         .bind(end.millis())
@@ -223,7 +219,7 @@ impl SqliteStore {
     }
 }
 
-impl ContentCookies for SqliteStore {
+impl ContentCookies for Engine {
     fn create_content_cookie(
         &self,
         cookie: ContentCookie,
@@ -251,7 +247,7 @@ mod tests {
     const HANDLE: &str = "abcdefgh234567ab";
 
     /// A user with a sign-in session that lives for an hour, and a session.
-    async fn seeded(dir: &Dir) -> SqliteStore {
+    async fn seeded(dir: &Dir) -> Engine {
         let store = dir.open().await.unwrap();
         let (now, end) = (NOW.millis(), NOW.plus(Duration::from_secs(3600)).millis());
         let spec = serde_json::json!({
@@ -304,9 +300,9 @@ mod tests {
         }
     }
 
-    async fn events(store: &SqliteStore) -> i64 {
+    async fn events(store: &Engine) -> i64 {
         sqlx::query_scalar("SELECT COUNT(*) FROM audit_events")
-            .fetch_one(&store.readers)
+            .fetch_one(&store.readers())
             .await
             .unwrap()
     }
@@ -314,7 +310,7 @@ mod tests {
     /// AT-PRXY-06-7: the cookie ends with the sign-in session, or before it.
     #[tokio::test]
     async fn a_cookie_lives_no_longer_than_its_sign_in() {
-        let dir = Dir::new();
+        let Some(dir) = Dir::ready() else { return };
         let store = seeded(&dir).await;
         for (life, left) in [(7200, 3600), (60, 60)] {
             let hash = Secret::random().unwrap().hash();
@@ -338,7 +334,7 @@ mod tests {
     /// AT-PRXY-06-4: no cookie and no event behind a sign-out.
     #[tokio::test]
     async fn an_ended_sign_in_gives_no_cookie() {
-        let dir = Dir::new();
+        let Some(dir) = Dir::ready() else { return };
         let store = seeded(&dir).await;
         let hash = Secret::random().unwrap().hash();
         let late = NOW.plus(Duration::from_secs(3600));
@@ -365,7 +361,7 @@ mod tests {
     /// AT-PRXY-06-6: the row of a port host is no cookie of a session host.
     #[tokio::test]
     async fn what_is_not_there_is_none() {
-        let dir = Dir::new();
+        let Some(dir) = Dir::ready() else { return };
         let store = seeded(&dir).await;
         let hash = Secret::random().unwrap().hash();
         store
@@ -392,7 +388,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_administrator_is_known_by_the_role_of_now() {
-        let dir = Dir::new();
+        let Some(dir) = Dir::ready() else { return };
         let store = seeded(&dir).await;
         let hash = Secret::random().unwrap().hash();
         store

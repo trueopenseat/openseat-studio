@@ -39,7 +39,10 @@ specification, [spec-findings.md](spec-findings.md) says so.
    feature `test-support`.
 3. A change and its audit event are written in one transaction:
    `SqliteStore::begin`, the statements, then `finish`. Lifecycle and agent
-   writes use `begin_under_lease`.
+   writes use `begin_under_lease`. The queries stand in
+   `crates/openseat-studio-store/src/sql/`, which SQLite and Postgres both
+   compile, with `$1` for a parameter; `scripts/postgres-tests.sh` runs their
+   tests on Postgres.
 4. A test whose rows belong to another package puts them in with
    `SqliteStore::seed`, and moves to the real call once that exists.
 5. Code from the Hub is copied with a header that names its path and its

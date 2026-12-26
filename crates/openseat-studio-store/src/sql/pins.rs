@@ -1,7 +1,8 @@
 //! Host accounts of users.
 
+use super::common::number;
 use super::sign_ins::still_admitted;
-use super::{SqliteStore, db, finish};
+use super::{Engine, Record, db, finish};
 use crate::model::{IdentityPin, Proof};
 use crate::repo::{Events, Pins, unavailable};
 use openseat_studio_types::Timestamp;
@@ -10,16 +11,15 @@ use openseat_studio_types::id::UserId;
 use openseat_studio_types::identity::{Account, IdentitySource};
 use openseat_studio_types::launcher::BoxFuture;
 use sqlx::Row;
-use sqlx::sqlite::SqliteRow;
 
-fn read(row: &SqliteRow) -> Result<IdentityPin> {
+fn read(row: &Record) -> Result<IdentityPin> {
     let source: String = row.try_get("source").map_err(db)?;
     Ok(IdentityPin {
         user_id: UserId::parse(row.try_get("user_id").map_err(db)?).map_err(unavailable)?,
         backend: row.try_get("backend").map_err(db)?,
         account: Account {
-            uid: row.try_get("uid").map_err(db)?,
-            gid: row.try_get("gid").map_err(db)?,
+            uid: number(row, "uid")?,
+            gid: number(row, "gid")?,
             name: row.try_get("name").map_err(db)?,
         },
         source: serde_json::from_value(source.into()).map_err(unavailable)?,
@@ -32,15 +32,15 @@ fn word(source: IdentitySource) -> Result<String> {
     Ok(value.as_str().unwrap_or_default().to_owned())
 }
 
-const ONE: &str = "SELECT * FROM identity_pins WHERE user_id = ? AND backend = ?";
+const ONE: &str = "SELECT * FROM identity_pins WHERE user_id = $1 AND backend = $2";
 
-impl Pins for SqliteStore {
+impl Pins for Engine {
     fn pin(&self, user: UserId, backend: String) -> BoxFuture<'_, Result<Option<IdentityPin>>> {
         Box::pin(async move {
             let row = sqlx::query(ONE)
                 .bind(user.to_string())
                 .bind(backend)
-                .fetch_optional(&self.readers)
+                .fetch_optional(&self.readers())
                 .await
                 .map_err(db)?;
             row.as_ref().map(read).transpose()
@@ -50,9 +50,9 @@ impl Pins for SqliteStore {
     fn pins(&self, user: UserId) -> BoxFuture<'_, Result<Vec<IdentityPin>>> {
         Box::pin(async move {
             let rows =
-                sqlx::query("SELECT * FROM identity_pins WHERE user_id = ? ORDER BY backend")
+                sqlx::query("SELECT * FROM identity_pins WHERE user_id = $1 ORDER BY backend")
                     .bind(user.to_string())
-                    .fetch_all(&self.readers)
+                    .fetch_all(&self.readers())
                     .await
                     .map_err(db)?;
             rows.iter().map(read).collect()
@@ -85,12 +85,12 @@ impl Pins for SqliteStore {
             }
             let made = sqlx::query(
                 "INSERT INTO identity_pins (user_id, backend, uid, gid, name, source, pinned_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
             )
             .bind(pin.user_id.to_string())
             .bind(&pin.backend)
-            .bind(pin.account.uid)
-            .bind(pin.account.gid)
+            .bind(i64::from(pin.account.uid))
+            .bind(i64::from(pin.account.gid))
             .bind(&pin.account.name)
             .bind(word(pin.source)?)
             .bind(pin.pinned_at.millis())
@@ -122,7 +122,7 @@ impl Pins for SqliteStore {
             if let Some(by) = &by {
                 still_admitted(&mut tx, by, now).await?;
             }
-            let gone = sqlx::query("DELETE FROM identity_pins WHERE user_id = ? AND backend = ?")
+            let gone = sqlx::query("DELETE FROM identity_pins WHERE user_id = $1 AND backend = $2")
                 .bind(user.to_string())
                 .bind(backend)
                 .execute(&mut *tx)
@@ -161,9 +161,9 @@ mod tests {
         vec![NewAuditEvent::new(kind, Actor::SYSTEM, Outcome::Success)]
     }
 
-    async fn events(store: &SqliteStore) -> i64 {
+    async fn events(store: &Engine) -> i64 {
         sqlx::query_scalar("SELECT COUNT(*) FROM audit_events")
-            .fetch_one(&store.readers)
+            .fetch_one(&store.readers())
             .await
             .unwrap()
     }
@@ -171,7 +171,7 @@ mod tests {
     /// AT-IDEN-01-1, AT-IDEN-01-2, AT-IDEN-01-3, AT-IDEN-03-5.
     #[tokio::test]
     async fn an_account_belongs_to_one_user_until_it_is_cleared() {
-        let dir = Dir::new();
+        let Some(dir) = Dir::ready() else { return };
         let store = dir.open().await.unwrap();
         let (ana, ben) = (UserId::new(), UserId::new());
         let put = |p: IdentityPin| store.pin_identity(p, event(AuditKind::IdentityPinned), NOW);
@@ -230,7 +230,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_first_starts_at_once_make_one_pin() {
-        let dir = Dir::new();
+        let Some(dir) = Dir::ready() else { return };
         let store = dir.open().await.unwrap();
         let (ana, ben) = (UserId::new(), UserId::new());
         let put = |user| {

@@ -70,6 +70,41 @@ jobs:
           OPENSEAT_SKIP_BROWSER_TESTS: "1"
         run: cargo test --workspace --locked
 
+  # The store on every version of Postgres that is supported. Without a
+  # server these tests are skipped, so here a missing one is a failure.
+  postgres:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["15", "16", "17", "18", "19"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.version }}
+        env:
+          POSTGRES_PASSWORD: throwaway
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: postgres
+      - name: The store on Postgres ${{ matrix.version }}
+        env:
+          OPENSEAT_TEST_POSTGRES_URL: postgres://postgres:throwaway@localhost:5432/postgres
+          OPENSEAT_TEST_POSTGRES_REQUIRED: "1"
+        run: cargo test -p openseat-studio-store --locked
+      # The images have no TLS. This starts a server of the distribution that
+      # has it, the same way as at home.
+      - name: The store over TLS
+        if: matrix.version == '16'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q postgresql-16
+          scripts/postgres-tests.sh
+
   # The pages in Chromium: without scripts, with the keyboard, in the light
   # and in the dark, and on small screens.
   browsers:

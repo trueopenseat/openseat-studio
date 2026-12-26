@@ -1,6 +1,7 @@
 //! The secrets of agents, by hash (AGNT-02).
 
-use super::{SqliteStore, db, finish};
+use super::common::number;
+use super::{Connection, Engine, Record, db, finish};
 use crate::model::AgentCredential;
 use crate::repo::{AgentCredentials, Events, unavailable};
 use openseat_studio_types::Timestamp;
@@ -9,7 +10,6 @@ use openseat_studio_types::id::{AgentCredentialId, SessionId};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::{AgentSecretKind, SecretHash};
 use sqlx::Row;
-use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use std::time::Duration;
 
 /// How long a replaced credential stays valid after the agent has shown that
@@ -23,7 +23,7 @@ const fn word(kind: AgentSecretKind) -> &'static str {
     }
 }
 
-fn read(row: &SqliteRow) -> Result<AgentCredential> {
+fn read(row: &Record) -> Result<AgentCredential> {
     let id = |text: &str| AgentCredentialId::parse(text).map_err(unavailable);
     let time = |name: &str| -> Result<Option<Timestamp>> {
         let ms: Option<i64> = row.try_get(name).map_err(db)?;
@@ -43,7 +43,7 @@ fn read(row: &SqliteRow) -> Result<AgentCredential> {
         id: id(row.try_get("id").map_err(db)?)?,
         session_id: SessionId::parse(row.try_get("session_id").map_err(db)?)
             .map_err(unavailable)?,
-        generation: row.try_get("generation").map_err(db)?,
+        generation: number(row, "generation")?,
         kind,
         secret_hash: SecretHash::from_bytes(hash),
         expires_at: Timestamp::from_millis(row.try_get("expires_at").map_err(db)?),
@@ -53,15 +53,15 @@ fn read(row: &SqliteRow) -> Result<AgentCredential> {
     })
 }
 
-async fn insert(tx: &mut SqliteConnection, new: &AgentCredential) -> Result<()> {
+async fn insert(tx: &mut Connection, new: &AgentCredential) -> Result<()> {
     sqlx::query(
         "INSERT INTO agent_credentials
              (id, session_id, generation, kind, secret_hash, lookup, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(new.id.to_string())
     .bind(new.session_id.to_string())
-    .bind(new.generation)
+    .bind(i64::from(new.generation))
     .bind(word(new.kind))
     .bind(&new.secret_hash.as_bytes()[..])
     .bind(&new.secret_hash.lookup()[..])
@@ -76,13 +76,13 @@ async fn insert(tx: &mut SqliteConnection, new: &AgentCredential) -> Result<()> 
 /// overlap. A change of a session that ends its agent calls it in its own
 /// transaction.
 pub(super) async fn revoke_all(
-    tx: &mut SqliteConnection,
+    tx: &mut Connection,
     session: SessionId,
     now: Timestamp,
 ) -> Result<u32> {
     let done = sqlx::query(
-        "UPDATE agent_credentials SET revoked_at = ?1
-         WHERE session_id = ?2 AND (revoked_at IS NULL OR revoked_at > ?1)",
+        "UPDATE agent_credentials SET revoked_at = $1
+         WHERE session_id = $2 AND (revoked_at IS NULL OR revoked_at > $1)",
     )
     .bind(now.millis())
     .bind(session.to_string())
@@ -92,7 +92,7 @@ pub(super) async fn revoke_all(
     Ok(u32::try_from(done.rows_affected()).unwrap_or(u32::MAX))
 }
 
-impl AgentCredentials for SqliteStore {
+impl AgentCredentials for Engine {
     fn add_agent_credential(&self, credential: AgentCredential) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let mut tx = self.begin_under_lease().await?;
@@ -100,11 +100,11 @@ impl AgentCredentials for SqliteStore {
             // ever compared with the present, so any past time will do.
             sqlx::query(
                 "UPDATE agent_credentials SET revoked_at = 0
-                 WHERE session_id = ? AND generation = ? AND kind = 'launch'
+                 WHERE session_id = $1 AND generation = $2 AND kind = 'launch'
                    AND used_at IS NULL AND revoked_at IS NULL",
             )
             .bind(credential.session_id.to_string())
-            .bind(credential.generation)
+            .bind(i64::from(credential.generation))
             .execute(&mut *tx)
             .await
             .map_err(db)?;
@@ -115,9 +115,9 @@ impl AgentCredentials for SqliteStore {
 
     fn agent_credentials(&self, lookup: [u8; 8]) -> BoxFuture<'_, Result<Vec<AgentCredential>>> {
         Box::pin(async move {
-            sqlx::query("SELECT * FROM agent_credentials WHERE lookup = ?")
+            sqlx::query("SELECT * FROM agent_credentials WHERE lookup = $1")
                 .bind(&lookup[..])
-                .fetch_all(&self.readers)
+                .fetch_all(&self.readers())
                 .await
                 .map_err(db)?
                 .iter()
@@ -135,14 +135,14 @@ impl AgentCredentials for SqliteStore {
         Box::pin(async move {
             let mut tx = self.begin_under_lease().await?;
             let usable = sqlx::query(
-                "UPDATE agent_credentials SET replaced_by = ?1
-                 WHERE id = ?2 AND kind = 'launch' AND session_id = ?3 AND generation = ?4
-                   AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?5",
+                "UPDATE agent_credentials SET replaced_by = $1
+                 WHERE id = $2 AND kind = 'launch' AND session_id = $3 AND generation = $4
+                   AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $5",
             )
             .bind(credential.id.to_string())
             .bind(token.to_string())
             .bind(credential.session_id.to_string())
-            .bind(credential.generation)
+            .bind(i64::from(credential.generation))
             .bind(now.millis())
             .execute(&mut *tx)
             .await
@@ -154,13 +154,13 @@ impl AgentCredentials for SqliteStore {
             // The token is unused, so no credential of the generation was
             // ever confirmed.
             sqlx::query(
-                "UPDATE agent_credentials SET revoked_at = ?
-                 WHERE session_id = ? AND generation = ? AND kind = 'session'
+                "UPDATE agent_credentials SET revoked_at = $1
+                 WHERE session_id = $2 AND generation = $3 AND kind = 'session'
                    AND revoked_at IS NULL",
             )
             .bind(now.millis())
             .bind(credential.session_id.to_string())
-            .bind(credential.generation)
+            .bind(i64::from(credential.generation))
             .execute(&mut *tx)
             .await
             .map_err(db)?;
@@ -179,9 +179,9 @@ impl AgentCredentials for SqliteStore {
         Box::pin(async move {
             let mut tx = self.begin_under_lease().await?;
             sqlx::query(
-                "UPDATE agent_credentials SET revoked_at = ?1
-                 WHERE id = (SELECT replaced_by FROM agent_credentials WHERE id = ?2)
-                   AND (revoked_at IS NULL OR revoked_at > ?1)",
+                "UPDATE agent_credentials SET revoked_at = $1
+                 WHERE id = (SELECT replaced_by FROM agent_credentials WHERE id = $2)
+                   AND (revoked_at IS NULL OR revoked_at > $1)",
             )
             .bind(now.millis())
             .bind(old.to_string())
@@ -189,14 +189,14 @@ impl AgentCredentials for SqliteStore {
             .await
             .map_err(db)?;
             let live = sqlx::query(
-                "UPDATE agent_credentials SET replaced_by = ?1
-                 WHERE id = ?2 AND kind = 'session' AND session_id = ?3 AND generation = ?4
-                   AND (revoked_at IS NULL OR revoked_at > ?5)",
+                "UPDATE agent_credentials SET replaced_by = $1
+                 WHERE id = $2 AND kind = 'session' AND session_id = $3 AND generation = $4
+                   AND (revoked_at IS NULL OR revoked_at > $5)",
             )
             .bind(new.id.to_string())
             .bind(old.to_string())
             .bind(new.session_id.to_string())
-            .bind(new.generation)
+            .bind(i64::from(new.generation))
             .bind(now.millis())
             .execute(&mut *tx)
             .await
@@ -222,13 +222,13 @@ impl AgentCredentials for SqliteStore {
             // moves neither time.
             for (sql, at) in [
                 (
-                    "UPDATE agent_credentials SET used_at = ?
-                     WHERE replaced_by = ? AND kind = 'launch' AND used_at IS NULL",
+                    "UPDATE agent_credentials SET used_at = $1
+                     WHERE replaced_by = $2 AND kind = 'launch' AND used_at IS NULL",
                     now,
                 ),
                 (
-                    "UPDATE agent_credentials SET revoked_at = ?
-                     WHERE replaced_by = ? AND kind = 'session' AND revoked_at IS NULL",
+                    "UPDATE agent_credentials SET revoked_at = $1
+                     WHERE replaced_by = $2 AND kind = 'session' AND revoked_at IS NULL",
                     now.plus(OVERLAP),
                 ),
             ] {
@@ -268,17 +268,17 @@ mod tests {
 
     const DAY: Duration = Duration::from_secs(86_400);
 
-    async fn store(dir: &Dir) -> (SqliteStore, SessionId) {
+    async fn store(dir: &Dir) -> (Engine, SessionId) {
         let store = dir.open().await.unwrap();
         store.take_lease(InstanceId::new(), TTL, NOW).await.unwrap();
         let session = SessionId::new();
         sqlx::query(
             "INSERT INTO sessions (id, owner_id, spec, backend, handle, state, state_reason,
                  generation, intent, intent_attempts, created_at, state_changed_at, row_version)
-             VALUES (?, '', '', '', '', '', '', 1, '', 0, 0, 0, 1)",
+             VALUES ($1, '', '', '', '', '', '', 1, '', 0, 0, 0, 1)",
         )
         .bind(session.to_string())
-        .execute(&store.writer)
+        .execute(&store.writer())
         .await
         .unwrap();
         (store, session)
@@ -298,7 +298,7 @@ mod tests {
         }
     }
 
-    async fn now_is(store: &SqliteStore, of: &AgentCredential) -> AgentCredential {
+    async fn now_is(store: &Engine, of: &AgentCredential) -> AgentCredential {
         let rows = store.agent_credentials(of.secret_hash.lookup()).await;
         let mut rows = rows.unwrap();
         assert_eq!(rows.len(), 1);
@@ -309,7 +309,7 @@ mod tests {
     /// credential again until one of them is confirmed, and then no more.
     #[tokio::test]
     async fn a_launch_token_is_used_when_its_credential_is_confirmed() {
-        let dir = Dir::new();
+        let Some(dir) = Dir::ready() else { return };
         let (store, session) = store(&dir).await;
         let token = secret(session, AgentSecretKind::Launch);
         store.add_agent_credential(token.clone()).await.unwrap();
@@ -342,7 +342,7 @@ mod tests {
     /// AGNT-02 step 1.
     #[tokio::test]
     async fn another_launch_token_voids_the_one_before() {
-        let dir = Dir::new();
+        let Some(dir) = Dir::ready() else { return };
         let (store, session) = store(&dir).await;
         let [old, new] = [(); 2].map(|()| secret(session, AgentSecretKind::Launch));
         store.add_agent_credential(old.clone()).await.unwrap();
@@ -358,7 +358,7 @@ mod tests {
     /// the first acknowledgement, and nothing after a revocation.
     #[tokio::test]
     async fn a_rotation_overlaps_and_is_repeated() {
-        let dir = Dir::new();
+        let Some(dir) = Dir::ready() else { return };
         let (store, session) = store(&dir).await;
         let token = secret(session, AgentSecretKind::Launch);
         store.add_agent_credential(token.clone()).await.unwrap();
@@ -395,7 +395,7 @@ mod tests {
     /// RECN-02 rule 6.
     #[tokio::test]
     async fn without_the_lease_nothing_changes() {
-        let dir = Dir::new();
+        let Some(dir) = Dir::ready() else { return };
         let (store, session) = store(&dir).await;
         store.seed("DELETE FROM leases").await.unwrap();
         let token = secret(session, AgentSecretKind::Launch);

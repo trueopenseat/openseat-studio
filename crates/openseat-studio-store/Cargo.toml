@@ -1,6 +1,6 @@
 [package]
 name = "openseat-studio-store"
-description = "The state of OpenSeat Studio: repository traits and their SQLite implementation."
+description = "The state of OpenSeat Studio: repository traits, and their SQLite and Postgres implementations."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

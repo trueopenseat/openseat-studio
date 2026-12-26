@@ -4,15 +4,25 @@
 //! transaction, and a method that changes something takes the audit events
 //! of the change and writes them in that transaction (INV-AUD-01).
 //!
-//! [`SqliteStore`] is the one implementation of this stage. Its queries stand
-//! in one file for each area, so that the packages of the build plan do not
-//! meet in a file.
+//! [`SqliteStore`] keeps it in one file on one host, and [`PostgresStore`] in a
+//! database that several servers reach. Their queries are the same text, in
+//! `src/sql` with one file for each area, which each of the two compiles for
+//! itself; a statement that cannot be the same stands in the `dialect` of
+//! both. So a new method or a new step of the schema is written once and
+//! tested on both.
 
 #![warn(missing_docs)]
+#![allow(
+    clippy::duplicate_mod,
+    reason = "the files of `src/sql` are compiled once for each engine"
+)]
 
 pub mod model;
+mod postgres;
 pub mod repo;
 mod sqlite;
+mod throttle;
 
+pub use postgres::{Address, PostgresStore};
 pub use repo::Store;
 pub use sqlite::{SqliteStore, options_for_check};

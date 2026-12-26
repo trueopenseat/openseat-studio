@@ -1,8 +1,10 @@
 use super::*;
 use crate::model::Lease;
 use crate::repo::{Audit, Installation};
+use openseat_studio_types::Timestamp;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::id::InstanceId;
+use std::sync::atomic::Ordering;
 
 pub(super) const NOW: Timestamp = Timestamp::from_millis(1_000_000);
 pub(super) const TTL: Duration = Duration::from_secs(30);
@@ -15,6 +17,10 @@ impl Dir {
         let dir = std::env::temp_dir().join(format!("studio-store-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir(&dir).unwrap();
         Self(dir)
+    }
+    /// SQLite is always there. Postgres may not be.
+    pub(super) fn ready() -> Option<Self> {
+        Some(Self::new())
     }
     pub(super) fn file(&self) -> PathBuf {
         self.0.join("studio.db")

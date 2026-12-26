@@ -37,6 +37,9 @@ repository! {
         fn installation_id() -> InstallationId;
         /// What `check` and the status page show.
         fn facts() -> StoreFacts;
+        /// Brings the schema to the version of this program, before anything
+        /// is served. Only the holder of the lease does it (DATA-03).
+        fn prepare(now: Timestamp) -> ();
         /// Takes the lease where nobody holds it. `None` is `store.lease_held`.
         fn take_lease(holder: InstanceId, ttl: std::time::Duration, now: Timestamp) -> Option<Lease>;
         /// Takes the lease from a holder that has stopped without a word,

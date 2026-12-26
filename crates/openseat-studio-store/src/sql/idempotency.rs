@@ -1,6 +1,6 @@
 //! Kept answers.
 
-use super::{SqliteStore, db};
+use super::{Connection, Engine, db};
 use crate::model::KeptAnswer;
 use crate::repo::{Idempotency, unavailable};
 use openseat_studio_types::Timestamp;
@@ -8,23 +8,18 @@ use openseat_studio_types::error::Result;
 use openseat_studio_types::id::UserId;
 use openseat_studio_types::launcher::BoxFuture;
 use sqlx::Row;
-use sqlx::sqlite::SqliteConnection;
 
 /// Keeps an answer. `false` where one stands for the key and has not
 /// expired: the first answer stands (API-03).
-pub(super) async fn keep(
-    tx: &mut SqliteConnection,
-    kept: &KeptAnswer,
-    now: Timestamp,
-) -> Result<bool> {
+pub(super) async fn keep(tx: &mut Connection, kept: &KeptAnswer, now: Timestamp) -> Result<bool> {
     let done = sqlx::query(
         "INSERT INTO idempotency_keys (principal_id, operation, key, request_digest, answer,
              expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (principal_id, operation, key) DO UPDATE SET
              request_digest = excluded.request_digest, answer = excluded.answer,
              expires_at = excluded.expires_at
-         WHERE idempotency_keys.expires_at <= ?7",
+         WHERE idempotency_keys.expires_at <= $7",
     )
     .bind(kept.principal.to_string())
     .bind(&kept.operation)
@@ -39,7 +34,7 @@ pub(super) async fn keep(
     Ok(done.rows_affected() == 1)
 }
 
-impl Idempotency for SqliteStore {
+impl Idempotency for Engine {
     fn kept_answer(
         &self,
         principal: UserId,
@@ -50,13 +45,13 @@ impl Idempotency for SqliteStore {
         Box::pin(async move {
             let row = sqlx::query(
                 "SELECT request_digest, answer, expires_at FROM idempotency_keys
-                 WHERE principal_id = ? AND operation = ? AND key = ? AND expires_at > ?",
+                 WHERE principal_id = $1 AND operation = $2 AND key = $3 AND expires_at > $4",
             )
             .bind(principal.to_string())
             .bind(&operation)
             .bind(&key)
             .bind(now.millis())
-            .fetch_optional(&self.readers)
+            .fetch_optional(&self.readers())
             .await
             .map_err(db)?;
             row.map(|row| {

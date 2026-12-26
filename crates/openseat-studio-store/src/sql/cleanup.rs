@@ -1,7 +1,7 @@
 //! The cleanup of every table (DATA-06), in small transactions, so that it
 //! never holds the one writer for long.
 
-use super::{SqliteStore, audit, db, finish};
+use super::{Engine, audit, db, dialect, finish};
 use crate::model::Retention;
 use crate::repo::Events;
 use openseat_studio_types::Timestamp;
@@ -24,18 +24,7 @@ const LINK_AFTER: Duration = Duration::from_secs(24 * 3600);
 const THROTTLE_MEMORY: Duration = Duration::from_secs(3600);
 
 const AUDIT_OLD: &str = "DELETE FROM audit_events WHERE seq IN
-    (SELECT seq FROM audit_events WHERE created_at < ?1 ORDER BY seq LIMIT ?2)";
-
-/// The names of people in events (DATA-05), with the kinds that hold them.
-const AUDIT_NAMES: &str = "UPDATE audit_events
-    SET detail = json_replace(detail, '$.name', NULL, '$.account_key', NULL, '$.ssh_user', NULL)
-    WHERE seq IN (SELECT seq FROM audit_events
-        WHERE created_at < ?1
-          AND kind IN ('identity.pinned', 'identity.pin_cleared', 'sign_in_session.created',
-                       'ssh.connected', 'ssh.refused')
-          AND COALESCE(json_extract(detail, '$.name'), json_extract(detail, '$.account_key'),
-                       json_extract(detail, '$.ssh_user')) IS NOT NULL
-        LIMIT ?2)";
+    (SELECT seq FROM audit_events WHERE created_at < $1 ORDER BY seq LIMIT $2)";
 
 /// The tables with one statement each. `?1` is the time and `?2` the batch.
 fn plain(retention: &Retention, now: Timestamp) -> [(&'static str, Timestamp, &'static str); 9] {
@@ -43,64 +32,62 @@ fn plain(retention: &Retention, now: Timestamp) -> [(&'static str, Timestamp, &'
         (
             "sign_in_sessions",
             now.minus(retention.sign_in_session),
-            "DELETE FROM sign_in_sessions WHERE rowid IN
-             (SELECT rowid FROM sign_in_sessions WHERE ended_at <= ?1 LIMIT ?2)",
+            "DELETE FROM sign_in_sessions WHERE id IN
+             (SELECT id FROM sign_in_sessions WHERE ended_at <= $1 LIMIT $2)",
         ),
         (
             "api_tokens",
             now.minus(retention.token),
-            "DELETE FROM api_tokens WHERE rowid IN
-             (SELECT rowid FROM api_tokens
-              WHERE MIN(expires_at, COALESCE(revoked_at, expires_at)) <= ?1 LIMIT ?2)",
+            "DELETE FROM api_tokens WHERE id IN
+             (SELECT id FROM api_tokens
+              WHERE expires_at <= $1 OR revoked_at <= $1 LIMIT $2)",
         ),
         (
             "device_grants",
             now,
-            "DELETE FROM device_grants WHERE rowid IN
-             (SELECT rowid FROM device_grants WHERE expires_at <= ?1 LIMIT ?2)",
+            "DELETE FROM device_grants WHERE id IN
+             (SELECT id FROM device_grants WHERE expires_at <= $1 LIMIT $2)",
         ),
         (
             "content_cookies",
             now,
-            "DELETE FROM content_cookies WHERE rowid IN
-             (SELECT rowid FROM content_cookies WHERE expires_at <= ?1 LIMIT ?2)",
+            "DELETE FROM content_cookies WHERE id_hash IN
+             (SELECT id_hash FROM content_cookies WHERE expires_at <= $1 LIMIT $2)",
         ),
         (
             "public_link_cookies",
             now.minus(LINK_AFTER),
-            "DELETE FROM public_link_cookies WHERE rowid IN
-             (SELECT rowid FROM public_link_cookies WHERE expires_at <= ?1 LIMIT ?2)",
+            "DELETE FROM public_link_cookies WHERE id_hash IN
+             (SELECT id_hash FROM public_link_cookies WHERE expires_at <= $1 LIMIT $2)",
         ),
         (
             "idempotency_keys",
             now,
-            "DELETE FROM idempotency_keys WHERE rowid IN
-             (SELECT rowid FROM idempotency_keys WHERE expires_at <= ?1 LIMIT ?2)",
+            "DELETE FROM idempotency_keys WHERE (principal_id, operation, key) IN
+             (SELECT principal_id, operation, key FROM idempotency_keys WHERE expires_at <= $1 LIMIT $2)",
         ),
         (
             "flow_steps",
             now.minus(STEP_AFTER),
-            "DELETE FROM flow_steps WHERE rowid IN
-             (SELECT rowid FROM flow_steps WHERE expires_at <= ?1 LIMIT ?2)",
+            "DELETE FROM flow_steps WHERE id_hash IN
+             (SELECT id_hash FROM flow_steps WHERE expires_at <= $1 LIMIT $2)",
         ),
         (
             "sign_in_throttle",
             now.minus(THROTTLE_MEMORY),
-            "DELETE FROM sign_in_throttle WHERE rowid IN
-             (SELECT rowid FROM sign_in_throttle
-              WHERE COALESCE((SELECT MAX(value) FROM json_each(failures)), 0) <= ?1 LIMIT ?2)",
+            dialect::OLD_COUNTERS,
         ),
         (
             "deleted_users",
             now.minus(retention.deleted_user_name),
-            "UPDATE deleted_users SET name = NULL WHERE rowid IN
-             (SELECT rowid FROM deleted_users
-              WHERE name IS NOT NULL AND deleted_at <= ?1 LIMIT ?2)",
+            "UPDATE deleted_users SET name = NULL WHERE user_id IN
+             (SELECT user_id FROM deleted_users
+              WHERE name IS NOT NULL AND deleted_at <= $1 LIMIT $2)",
         ),
     ]
 }
 
-impl SqliteStore {
+impl Engine {
     /// Every step is one that a crash may cut short: the next run goes on.
     pub(super) async fn run_cleanup(
         &self,
@@ -171,10 +158,10 @@ impl SqliteStore {
         loop {
             let mut tx = self.begin_under_lease().await?;
             let rows = sqlx::query(
-                "UPDATE sign_in_sessions SET ended_at = ?1,
-                     end_reason = CASE WHEN created_at <= ?2 THEN 'absolute' ELSE 'idle' END
-                 WHERE rowid IN (SELECT rowid FROM sign_in_sessions
-                     WHERE ended_at IS NULL AND expires_at <= ?1 LIMIT ?3)
+                "UPDATE sign_in_sessions SET ended_at = $1,
+                     end_reason = CASE WHEN created_at <= $2 THEN 'absolute' ELSE 'idle' END
+                 WHERE id IN (SELECT id FROM sign_in_sessions
+                     WHERE ended_at IS NULL AND expires_at <= $1 LIMIT $3)
                  RETURNING id, end_reason",
             )
             .bind(now.millis())
@@ -213,7 +200,7 @@ impl SqliteStore {
             let mut tx = self.begin_under_lease().await?;
             // One session has several rows in the other tables.
             let ids: Vec<String> = sqlx::query_scalar(
-                "SELECT id FROM sessions WHERE state = 'deleted' AND state_changed_at <= ? LIMIT 50",
+                "SELECT id FROM sessions WHERE state = 'deleted' AND state_changed_at <= $1 LIMIT 50",
             )
             .bind(before.millis())
             .fetch_all(&mut *tx)
@@ -224,14 +211,14 @@ impl SqliteStore {
             }
             for id in &ids {
                 for sql in [
-                    "DELETE FROM session_objects WHERE session_id = ?",
-                    "DELETE FROM session_events WHERE session_id = ?",
-                    "DELETE FROM agent_credentials WHERE session_id = ?",
-                    "DELETE FROM content_cookies WHERE session_id = ?",
-                    "DELETE FROM public_link_cookies WHERE session_id = ?",
-                    "DELETE FROM port_grants WHERE session_id = ?",
-                    "DELETE FROM session_startup_log WHERE session_id = ?",
-                    "DELETE FROM sessions WHERE id = ?",
+                    "DELETE FROM session_objects WHERE session_id = $1",
+                    "DELETE FROM session_events WHERE session_id = $1",
+                    "DELETE FROM agent_credentials WHERE session_id = $1",
+                    "DELETE FROM content_cookies WHERE session_id = $1",
+                    "DELETE FROM public_link_cookies WHERE session_id = $1",
+                    "DELETE FROM port_grants WHERE session_id = $1",
+                    "DELETE FROM session_startup_log WHERE session_id = $1",
+                    "DELETE FROM sessions WHERE id = $1",
                 ] {
                     sqlx::query(sql)
                         .bind(id)
@@ -302,7 +289,7 @@ impl SqliteStore {
         let mut all = 0;
         loop {
             let rows = self
-                .audit_batch(AUDIT_NAMES, before, |_| Vec::new(), before)
+                .audit_batch(dialect::FORGET_NAMES, before, |_| Vec::new(), before)
                 .await?;
             all += rows;
             if rows < BATCH.unsigned_abs() {

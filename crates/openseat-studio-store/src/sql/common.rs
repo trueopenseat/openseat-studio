@@ -1,0 +1,111 @@
+//! What both engines do in the same words.
+//!
+//! The files of `src/sql` are compiled twice, as modules of `sqlite` and of
+//! `postgres`. Each of the two gives them the same names: `Engine`,
+//! `Database`, `Connection`, `Record`, `Tx`, `db`, `begin`, `snapshot`,
+//! `readers`, and in `dialect` the few
+//! statements that differ. A query stands here once, in SQL that means the
+//! same to both, with `$1` for a parameter.
+
+use super::migrations::own_version;
+use super::{Database, Engine, Record, Tx, audit, db};
+use crate::model::{Lease, StoreFacts};
+use crate::repo::{Events, unavailable};
+use openseat_studio_types::Timestamp;
+use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::id::InstanceId;
+use sqlx::Row;
+use sqlx::query::Query;
+use std::sync::atomic::Ordering;
+
+/// A number that fits the type of its field. Postgres has no unsigned types.
+pub(super) fn number<T: TryFrom<i64>>(row: &Record, name: &str) -> Result<T> {
+    let stored: i64 = row.try_get(name).map_err(db)?;
+    T::try_from(stored).map_err(|_| unavailable(format!("the number {name} is out of its range")))
+}
+
+/// The same for a number that may be absent.
+pub(super) fn maybe_number<T: TryFrom<i64>>(row: &Record, name: &str) -> Result<Option<T>> {
+    match row.try_get::<Option<i64>, _>(name).map_err(db)? {
+        None => Ok(None),
+        Some(_) => number(row, name).map(Some),
+    }
+}
+
+impl Engine {
+    /// [`Self::begin`] for a change of the lifecycle or of an agent: a store
+    /// that lost its lease changes nothing and says `store.lease_held`
+    /// (RECN-02 rule 6).
+    pub(crate) async fn begin_under_lease(&self) -> Result<Tx> {
+        let mut tx = self.begin().await?;
+        let held: Option<i64> = sqlx::query_scalar("SELECT epoch FROM leases WHERE epoch = $1")
+            .bind(self.epoch.load(Ordering::SeqCst))
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        held.map(|_| tx)
+            .ok_or_else(|| Error::of(ErrorCode::StoreLeaseHeld))
+    }
+
+    /// A change of one statement that has no event.
+    pub(super) async fn change_one(
+        &self,
+        change: Query<'_, Database, <Database as sqlx::Database>::Arguments>,
+    ) -> Result<()> {
+        let mut tx = self.begin().await?;
+        change.execute(&mut *tx).await.map_err(db)?;
+        tx.commit().await.map_err(db)
+    }
+}
+
+/// Ends a change with its audit events. They are written last, so that the
+/// order of their numbers is the order of the commits.
+pub(super) async fn finish(mut tx: Tx, events: Events, now: Timestamp) -> Result<()> {
+    audit::append(&mut tx, events, now).await?;
+    tx.commit().await.map_err(db)
+}
+
+/// The columns of the row of the lease.
+pub(super) fn lease_of(row: &Record) -> Result<Lease> {
+    let time = |name: &str| row.try_get(name).map(Timestamp::from_millis).map_err(db);
+    Ok(Lease {
+        holder: InstanceId::parse(row.try_get("holder").map_err(db)?).map_err(unavailable)?,
+        epoch: row.try_get("epoch").map_err(db)?,
+        acquired_at: time("acquired_at")?,
+        expires_at: time("expires_at")?,
+    })
+}
+
+impl Engine {
+    /// Notes the epoch of a lease that this store has just taken.
+    pub(super) fn taken(&self, row: Option<&Record>) -> Result<Option<Lease>> {
+        let taken = row.map(lease_of).transpose()?;
+        if let Some(taken) = &taken {
+            self.epoch.store(taken.epoch, Ordering::SeqCst);
+        }
+        Ok(taken)
+    }
+
+    pub(super) async fn read_facts(&self) -> Result<StoreFacts> {
+        let mut tx = self.snapshot().await?;
+        let row = sqlx::query(
+            "SELECT v.version, v.min_binary_version, m.drain_opened_at
+             FROM schema_version v CROSS JOIN meta m",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        let held = sqlx::query("SELECT holder, epoch, acquired_at, expires_at FROM leases")
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        let drain: Option<i64> = row.try_get("drain_opened_at").map_err(db)?;
+        Ok(StoreFacts {
+            schema_version: row.try_get("version").map_err(db)?,
+            binary_schema_version: own_version(),
+            min_binary_version: row.try_get("min_binary_version").map_err(db)?,
+            lease: held.as_ref().map(lease_of).transpose()?,
+            drain_opened_at: drain.map(Timestamp::from_millis),
+        })
+    }
+}

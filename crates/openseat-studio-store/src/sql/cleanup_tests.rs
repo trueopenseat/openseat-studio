@@ -17,7 +17,7 @@ const KEEP: Retention = Retention {
     deleted_user_name: Duration::from_secs(20 * 86_400),
 };
 
-async fn leased(dir: &Dir) -> SqliteStore {
+async fn leased(dir: &Dir) -> Engine {
     let store = dir.open().await.unwrap();
     store
         .take_lease(InstanceId::new(), TTL, NOW)
@@ -27,9 +27,9 @@ async fn leased(dir: &Dir) -> SqliteStore {
     store
 }
 
-async fn texts(store: &SqliteStore, sql: &'static str) -> Vec<String> {
+async fn texts(store: &Engine, sql: &'static str) -> Vec<String> {
     sqlx::query_scalar(sql)
-        .fetch_all(&store.readers)
+        .fetch_all(&store.readers())
         .await
         .unwrap()
 }
@@ -37,16 +37,16 @@ async fn texts(store: &SqliteStore, sql: &'static str) -> Vec<String> {
 /// SIGN-08: the reason word says which limit passed.
 #[tokio::test]
 async fn sign_ins_past_their_limit_are_ended_and_later_deleted() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     store
         .seed(
             "INSERT INTO sign_in_sessions (id, id_hash, user_id, method, created_at, auth_time,
                  last_active_at, expires_at, ended_at, end_reason, groups, roles)
-             SELECT column1, column1, 'u', 'local', column2 * 86400000, 0, 0, column3 * 86400000,
-                 column4 * 86400000, NULL, '[]', '[]'
+             SELECT column1, column1, 'u', 'local', column2 * CAST(86400000 AS BIGINT), 0, 0, column3 * CAST(86400000 AS BIGINT),
+                 column4 * CAST(86400000 AS BIGINT), NULL, '[]', '[]'
              FROM (VALUES ('absolute', 90, 97, NULL), ('idle', 99, 100, NULL),
-                          ('live', 99, 101, NULL), ('old', 60, 67, 70), ('kept', 60, 67, 71))",
+                          ('live', 99, 101, NULL), ('old', 60, 67, 70), ('kept', 60, 67, 71)) AS v",
         )
         .await
         .unwrap();
@@ -78,29 +78,29 @@ async fn sign_ins_past_their_limit_are_ended_and_later_deleted() {
 
 #[tokio::test]
 async fn short_lived_rows_go_when_their_time_has_passed() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     store
         .seed(
             "INSERT INTO api_tokens (id, user_id, label, scopes, secret_hash, created_at, expires_at, revoked_at)
-             SELECT column1, 'u', '', '[]', '', 0, column2 * 86400000, column3 * 86400000
-             FROM (VALUES ('expired', 70, NULL), ('revoked', 200, 70), ('recent', 71, NULL), ('live', 200, NULL));
+             SELECT column1, 'u', '', '[]', '', 0, column2 * CAST(86400000 AS BIGINT), column3 * CAST(86400000 AS BIGINT)
+             FROM (VALUES ('expired', 70, NULL), ('revoked', 200, 70), ('recent', 71, NULL), ('live', 200, NULL)) AS v;
              INSERT INTO device_grants (id, device_code_hash, scopes, label, source_address, state,
                  created_at, expires_at, poll_interval)
-             SELECT column1, column1, '[]', '', '', 'pending', 0, column2 * 86400000, 5
-             FROM (VALUES ('gone', 100), ('live', 101));
+             SELECT column1, column1, '[]', '', '', 'pending', 0, column2 * CAST(86400000 AS BIGINT), 5
+             FROM (VALUES ('gone', 100), ('live', 101)) AS v;
              INSERT INTO idempotency_keys (principal_id, operation, key, request_digest, answer, expires_at)
-             VALUES ('u', 'o', 'gone', '', '{}', 100 * 86400000), ('u', 'o', 'live', '', '{}', 101 * 86400000);
+             VALUES ('u', 'o', 'gone', '', '{}', 100 * CAST(86400000 AS BIGINT)), ('u', 'o', 'live', '', '{}', 101 * CAST(86400000 AS BIGINT));
              INSERT INTO flow_steps (id_hash, kind, source_address, created_at, expires_at, \"values\")
-             VALUES ('gone', 'handoff', '', 0, 100 * 86400000 - 600000, '{}'),
-                    ('counted', 'handoff', '', 0, 100 * 86400000 - 599999, '{}');
+             VALUES ('gone', 'handoff', '', 0, 100 * CAST(86400000 AS BIGINT) - 600000, '{}'),
+                    ('counted', 'handoff', '', 0, 100 * CAST(86400000 AS BIGINT) - 599999, '{}');
              INSERT INTO sign_in_throttle (kind, subject, failures)
              VALUES ('pair', 'gone', '[1, 2]'), ('pair', 'empty', '[]'),
-                    ('pair', 'live', '[1, ' || (100 * 86400000 - 1000) || ']');
+                    ('pair', 'live', '[1, ' || (100 * CAST(86400000 AS BIGINT) - 1000) || ']');
              INSERT INTO deleted_users (user_id, name, deleted_at, deleting_actor_kind,
                  home_cleanup_state, home_cleanup_deadline, home_cleanup)
-             VALUES ('old', 'ada', 80 * 86400000, 'user', '', 0, '[]'),
-                    ('new', 'bob', 81 * 86400000, 'user', '', 0, '[]');",
+             VALUES ('old', 'ada', 80 * CAST(86400000 AS BIGINT), 'user', '', 0, '[]'),
+                    ('new', 'bob', 81 * CAST(86400000 AS BIGINT), 'user', '', 0, '[]');",
         )
         .await
         .unwrap();
@@ -126,15 +126,15 @@ async fn short_lived_rows_go_when_their_time_has_passed() {
 
 #[tokio::test]
 async fn a_tombstone_goes_with_every_row_that_names_it() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     store
         .seed(
             "INSERT INTO sessions (id, owner_id, spec, backend, handle, state, state_reason,
                  generation, intent, intent_attempts, created_at, state_changed_at, row_version)
              SELECT column1, 'u', '{}', 'local', column1, column2, '{}', 1, 'none', 0, 0,
-                 column3 * 86400000, 1
-             FROM (VALUES ('gone', 'deleted', 93), ('recent', 'deleted', 94), ('stopped', 'stopped', 1));
+                 column3 * CAST(86400000 AS BIGINT), 1
+             FROM (VALUES ('gone', 'deleted', 93), ('recent', 'deleted', 94), ('stopped', 'stopped', 1)) AS v;
              INSERT INTO session_objects (session_id, generation, backend, object_name, needs, status, created_at)
              SELECT id, 1, 'local', id, '[]', 'removed', 0 FROM sessions;
              INSERT INTO session_events (id, session_id, at, to_state, reason, actor_kind, generation)
@@ -143,7 +143,7 @@ async fn a_tombstone_goes_with_every_row_that_names_it() {
              SELECT id, id, 1, 'launch', x'00', x'00', 0 FROM sessions;
              INSERT INTO content_cookies (id_hash, user_id, session_id, generation, host_form,
                  sign_in_session_id, created_at, expires_at)
-             SELECT id, 'u', id, 1, 'session', 's', 0, 200 * 86400000 FROM sessions;
+             SELECT id, 'u', id, 1, 'session', 's', 0, 200 * CAST(86400000 AS BIGINT) FROM sessions;
              INSERT INTO session_startup_log (session_id, generation, tail, truncated, updated_at)
              SELECT id, 1, '[]', 0, 0 FROM sessions;",
         )
@@ -166,7 +166,7 @@ async fn a_tombstone_goes_with_every_row_that_names_it() {
 /// AUDT-04: old events go, names go earlier, and the hold keeps both.
 #[tokio::test]
 async fn the_audit_log_records_its_own_shortening() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let named = |kind, member: &str| {
         vec![
@@ -217,7 +217,7 @@ async fn the_audit_log_records_its_own_shortening() {
 
 #[tokio::test]
 async fn more_rows_than_one_batch_all_go() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     store
         .seed(
@@ -235,7 +235,7 @@ async fn more_rows_than_one_batch_all_go() {
 /// DATA-06: the cleanup is a task of the instance that holds the lease.
 #[tokio::test]
 async fn an_instance_without_the_lease_cleans_nothing() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = dir.open().await.unwrap();
     let error = store.clean_up(KEEP, NOW).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::StoreLeaseHeld);
@@ -246,7 +246,7 @@ async fn an_instance_without_the_lease_cleans_nothing() {
 /// between two of them.
 #[tokio::test]
 async fn no_session_is_deleted_without_the_lease() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = dir.open().await.unwrap();
     store
         .seed(

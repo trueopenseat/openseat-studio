@@ -1,6 +1,6 @@
 //! The audit log.
 
-use super::{SqliteStore, db, finish};
+use super::{Connection, Database, Engine, Record, db, finish};
 use crate::model::{AuditFilter, Page};
 use crate::repo::{Audit, Events, unavailable};
 use openseat_studio_types::Timestamp;
@@ -10,8 +10,7 @@ use openseat_studio_types::id::AuditEventId;
 use openseat_studio_types::launcher::BoxFuture;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{QueryBuilder, Row, Sqlite};
+use sqlx::{QueryBuilder, Row};
 
 /// The word of a value that JSON writes as a text.
 fn word<T: Serialize>(value: &T) -> Result<String> {
@@ -23,17 +22,13 @@ fn word<T: Serialize>(value: &T) -> Result<String> {
 
 /// Numbers the events and writes them. It is the last statement of a
 /// transaction (DATA-02, `audit_seq`).
-pub(super) async fn append(
-    tx: &mut SqliteConnection,
-    events: Events,
-    now: Timestamp,
-) -> Result<()> {
+pub(super) async fn append(tx: &mut Connection, events: Events, now: Timestamp) -> Result<()> {
     let count = i64::try_from(events.len()).map_err(unavailable)?;
     if count == 0 {
         return Ok(());
     }
     let last: i64 =
-        sqlx::query_scalar("UPDATE audit_seq SET last_seq = last_seq + ? RETURNING last_seq")
+        sqlx::query_scalar("UPDATE audit_seq SET last_seq = last_seq + $1 RETURNING last_seq")
             .bind(count)
             .fetch_one(&mut *tx)
             .await
@@ -42,7 +37,7 @@ pub(super) async fn append(
         sqlx::query(
             "INSERT INTO audit_events (id, seq, created_at, kind, actor_kind, actor_id, subject_kind,
                  subject_id, outcome, reason, request_id, source_addr, detail)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         )
         .bind(AuditEventId::new().to_string())
         .bind(seq)
@@ -64,7 +59,7 @@ pub(super) async fn append(
     Ok(())
 }
 
-impl Audit for SqliteStore {
+impl Audit for Engine {
     fn record(&self, events: Events, now: Timestamp) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move { finish(self.begin().await?, events, now).await })
     }
@@ -75,7 +70,7 @@ impl Audit for SqliteStore {
     ) -> BoxFuture<'_, Result<Vec<AuditEvent>>> {
         Box::pin(async move {
             let mut query =
-                QueryBuilder::new(format!("SELECT {COLUMNS} FROM audit_events WHERE 1"));
+                QueryBuilder::new(format!("SELECT {COLUMNS} FROM audit_events WHERE 1 = 1"));
             matching(&mut query, &filter)?;
             let (after, order) = if filter.ascending {
                 (" AND seq > ", " ORDER BY seq LIMIT ")
@@ -86,7 +81,7 @@ impl Audit for SqliteStore {
                 query.push(after).push_bind(seq);
             }
             query.push(order).push_bind(i64::from(page.limit));
-            let rows = query.build().fetch_all(&self.readers).await.map_err(db)?;
+            let rows = query.build().fetch_all(&self.readers()).await.map_err(db)?;
             rows.iter().map(event).collect()
         })
     }
@@ -95,7 +90,7 @@ impl Audit for SqliteStore {
             let row = QueryBuilder::new(format!("SELECT {COLUMNS} FROM audit_events WHERE id = "))
                 .push_bind(id.to_string())
                 .build()
-                .fetch_optional(&self.readers)
+                .fetch_optional(&self.readers())
                 .await
                 .map_err(db)?;
             row.as_ref().map(event).transpose()
@@ -105,12 +100,12 @@ impl Audit for SqliteStore {
         Box::pin(async move {
             // One statement, so both numbers are of one moment.
             let mut query = QueryBuilder::new(
-                "SELECT count(*), (SELECT last_seq FROM audit_seq) FROM audit_events WHERE 1",
+                "SELECT count(*), (SELECT last_seq FROM audit_seq) FROM audit_events WHERE 1 = 1",
             );
             matching(&mut query, &filter)?;
             query
                 .build_query_as()
-                .fetch_one(&self.readers)
+                .fetch_one(&self.readers())
                 .await
                 .map_err(db)
         })
@@ -121,7 +116,7 @@ const COLUMNS: &str = "id, seq, created_at, kind, actor_kind, actor_id, subject_
      outcome, reason, request_id, source_addr, detail";
 
 /// Adds the conditions of a filter. They hold together.
-fn matching(query: &mut QueryBuilder<Sqlite>, filter: &AuditFilter) -> Result<()> {
+fn matching(query: &mut QueryBuilder<Database>, filter: &AuditFilter) -> Result<()> {
     if !filter.kinds.is_empty() {
         query.push(" AND kind IN (");
         let mut kinds = query.separated(", ");
@@ -164,7 +159,7 @@ fn matching(query: &mut QueryBuilder<Sqlite>, filter: &AuditFilter) -> Result<()
 
 /// An event from its row. The types read their own words, so a word that no
 /// type has is an error.
-fn event(row: &SqliteRow) -> Result<AuditEvent> {
+fn event(row: &Record) -> Result<AuditEvent> {
     let text = |name: &str| row.try_get::<Option<String>, _>(name).map_err(db);
     let number = |name: &str| row.try_get::<i64, _>(name).map_err(db);
     let detail: Value =

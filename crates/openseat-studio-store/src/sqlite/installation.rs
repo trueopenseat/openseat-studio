@@ -1,26 +1,13 @@
 //! The installation and its lease.
 
-use super::{MIGRATIONS, SqliteStore, db};
+use super::{SqliteStore, db};
 use crate::model::{Lease, Retention, StoreFacts};
-use crate::repo::{Installation, unavailable};
+use crate::repo::Installation;
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::error::Result;
 use openseat_studio_types::id::{InstallationId, InstanceId};
 use openseat_studio_types::launcher::BoxFuture;
-use sqlx::Row;
-use sqlx::sqlite::SqliteRow;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
-
-fn lease(row: &SqliteRow) -> Result<Lease> {
-    let time = |name: &str| row.try_get(name).map(Timestamp::from_millis).map_err(db);
-    Ok(Lease {
-        holder: InstanceId::parse(row.try_get("holder").map_err(db)?).map_err(unavailable)?,
-        epoch: row.try_get("epoch").map_err(db)?,
-        acquired_at: time("acquired_at")?,
-        expires_at: time("expires_at")?,
-    })
-}
 
 impl Installation for SqliteStore {
     fn installation_id(&self) -> BoxFuture<'_, Result<InstallationId>> {
@@ -28,27 +15,12 @@ impl Installation for SqliteStore {
     }
 
     fn facts(&self) -> BoxFuture<'_, Result<StoreFacts>> {
-        Box::pin(async move {
-            let row = sqlx::query(
-                "SELECT v.version, v.min_binary_version, m.drain_opened_at
-                 FROM schema_version v CROSS JOIN meta m",
-            )
-            .fetch_one(&self.readers)
-            .await
-            .map_err(db)?;
-            let held = sqlx::query("SELECT holder, epoch, acquired_at, expires_at FROM leases")
-                .fetch_optional(&self.readers)
-                .await
-                .map_err(db)?;
-            let drain: Option<i64> = row.try_get("drain_opened_at").map_err(db)?;
-            Ok(StoreFacts {
-                schema_version: row.try_get("version").map_err(db)?,
-                binary_schema_version: MIGRATIONS.last().map_or(0, |m| m.version),
-                min_binary_version: row.try_get("min_binary_version").map_err(db)?,
-                lease: held.as_ref().map(lease).transpose()?,
-                drain_opened_at: drain.map(Timestamp::from_millis),
-            })
-        })
+        Box::pin(self.read_facts())
+    }
+
+    /// The open did it: no other process has the file.
+    fn prepare(&self, _now: Timestamp) -> BoxFuture<'_, Result<()>> {
+        Box::pin(std::future::ready(Ok(())))
     }
 
     fn take_lease(
@@ -125,15 +97,6 @@ impl Installation for SqliteStore {
 }
 
 impl SqliteStore {
-    /// Notes the epoch of a lease that this store has just taken.
-    fn taken(&self, row: Option<&SqliteRow>) -> Result<Option<Lease>> {
-        let taken = row.map(lease).transpose()?;
-        if let Some(taken) = &taken {
-            self.epoch.store(taken.epoch, Ordering::SeqCst);
-        }
-        Ok(taken)
-    }
-
     fn set_lease_end(&self, lease: Lease, end: Timestamp) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
             let done =

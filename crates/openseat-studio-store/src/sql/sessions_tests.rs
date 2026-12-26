@@ -107,14 +107,14 @@ fn event(kind: AuditKind) -> Events {
     vec![NewAuditEvent::new(kind, Actor::SYSTEM, Outcome::Success)]
 }
 
-async fn count(store: &SqliteStore, sql: &'static str) -> i64 {
+async fn count(store: &Engine, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql)
-        .fetch_one(&store.readers)
+        .fetch_one(&store.readers())
         .await
         .unwrap()
 }
 
-async fn leased(dir: &Dir) -> SqliteStore {
+async fn leased(dir: &Dir) -> Engine {
     let store = dir.open().await.unwrap();
     store
         .take_lease(InstanceId::new(), TTL, NOW)
@@ -126,7 +126,7 @@ async fn leased(dir: &Dir) -> SqliteStore {
 
 /// Moves a session, and fails the test where the store does not.
 async fn go(
-    store: &SqliteStore,
+    store: &Engine,
     session: &Session,
     t: Transition,
     why: Reason,
@@ -147,7 +147,7 @@ async fn go(
         .unwrap()
 }
 
-async fn created(store: &SqliteStore, owner: UserId) -> Session {
+async fn created(store: &Engine, owner: UserId) -> Session {
     let new = new_session(owner, None);
     let session = new.session.clone();
     store.create_session(new, vec![], NOW).await.unwrap();
@@ -158,7 +158,7 @@ async fn created(store: &SqliteStore, owner: UserId) -> Session {
 /// object, its history and its event.
 #[tokio::test]
 async fn a_session_is_read_as_it_was_written() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let new = new_session(UserId::new(), None);
     store
@@ -192,7 +192,7 @@ async fn a_session_is_read_as_it_was_written() {
 /// SOPS-01: two starts at once cannot both take the last place.
 #[tokio::test]
 async fn the_cap_holds_when_two_starts_race() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let owner = UserId::new();
     let (a, b) = tokio::join!(
@@ -208,7 +208,7 @@ async fn the_cap_holds_when_two_starts_race() {
         .await
         .unwrap();
     sqlx::query("UPDATE sessions SET state = 'stopped'")
-        .execute(&store.writer)
+        .execute(&store.writer())
         .await
         .unwrap();
     store
@@ -222,7 +222,7 @@ async fn the_cap_holds_when_two_starts_race() {
 /// first answer of a key stands until it expires.
 #[tokio::test]
 async fn a_key_starts_one_session() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let owner = UserId::new();
     let keyed = |digest: &str| {
@@ -264,7 +264,7 @@ async fn a_key_starts_one_session() {
 /// LIFE-05: of two decisions on one version, one is written.
 #[tokio::test]
 async fn a_change_on_an_old_version_does_nothing() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let session = created(&store, UserId::new()).await;
     let step = Step::Transition(Transition::T2, reason(Reason::CreatingSession));
@@ -290,7 +290,7 @@ async fn a_change_on_an_old_version_does_nothing() {
 /// AT-SESS-05: the store asks the table itself, and a refusal writes nothing.
 #[tokio::test]
 async fn the_store_refuses_what_the_table_does_not_hold() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let session = created(&store, UserId::new()).await;
     for step in [
@@ -311,11 +311,11 @@ async fn the_store_refuses_what_the_table_does_not_hold() {
 /// RECN-02: an instance whose lease another one took writes nothing.
 #[tokio::test]
 async fn a_lost_lease_stops_every_write() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let session = created(&store, UserId::new()).await;
     sqlx::query("UPDATE leases SET epoch = epoch + 1")
-        .execute(&store.writer)
+        .execute(&store.writer())
         .await
         .unwrap();
     let step = Step::Transition(Transition::T2, reason(Reason::CreatingSession));
@@ -351,7 +351,7 @@ async fn a_lost_lease_stops_every_write() {
 #[tokio::test]
 async fn a_resume_starts_a_new_generation() {
     use LifecycleActor as A;
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let mut session = created(&store, UserId::new()).await;
     let id = session.id;
@@ -468,7 +468,7 @@ async fn a_resume_starts_a_new_generation() {
 #[tokio::test]
 async fn a_forced_delete_leaves_the_object_rows() {
     use LifecycleActor as A;
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     for (actor, left) in [
         (A::System, ObjectRowStatus::Removed),
@@ -507,7 +507,7 @@ async fn a_forced_delete_leaves_the_object_rows() {
 
 #[tokio::test]
 async fn attempts_are_counted_without_a_row_of_the_history() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let s = created(&store, UserId::new()).await;
     let mut failed = change(&s, Step::Same, SYSTEM);
@@ -534,7 +534,7 @@ async fn attempts_are_counted_without_a_row_of_the_history() {
 
 #[tokio::test]
 async fn a_list_is_newest_first_and_filtered() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let owner = UserId::new();
     let mut ids = Vec::new();
@@ -575,7 +575,7 @@ async fn a_list_is_newest_first_and_filtered() {
 
 #[tokio::test]
 async fn findings_change_with_their_events() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let finding = |listings_seen| Finding {
         key: "local/s-x-g1".into(),
@@ -607,7 +607,7 @@ async fn findings_change_with_their_events() {
 #[tokio::test]
 async fn the_sessions_of_a_user_end_with_the_user() {
     use LifecycleActor as A;
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let owner = UserId::new();
     let pending = created(&store, owner).await;
@@ -688,7 +688,7 @@ fn administrator(name: &str) -> (User, LoginIdentity) {
 /// the transaction of that change, and a change that is refused ends none.
 #[tokio::test]
 async fn a_user_who_is_disabled_or_deleted_keeps_no_session() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let (ana, identity) = administrator("ana");
     store
@@ -748,7 +748,7 @@ async fn a_user_who_is_disabled_or_deleted_keeps_no_session() {
 /// Disabling does not touch a stopped session, so its version is the same.
 #[tokio::test]
 async fn a_disabled_owner_resumes_nothing() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     for name in ["ana", "root"] {
         let (user, identity) = administrator(name);
@@ -804,7 +804,7 @@ async fn a_disabled_owner_resumes_nothing() {
 /// it: a short page means the last one.
 #[tokio::test]
 async fn a_row_that_cannot_be_read_stops_no_other_session() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let owner = UserId::new();
     let mut ids = Vec::new();
@@ -814,15 +814,15 @@ async fn a_row_that_cannot_be_read_stops_no_other_session() {
     ids.sort_by_key(|id| std::cmp::Reverse(id.to_string()));
     let broken = async |sql: &'static str, id: SessionId| {
         let done = sqlx::query(sql).bind(id.to_string());
-        done.execute(&store.writer).await.unwrap();
+        done.execute(&store.writer()).await.unwrap();
     };
     broken(
-        "UPDATE sessions SET state_reason = 'x' WHERE id = ?",
+        "UPDATE sessions SET state_reason = 'x' WHERE id = $1",
         ids[1],
     )
     .await;
     broken(
-        "UPDATE session_objects SET needs = 'x' WHERE session_id = ?",
+        "UPDATE session_objects SET needs = 'x' WHERE session_id = $1",
         ids[2],
     )
     .await;
@@ -847,7 +847,7 @@ async fn a_row_that_cannot_be_read_stops_no_other_session() {
 /// then have none, and the first mark that a row gets stays.
 #[tokio::test]
 async fn a_row_from_before_the_start_marks_gets_one_once() {
-    let dir = Dir::new();
+    let Some(dir) = Dir::ready() else { return };
     let store = leased(&dir).await;
     let id = created(&store, UserId::new()).await.id;
     store
