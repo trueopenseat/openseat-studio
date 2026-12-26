@@ -1,0 +1,9 @@
+
+=== first one killed after 4 s, then done again
+297250d62b3546bd656f5a35e992ccd033cdc6c30c75008dc4f81572ac072321
+  killed: 6061 ms (Error: creating container storage: creating an ID-mapped copy of layer "ce9ba3602e5787d37752db91665ec4b67d0b42db4ea0695d)
+  storage: 852 MiB
+  again: 19092 ms ()
+  second: 2389 ms ()
+  storage: 1536 MiB
+  storage: 252 MiB

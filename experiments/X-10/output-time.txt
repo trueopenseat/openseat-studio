@@ -1,0 +1,20 @@
+
+=== image of 300 MiB in 6000 files
+  build: 134146 ms (499556801ff6f4e3e812ab11ff04cd341f337c97ac13f8fd65b03f6ed22ee514)
+  storage: 558 MiB
+  keep-id, first: 35697 ms ()
+  storage: 946 MiB
+  keep-id, second: 4392 ms ()
+  keep-id:uid=33, first: 40463 ms ()
+  storage: 1335 MiB
+  keep-id:uid=33, second: 4363 ms ()
+  default mapping: 4158 ms ()
+
+=== first one killed after 4 s, then done again
+277f6c74953c37573923a4ebae8c677e8e4afe257ded4f6b9d7aedf405ddae79
+  killed: 5959 ms ()
+  storage: 552 MiB
+  again: 14457 ms ()
+  second: 2839 ms ()
+  storage: 936 MiB
+  storage: 252 MiB

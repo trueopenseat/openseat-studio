@@ -1,0 +1,82 @@
+
+=== a good start, how long until the container is there
+  systemd said active after 1259 ms
+  runs after 3 s
+
+=== program missing
+  active for another 2388 ms; unit exit-code 127 failed failed 
+  says: Error: crun: executable file `/no/such` not found in $PATH: No such file or directory: OCI runtime attempted to invoke a command that was not found
+  container (exit 0): created exit=0 mark=mark-51
+
+=== program not executable
+  active for another 3784 ms; unit exit-code 126 failed failed 
+  says: Error: crun: open executable: Permission denied: OCI permission denied
+  container (exit 0): created exit=0 mark=mark-52
+
+=== image not in the store
+  active for another 850 ms; unit exit-code 125 failed failed 
+  says: Error: 127.0.0.1:5000/none:1: image not known
+  container (exit 125): Error: no such object: "openseat-studio-s-bbbbbbbbbbbbbbbb-g53"
+
+=== option that Podman refuses
+  active for another 827 ms; unit exit-code 125 failed failed 
+  says: See 'podman run --help'
+  container (exit 125): Error: no such object: "openseat-studio-s-bbbbbbbbbbbbbbbb-g54"
+
+=== the agent itself ends with 125
+  active for another 5358 ms; unit exit-code 125 failed failed 
+  says: Namespace netns-6568a89f-6615-52d7-2562-410a175cbe12 is gone, exiting
+  container (exit 0): exited exit=125 mark=mark-55
+
+=== configuration of the host that Podman refuses
+  active for another 905 ms; unit exit-code 1 failed failed 
+  says: time="2026-12-26T00:43:40Z" level=error msg="reading system config \"/etc/containers/containers.conf\": decode configuration /etc/containers/containers.conf: toml: line 1: expected '.' or '=', but got 't' instead"
+
+=== the same unit name twice
+Failed to start transient service unit: Unit openseat-studio-c-bbbbbbbbbbbbbbbb-g57.service was already loaded or has a fragment file.
+  exit 1
+  runs after 3 s
+
+=== name taken, other start mark
+  active for another 2766 ms; unit exit-code 125 failed failed 
+  says: Error: creating container storage: the container name "openseat-studio-s-bbbbbbbbbbbbbbbb-g57" is already in use by 999f0365d62d860d374c846bf6e4d7f6291fb27b42f65502ef1fe0d25d5f9bbd. You have to remove that container to be able to reuse that name: that name is 
+  container (exit 0): running exit=0 mark=mark-57
+
+=== the whole unit is killed N ms after systemd said active
+Failed to kill unit openseat-studio-c-bbbbbbbbbbbbbbbb-g58.service: Failed to send signal SIGKILL to auxiliary processes: Invalid argument
+  200 ms: unit signal 9 failed failed | container: Error: no such object: "openseat-studio-s-bbbbbbbbbbbbbbbb-g58" | processes left: 0
+      rm: exit 0 
+Failed to kill unit openseat-studio-c-bbbbbbbbbbbbbbbb-g58.service: Failed to send signal SIGKILL to auxiliary processes: Invalid argument
+  600 ms: unit signal 9 failed failed | container: Error: no such object: "openseat-studio-s-bbbbbbbbbbbbbbbb-g58" | processes left: 0
+      rm: exit 0 openseat-studio-s-bbbbbbbbbbbbbbbb-g58
+Failed to kill unit openseat-studio-c-bbbbbbbbbbbbbbbb-g58.service: Failed to send signal SIGKILL to auxiliary processes: Invalid argument
+  1000 ms: unit signal 9 failed failed | container: created pid=0 | processes left: 0
+      rm: exit 0 openseat-studio-s-bbbbbbbbbbbbbbbb-g58
+Failed to kill unit openseat-studio-c-bbbbbbbbbbbbbbbb-g58.service: Failed to send signal SIGKILL to auxiliary processes: Invalid argument
+  1500 ms: unit signal 9 failed failed | container: created pid=0 | processes left: 0
+      rm: exit 0 openseat-studio-s-bbbbbbbbbbbbbbbb-g58
+Failed to kill unit openseat-studio-c-bbbbbbbbbbbbbbbb-g58.service: Failed to send signal SIGKILL to auxiliary processes: Invalid argument
+  2000 ms: unit signal 9 failed failed | container: initialized pid=20786 | processes left: 0
+      rm: exit 0 openseat-studio-s-bbbbbbbbbbbbbbbb-g58
+Failed to kill unit openseat-studio-c-bbbbbbbbbbbbbbbb-g58.service: Failed to send signal SIGKILL to auxiliary processes: Invalid argument
+  2500 ms: unit signal 9 failed failed | container: running pid=20907 | processes left: 0
+      rm: exit 0 openseat-studio-s-bbbbbbbbbbbbbbbb-g58
+  3000 ms: unit signal 9 failed failed | container: running pid=21029 | processes left: 0
+      rm: exit 0 openseat-studio-s-bbbbbbbbbbbbbbbb-g58
+  3500 ms: unit signal 9 failed failed | container: running pid=21152 | processes left: 0
+      rm: exit 0 openseat-studio-s-bbbbbbbbbbbbbbbb-g58
+Failed to kill unit openseat-studio-c-bbbbbbbbbbbbbbbb-g58.service: Failed to send signal SIGKILL to auxiliary processes: Invalid argument
+  4000 ms: unit signal 9 failed failed | container: running pid=21273 | processes left: 0
+      rm: exit 0 openseat-studio-s-bbbbbbbbbbbbbbbb-g58
+  5000 ms: unit signal 9 failed failed | container: running pid=21396 | processes left: 0
+      rm: exit 0 openseat-studio-s-bbbbbbbbbbbbbbbb-g58
+Failed to kill unit openseat-studio-c-bbbbbbbbbbbbbbbb-g58.service: Failed to send signal SIGKILL to auxiliary processes: Invalid argument
+  6000 ms: unit signal 9 failed failed | container: running pid=21516 | processes left: 0
+      rm: exit 0 openseat-studio-s-bbbbbbbbbbbbbbbb-g58
+
+=== after that
+  runs after 6 s
+  list by label: openseat-studio-s-bbbbbbbbbbbbbbbb-g59 running mark-59 2026-12-26 00:46:37.32112252 +0000 UTC
+
+=== a storage that nobody knows after a kill
+CONTAINER ID  IMAGE       COMMAND     CREATED     STATUS      PORTS       NAMES

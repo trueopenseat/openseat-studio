@@ -1,0 +1,70 @@
+  runs after 6 s
+
+=== limit files
+  unit /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g3.service
+    cgroup.controllers=cpu memory pids 
+    cpu.max=50000 100000 
+    cpu.weight=100 
+    memory.max=268435456 
+    memory.swap.max=0 
+    pids.max=64 
+    pids.current=14 
+  container /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g3.service/libpod-payload-fcea8a1284e43a8e246b3f1f67060c0a3f019c09d05da545f2712b02a205b583
+    cgroup.controllers=cpu memory pids 
+    cpu.max=100000 100000 
+    cpu.weight=100 
+    memory.max=268435456 
+    memory.swap.max=268435456 
+    pids.max=64 
+    pids.current=3 
+Delegate=yes
+DelegateControllers=cpu memory pids
+CPUWeight=100
+CPUQuotaPerSecUSec=500ms
+MemoryMax=268435456
+MemorySwapMax=0
+TasksMax=64
+
+=== where the pieces are
+    /: 
+    /libpod-payload-fcea8a1284e43a8e246b3f1f67060c0a3f019c09d05da545f2712b02a205b583/: /usr/lib/openseat-studio/openseat-studio-agent serve /run/op ; /proc/self/exe sleep 100000 ; 
+    /runtime/: /usr/bin/podman run --pull=never --name openseat-studio-s-bb ; /usr/bin/conmon --api-version 1 -c fcea8a1284e43a8e246b3f1f6 ; /usr/bin/pasta --config-net -t none -u none -T none -U none ; 
+
+=== seen from inside
+0::/
+268435456
+64
+100000 100000
+drwxr-xr-x 2 root root 0 Dec 26 00:34 /sys/fs/cgroup
+mkdir: cannot create directory ‘/sys/fs/cgroup/x’: Read-only file system
+
+=== podman exec from a query unit
+Error: crun: writing file `/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g3.service/libpod-payload-fcea8a1284e43a8e246b3f1f67060c0a3f019c09d05da545f2712b02a205b583/cgroup.procs`: Permission denied: OCI permission denied
+
+=== processes
+process 48 refused: Resource temporarily unavailable (os error 11)
+48 children
+
+=== processor, half a core, 3 threads for 20 s
+  used 10095 ms
+
+=== memory, exec that wants 400 MiB
+/root/x10/fn.sh: line 79: 17054 Killed                  ( echo $BASHPID > $CG$(cg $P)/cgroup.procs; exec nsenter -t $P -a -S $i -G $gi "$@" )
+208 MiB
+  exit 0
+/openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g3.service/memory.events:oom_kill 1
+/openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g3.service/libpod-payload-fcea8a1284e43a8e246b3f1f67060c0a3f019c09d05da545f2712b02a205b583/memory.events:oom_kill 1
+  status running oom false; unit success 0 active running 
+
+=== memory, the main process wants 400 MiB
+  unit exit-code 137 failed failed 
+  status exited exit 137 oom false
+oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=openseat.slice,mems_allowed=0,oom_memcg=/openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g3.service,task_memcg=/openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g3.service/libpod-payload-97f55f84913e14fbabc238f77b45741dfe16c64ee3691d9afdd22a61eaae9a06,task=openseat-studio,pid=17163,uid=1000
+Memory cgroup out of memory: Killed process 17163 (openseat-studio) total-vm:222824kB, anon-rss:221184kB, file-rss:384kB, shmem-rss:0kB, UID:1000 pgtables:476kB oom_score_adj:0
+ls: cannot access '/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g3.service': No such file or directory
+
+=== unit limit lower than that of the container
+  runs after 4 s
+/root/x10/fn.sh: line 79: 17385 Killed                  ( echo $BASHPID > $CG$(cg $P)/cgroup.procs; exec nsenter -t $P -a -S $i -G $gi "$@" )
+80 MiB
+oom_kill 1

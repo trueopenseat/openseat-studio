@@ -115,8 +115,8 @@ run had none in either case.
 - `cpu.max`, `cpu.weight`, `memory.max`, `memory.swap.max` and `pids.max` of the unit agree with
   the profile. Podman's own values are one level below; the lower limit wins, tried
   for processor time and memory. `memory.swap.max` of the container is not 0 as the unit's is.
-- 20 s of three busy threads used 10.2 s at half a core. Of 64 processes the
-  session had 47 for itself; podman, conmon and pasta take about 15 threads.
+- 20 s of three busy threads used 10.1 s at half a core. Of 64 processes the
+  session had 48 for itself; podman, conmon and pasta take about 15 threads.
 - Memory: the kernel killed the program that asked for 400 of 256 MiB, and the
   session went on. `oom_kill` counted in both control groups. When the main process
   is the one killed, the exit status is 137 and the control groups are gone with
@@ -164,7 +164,7 @@ bounds them. Root could remove all of it.
 
 ## Start, failure, stop (`crash.sh`, `life.sh`)
 
-systemd reported the unit active 2 to 5 s before the container ran.
+systemd reported the unit active seconds before the container ran.
 
 | What went wrong | Exit status of the client | Container record left |
 | --- | --- | --- |
@@ -199,12 +199,12 @@ systemd reported the unit active 2 to 5 s before the container ran.
 
 The agent is process 1 of the container. The stand-in does not handle SIGTERM,
 and the kernel does not deliver it then: each stop took its whole grace, 35 s for
-the unit. A program with a handler ended in 1 to 3 s.
+the unit. A program with a handler ended in 0.4 to 4 s.
 
 ## Files of the home (`config.sh`)
 
 `containers.conf` (runtime, conmon, hook, seccomp profile, environment),
-`storage.conf`, `registries.conf`, `mounts.conf` and the credential files each had an effect with the
+`storage.conf`, `registries.conf`, `policy.json`, `mounts.conf` and the two credential files each had an effect with the
 person's own `HOME`; three programs of the home ran on the host. In the environment of
 the Studio none had one, for a query, a pull and a launch, while the operator's
 mirror in `/etc/containers/registries.conf` was used.
@@ -232,8 +232,8 @@ Under emulation, image of 300 MiB in 6000 files on 85 MiB of base:
 
 | Mapping | First container | Second | Storage afterwards |
 | --- | --- | --- | --- |
-| `keep-id` | 34 s | 4 s | 390 to 779 MiB |
-| `keep-id:uid=33,gid=33` | 41 s | 5 s | 1167 MiB |
+| `keep-id` | 36 s | 4 s | 558 to 946 MiB |
+| `keep-id:uid=33,gid=33` | 40 s | 4 s | 1335 MiB |
 
 **Each mapping is a full copy of the image.** An image of 5 GiB needs 10 GiB, and
 15 with a second mapping. A copy that was killed after 4 s left nothing broken,

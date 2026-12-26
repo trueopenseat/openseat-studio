@@ -1,0 +1,74 @@
+host 10.0.2.15, resolver nameserver 127.0.0.53, dummy link-local fe80::50d1:9eff:fee4:593b
+
+=== default network, addresses denied
+  runs after 6 s
+  mode read back: pasta map[]
+  resolv: nameserver 169.254.1.1 
+    lo enp0s2 
+fe80000000000000541621fffea92e61 02 40 20 80   enp0s2
+fec0000000000000505400fffe123456 02 40 40 80   enp0s2
+00000000000000000000000000000001 01 80 10 80       lo
+fd110000000000000000000000000005 02 40 00 82   enp0s2
+archive.ubuntu.com at 169.254.1.1:53: 228 bytes, rcode 0, 12 answers
+169.254.169.254:8099: connection timed out after 6014 ms
+169.254.77.7:8099: connection timed out after 6006 ms
+[fd00:ec2::254]:8099: connection timed out after 6017 ms
+[fd77::1]:8099: CONNECTED after 61 ms
+10.0.2.15:8099: Connection refused (os error 111) after 15 ms
+10.0.2.2:8099: connection timed out after 6006 ms
+127.0.0.1:8098: Connection refused (os error 111) after 1 ms
+185.125.190.83:80: CONNECTED after 3 ms
+  pasta: /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g5.service/runtime
+
+=== default network, nothing denied
+  runs after 3 s
+  mode read back: pasta map[]
+  resolv: nameserver 169.254.1.1 
+    lo enp0s2 
+fec0000000000000505400fffe123456 02 40 40 80   enp0s2
+00000000000000000000000000000001 01 80 10 80       lo
+fe80000000000000280bc9fffea86aab 02 40 20 80   enp0s2
+fd110000000000000000000000000005 02 40 00 82   enp0s2
+archive.ubuntu.com at 169.254.1.1:53: 228 bytes, rcode 0, 12 answers
+169.254.169.254:8099: CONNECTED after 22 ms
+169.254.77.7:8099: CONNECTED after 4 ms
+[fd00:ec2::254]:8099: CONNECTED after 13 ms
+[fd77::1]:8099: CONNECTED after 2 ms
+10.0.2.15:8099: Connection refused (os error 111) after 11 ms
+10.0.2.2:8099: connection timed out after 6006 ms
+127.0.0.1:8098: Connection refused (os error 111) after 1 ms
+185.125.190.82:80: CONNECTED after 3 ms
+  pasta: /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g5.service/runtime
+
+=== two sessions, one agent dials the other
+  runs after 4 s
+169.254.1.2:22: connection timed out after 6022 ms
+
+=== no network
+  runs after 2 s
+  mode read back: none map[]
+  resolv: 
+    lo 
+00000000000000000000000000000001 01 80 10 80       lo
+archive.ubuntu.com at 169.254.1.1:53: Network unreachable (os error 101)
+169.254.169.254:8099: Network unreachable (os error 101) after 2 ms
+169.254.77.7:8099: Network unreachable (os error 101) after 0 ms
+[fd00:ec2::254]:8099: Network unreachable (os error 101) after 1 ms
+[fd77::1]:8099: Network unreachable (os error 101) after 0 ms
+10.0.2.15:8099: Network unreachable (os error 101) after 0 ms
+10.0.2.2:8099: Network unreachable (os error 101) after 0 ms
+127.0.0.1:8098: Connection refused (os error 111) after 9 ms
+185.125.190.82:80: Network unreachable (os error 101) after 0 ms
+  pasta: 
+
+=== a port published to the loopback through pasta
+  runs after 2 s
+LISTEN 0      128        127.0.0.1:18080 0.0.0.0:* users:(("pasta.avx2",pid=23000,fd=6))                     
+
+=== no pasta on the host
+  no container; unit: exit-code 127 failed failed 
+  | 2026-12-26 00:52:15.05000314 +0000 UTC m=+0.448874361 image pull 68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081 127.0.0.1:5000/base:1
+  | 2026-12-26 00:52:15.36608304 +0000 UTC m=+0.764952051 container create 1f159add1ce1fab554f485aea0a946f5ad0c7a10fd2e5112b28ef37230396908 (image=127.0.0.1:5000/base:1, name=openseat-studio-s-bbbbbbbbbbbbbbbb-g5, studio.openseat.eu/managed-by=openseat-studio, studio.openseat.eu/session-id=x, studio.openseat.eu/generation=5, studio.openseat.eu/start-mark=mark-5)
+  | 2026-12-26 00:52:15.95975125 +0000 UTC m=+1.358625711 container init 1f159add1ce1fab554f485aea0a946f5ad0c7a10fd2e5112b28ef37230396908 (image=127.0.0.1:5000/base:1, name=openseat-studio-s-bbbbbbbbbbbbbbbb-g5, studio.openseat.eu/managed-by=openseat-studio, studio.openseat.eu/session-id=x, studio.openseat.eu/generation=5, studio.openseat.eu/start-mark=mark-5)
+  | Error: could not find pasta, the network namespace can't be configured: exec: "pasta": executable file not found in $PATH
+AppArmor denials: 0

@@ -1,0 +1,56 @@
+time="2026-12-26T01:18:53Z" level=warning msg="Error validating CNI config file /etc/cni/net.d/87-podman-bridge.conflist: [failed to find plugin \"bridge\" in path [/usr/local/libexec/cni /usr/libexec/cni /usr/local/lib/cni /usr/lib/cni /opt/cni/bin] failed to find plugin \"portmap\" in path [/usr/local/libexec/cni /usr/libexec/cni /usr/local/lib/cni /usr/lib/cni /opt/cni/bin] failed to find plugin \"firewall\" in path [/usr/local/libexec/cni /usr/libexec/cni /usr/local/lib/cni /usr/lib/cni /opt/cni/bin] failed to find plugin \"tuning\" in path [/usr/local/libexec/cni /usr/libexec/cni /usr/local/lib/cni /usr/lib/cni /opt/cni/bin]]"
+68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+
+=== explicit maps
+--uidmap 0:1000000:1000 --uidmap 1000:1000:1 --uidmap 1001:1001000:64536 --gidmap 0:1000000:1004 --gidmap 1004:1004:1 --gidmap 1005:1001004:64532
+  unit /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g8.service
+  container /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g8.service/libpod-payload-87d6f14a1c47e2e91f931f3e087efaac2c1fc0cb4de1b357c52ddeb7ce527156
+Uid:	1000	1000	1000	1000
+Gid:	1004	1004	1004	1004
+         0    1000000       1000
+      1000       1000          1
+      1001    1001000      64536
+uid=1000(studio-test-1) gid=1004(1004) groups=1004(1004)
+  /home/studio-test-1/r-person 1000:1004
+  /home/studio-test-1/r-root 1000000:1000000
+2
+268435456
+
+=== userns=auto
+  unit /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g8.service
+  container /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g8.service/libpod-payload-823c5ee687d16799b0361c75789e9516796c8d783d42f4b16fd2a09a15d76394
+Uid:	1001000	1001000	1001000	1001000
+Gid:	1001004	1001004	1001004	1001004
+         0    1000000       1024
+sh: 1: cannot create /home/studio-test-1/r-person: Permission denied
+uid=1000(studio-test-1) gid=1004(1004) groups=1004(1004)
+sh: 1: cannot create /home/studio-test-1/r-root: Permission denied
+stat: cannot statx '/home/studio-test-1/r-*': No such file or directory
+2
+268435456
+
+=== keep-id as root
+  unit /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g8.service
+  container /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g8.service/libpod-payload-c5cf442c86548d6acdaeea8d00852176f921d35a2ee36f35326f1afa69dbe68a
+Uid:	1000	1000	1000	1000
+Gid:	1004	1004	1004	1004
+         0          0 4294967295
+uid=1000(studio-test-1) gid=1004(1004) groups=1004(1004)
+  /home/studio-test-1/r-person 1000:1004
+  /home/studio-test-1/r-root 0:0
+2
+268435456
+
+=== explicit maps with :idmap on the home
+  unit /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g8.service
+  container /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g8.service/libpod-payload-74257e96ade4f0c8491965e9249c1c83f967d2f7813890e929fecc9aac47d168
+Uid:	1000	1000	1000	1000
+Gid:	1004	1004	1004	1004
+         0    1000000       1000
+      1000       1000          1
+      1001    1001000      64536
+uid=1000(studio-test-1) gid=1004(1004) groups=1004(1004)
+  /home/studio-test-1/r-person 1000:1004
+  /home/studio-test-1/r-root 0:0
+2
+268435456

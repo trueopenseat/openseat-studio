@@ -1,0 +1,25 @@
+time="2026-12-26T01:07:52Z" level=warning msg="Error validating CNI config file /etc/cni/net.d/87-podman-bridge.conflist: [failed to find plugin \"bridge\" in path [/usr/local/libexec/cni /usr/libexec/cni /usr/local/lib/cni /usr/lib/cni /opt/cni/bin] failed to find plugin \"portmap\" in path [/usr/local/libexec/cni /usr/libexec/cni /usr/local/lib/cni /usr/lib/cni /opt/cni/bin] failed to find plugin \"firewall\" in path [/usr/local/libexec/cni /usr/libexec/cni /usr/local/lib/cni /usr/lib/cni /opt/cni/bin] failed to find plugin \"tuning\" in path [/usr/local/libexec/cni /usr/libexec/cni /usr/local/lib/cni /usr/lib/cni /opt/cni/bin]]"
+68b689f5716f
+
+=== additional store /var/lib/x10-shared
+  from the file of the host: 0 images
+  by option: 127.0.0.1:5000/base ro=true
+  run '': Error: creating /etc/mtab symlink: permission denied  2 s, own storage 1 MiB
+  run '--userns=keep-id': Error: creating container storage: error during chown: remove usr/bin/perl5.38.2: permission denied: exit status 1  2 s, own storage 1 MiB
+
+=== additional store /srv/homes/x10-shared
+  from the file of the host: 0 images
+  by option: 127.0.0.1:5000/base ro=true
+  run '': Error: creating /etc/mtab symlink: permission denied  2 s, own storage 1 MiB
+  run '--userns=keep-id': Error: creating container storage: error during chown: remove usr/bin/perl5.38.2: permission denied: exit status 1  3 s, own storage 1 MiB
+
+=== a local store with no space left
+  pull: 68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+/dev/loop0           134    85        39  69% /var/lib/openseat-studio-storage/studio-test-dir
+  images left: 1, 3 entries in overlay
+  first container under keep-id: Error: creating container storage: creating an ID-mapped copy of layer "39053e83790141c767c1df1de71f74b958ed2f3d192e41862d1f8ee1cb9fbfc6": error during chown: storage-chown-by-maps: lchown usr/lib/x86_64-linux-gnu/libcrypto.so.3: no space left on device: exit status 1
+/dev/loop0           134    85        39  69% /var/lib/openseat-studio-storage/studio-test-dir
+  containers left: 0
+  full, info: /var/lib/openseat-studio-storage/studio-test-dir
+  full, ps: CONTAINER ID  IMAGE       COMMAND     CREATED     STATUS      PORTS       NAMES
+  full, pull: Error: initializing destination containers-storage:[overlay@/var/lib/openseat-studio-storage/studio-test-dir+/run/user/1500/containers]127.0.0.1:5000/base:1: creating a temporary directory: mkdir /var/lib/openseat-studio-storage/studio-test-dir/openseat-studio-podman/container_images_storage13046112

@@ -1,0 +1,21 @@
+
+=== no option for the control group
+  127.0.0.1:5000/base:1 id -u: Error: OCI runtime error: crun: error `creating` systemd unit `libpod-4aa24182e607e80d6243afa4fe12ddb33728215f1fef460b9e3130fe6f27562d.scope`: got `failed`
+
+=== split
+  --cgroups=split 127.0.0.1:5000/base:1 id -u: 33
+
+=== the agent of the host as the only program
+  --cgroups=split -v /usr/lib/openseat-studio/openseat-studio-agent:/usr/lib/openseat-studio/openseat-studio-agent:ro --entrypoint /usr/lib/openseat-studio/openseat-studio-agent 127.0.0.1:5000/base:1 --version: agent stand-in 1
+
+=== ready name
+localhost/openseat-studio-ready:0123456789abcdef 68b689f5716f
+127.0.0.1:5000/base:1 68b689f5716f
+  exists: exit 0
+Untagged: localhost/openseat-studio-ready:0123456789abcdef
+127.0.0.1:5000/base:1 68b689f5716f
+
+=== supplementary groups
+  --cgroups=split --group-add keep-groups -v /srv/shared:/srv/shared 127.0.0.1:5000/base:1 sh -c id; touch /srv/shared/c && echo wrote: wrote
+total 0
+-rw-r--r-- 1 100033 1000 0 Dec 26 00:31 c

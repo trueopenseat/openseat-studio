@@ -15,8 +15,9 @@ Run on 2026-12-25 and 26, in the machine and with the versions of
 
 ## Who reads what
 
-`podman` and `getsubids` are linked with `libsubid`; `newuidmap` is not. Ubuntu
-ships the plugin `libsubid_sss.so` in `sssd-common`, so nothing has to be
+`podman` and `getsubids` are linked with `libsubid`. `newuidmap` is not, but it has
+the same code inside and **follows the `subid:` line too**: with `subid: sss` it
+refused a range that is in `/etc/subuid` (`uid range … not allowed`). Ubuntu ships the plugin `libsubid_sss.so` in `sssd-common`, so nothing has to be
 installed for a directory that has ranges. There is no `subid:` line at first.
 
 | Entry in `/etc/subuid` and `/etc/subgid` | `getsubids NAME` | `getsubids -g NAME` | Podman |
@@ -61,8 +62,8 @@ for both. `subid: files` and no line are the same.
   answers; a new container fails.
 - **`podman system migrate` does not give the storage the new ids.** After the
   change from 500000 to 800000 and `migrate`, a `keep-id` container failed with
-  `permission denied` on the old copy, `rmi` and `system reset` failed as well, and
-  3400 files still belonged to 500000. Only root could empty the directory, and
+  `permission denied` on the old copy, and so did `rmi`. `system reset` failed too, but
+  because it wants to write below the `XDG_CONFIG_HOME` of the Studio. 3400 files still belonged to 500000. Only root could empty the directory, and
   after that it worked. The person should delete their images before the change.
 
 ## What an administrator has to do
@@ -78,5 +79,5 @@ for both. `subid: files` and no line are the same.
 
 - FreeIPA with central ranges: needs its own server, about 2 GB of memory more than
   this machine has room for. Active Directory, and names of the form `user@domain`.
-- A range that the directory gives and `newuidmap` does not see: `newuidmap` has no
-  `libsubid` here. Whether it finds a range of FreeIPA is the first thing to try there.
+- A range that a directory really gives. Podman and `newuidmap` both ask the
+  source that `subid:` names, but no such range was there to be found.

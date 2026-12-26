@@ -1,0 +1,22 @@
+
+=== start
+unit /user.slice/user-1000.slice/user@1000.service/app.slice/x10-d2.service
+container /user.slice/user-1000.slice/user@1000.service/app.slice/x10-d2.service/libpod-payload-6b3c02b16e0dc98dd4eee7d1de93a19019d2ee4a86921c4c19942c95a0d1bfa5
+    cgroup.controllers=cpu memory pids 
+    cpu.max=50000 100000 
+    cpu.weight=100 
+    memory.max=268435456 
+    memory.swap.max=0 
+    pids.max=64 
+    pids.current=15 
+delegated to the manager: cpu memory pids
+
+=== memory
+/root/x10/fn.sh: line 79: 24462 Killed                  ( echo $BASHPID > $CG$(cg $P)/cgroup.procs; exec nsenter -t $P -a -S $i -G $gi "$@" )
+208 MiB
+oom_kill 1
+
+=== restart of the user manager
+unit: inactive, process: gone
+ps: time="2026-12-26T00:55:01Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process"
+podman system migrate: stopped 6b3c02b16e0dc98dd4eee7d1de93a19019d2ee4a86921c4c19942c95a0d1bfa5; ps: openseat-studio-s-bbbbbbbbbbbbbbbb-g7=stopping

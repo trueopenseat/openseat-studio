@@ -1,0 +1,85 @@
+68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+
+=== linger: restart of the user manager with no container
+  pause: 7635 /user.slice/user-1000.slice/user@1000.service/user.slice/podman-pause-a4da7f02.scope
+  podman ps -a:  (exit 0)
+  pause: 7713 /user.slice/user-1000.slice/user@1000.service/user.slice/podman-pause-ee4776ff.scope
+  runs after 18 s
+
+=== linger: which command makes the pause process
+  runs after 5 s
+  the launch itself:
+  pause: 7977 /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g39.service/runtime
+  podman ps -a: time="2026-12-26T00:10:46Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process"  (exit 0)
+stopped 05de6a9f22fe3af9fe10081b928ab2c390484cd2cb0bd47c585795240a3ad8a6
+time="2026-12-26T00:10:50Z" level=error msg="Unable to clean up network for container 05de6a9f22fe3af9fe10081b928ab2c390484cd2cb0bd47c585795240a3ad8a6: \"unmounting network namespace for container 05de6a9f22fe3af9fe10081b928ab2c390484cd2cb0bd47c585795240a3ad8a6: failed to unmount NS: at /run/user/1000/netns/netns-6e3a91a8-39e6-ef66-fa08-da20382607b9: invalid argument\""
+05de6a9f22fe3af9fe10081b928ab2c390484cd2cb0bd47c585795240a3ad8a6
+  podman ps -a:  (exit 0)
+  a query before the launch:
+  pause: 8317 /user.slice/user-1000.slice/user@1000.service/user.slice/podman-pause-785e4eb7.scope
+  runs after 4 s
+  pause: 8317 /user.slice/user-1000.slice/user@1000.service/user.slice/podman-pause-785e4eb7.scope
+  podman ps -a:  (exit 0)
+  pause: 8317 /user.slice/user-1000.slice/user@1000.service/user.slice/podman-pause-785e4eb7.scope
+
+=== linger: restart of the user manager under two sessions
+  runs after 3 s
+  runs after 3 s
+  pause: 8317 /user.slice/user-1000.slice/user@1000.service/user.slice/podman-pause-785e4eb7.scope
+  podman ps -a: openseat-studio-s-bbbbbbbbbbbbbbbb-g41=running openseat-studio-s-bbbbbbbbbbbbbbbb-g42=running  (exit 0)
+  units: success 0 active running / success 0 active running 
+  pause: 8317 process is gone
+  podman ps -a: openseat-studio-s-bbbbbbbbbbbbbbbb-g41=running openseat-studio-s-bbbbbbbbbbbbbbbb-g42=running  (exit 0)
+  pause: 8756 process is gone
+  exec: Error: crun: writing file `/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g41.service/libpod-payload-95ec032e1e827e98122a85bd7c569e5e52cbff4edb962f6fdbaecc456b04718b/cgroup.procs`: Permission denied: OCI permission denied
+  stop: openseat-studio-s-bbbbbbbbbbbbbbbb-g41 exit-code 137 failed failed 
+
+=== linger: both ended and removed, then again a restart with one that ended but was not removed
+  podman ps -a: time="2026-12-26T00:13:01Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process"  (exit 0)
+  podman system migrate: stopped 4bbc1dbc52ad8188c6b86298837d7d2dcf69d626107362ce5923605b66e7cd90
+  podman ps -a: openseat-studio-s-bbbbbbbbbbbbbbbb-g41=exited openseat-studio-s-bbbbbbbbbbbbbbbb-g42=stopping  (exit 0)
+  unit 41: success 0 inactive dead 
+  unit 42: success 0 inactive dead 
+  no container; unit: exit-code 125 failed failed 
+  | 2026-12-26 00:13:06.61857654 +0000 UTC m=+0.446585511 image pull 68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081 127.0.0.1:5000/base:1
+  | Error: creating container storage: the container name "openseat-studio-s-bbbbbbbbbbbbbbbb-g41" is already in use by 95ec032e1e827e98122a85bd7c569e5e52cbff4edb962f6fdbaecc456b04718b. You have to remove that container to be able to reuse that name: that name is already in use, or use --replace to instruct Podman to do so.
+  pause: 9004 process is gone
+  podman ps -a: openseat-studio-s-bbbbbbbbbbbbbbbb-g41=exited openseat-studio-s-bbbbbbbbbbbbbbbb-g42=stopping  (exit 0)
+  no container; unit: exit-code 125 failed failed 
+  | 2026-12-26 00:13:22.06416404 +0000 UTC m=+0.452579081 image pull 68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081 127.0.0.1:5000/base:1
+  | Error: creating container storage: the container name "openseat-studio-s-bbbbbbbbbbbbbbbb-g42" is already in use by 4bbc1dbc52ad8188c6b86298837d7d2dcf69d626107362ce5923605b66e7cd90. You have to remove that container to be able to reuse that name: that name is already in use, or use --replace to instruct Podman to do so.
+
+=== linger: container killed with its unit while the user manager restarts, container left behind
+  runs after 4 s
+Failed to kill unit openseat-studio-c-bbbbbbbbbbbbbbbb-g41.service: Failed to send signal SIGKILL to auxiliary processes: Invalid argument
+  pause: 9152 process is gone
+  podman ps -a: time="2026-12-26T00:13:38Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process"  (exit 0)
+  no container; unit: exit-code 1 failed failed 
+  | time="2026-12-26T00:13:40Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process"
+  podman system migrate: stopped 932297585ecd2a6f208b98308c41c9d9c36c8ed40379b6ac88288c848e12056f
+  podman ps -a: openseat-studio-s-bbbbbbbbbbbbbbbb-g41=stopping  (exit 0)
+  unit 41: signal 9 failed failed 
+  unit 42: exit-code 1 failed failed 
+
+=== own runtime directory: the unit with the pause process ends, another session runs
+68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+  pause: 9659 process is gone
+  runs after 20 s
+  pause: 9740 /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g41.service/runtime
+  runs after 3 s
+  pause: 9740 /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g41.service/runtime
+  pause: 9740 process is gone
+  podman ps -a: openseat-studio-s-bbbbbbbbbbbbbbbb-g41=running openseat-studio-s-bbbbbbbbbbbbbbbb-g42=running  (exit 0)
+  exec: Error: crun: writing file `/sys/fs/cgroup/openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g42.service/libpod-payload-796caaefa50c4b71908b851a204beae2548e663c85fb825ab227e038020f836d/cgroup.procs`: Permission denied: OCI permission denied
+  pause: 10002 process is gone
+
+=== own runtime directory: both end, containers left behind
+  pause: 10002 process is gone
+  podman ps -a: time="2026-12-26T00:16:05Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process"  (exit 0)
+  podman system migrate: stopped 796caaefa50c4b71908b851a204beae2548e663c85fb825ab227e038020f836d
+  podman ps -a: openseat-studio-s-bbbbbbbbbbbbbbbb-g41=stopping openseat-studio-s-bbbbbbbbbbbbbbbb-g42=stopping  (exit 0)
+  unit 41: timeout 9 failed failed 
+  unit 42: timeout 15 failed failed 
+  runs after 5 s
+  podman ps -a: time="2026-12-26T00:16:57Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process"  (exit 0)
+68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081

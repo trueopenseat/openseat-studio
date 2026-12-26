@@ -1,0 +1,49 @@
+
+=== getsubids and a numeric entry
+  getsubids studio-test-dir: 0: studio-test-dir 500000 65536
+  getsubids -g studio-test-dir: Error fetching ranges
+  getsubids 1500: 0: 1500 500000 65536
+  getsubids -g 1500: 0: 1500 500000 65536
+  getsubids -g people: 0: people 500000 65536
+  there is no group with the name of the person
+  numeric and name entry: 0: studio-test-dir 500000 65536;1: studio-test-dir 900000 65536; podman:  0 1500 1; 1 500000 65536; 65537 900000 65536;
+
+=== does newuidmap follow the subid line
+  names in the program: libsubid_%s.so nsswitch.conf 
+  no line:
+  newuidmap: ok,  1 500000 65536
+  newgidmap: ok
+  subid: sss:
+  newuidmap: uid range [1-65537) -> [500000-565536) not allowed
+  newgidmap: gid range [1-65537) -> [500000-565536) not allowed
+
+=== an image whose files have one owner, no range
+a532c69e95feccb4b3b2a1abf198aa79756010f5359b0bcb4cb33805f8078b99
+  --userns=keep-id --user 1500:1500: Error: OCI runtime error: crun: write to `/proc/sys/net/ipv4/ping_group_range`: Invalid argument exit 126
+  --user 0:0: agent stand-in 1 exit 0
+  --userns=keep-id --user 1500:1500 --sysctl net.ipv4.ping_group_range=: Error: OCI runtime error: crun: write to `/proc/sys/net/ipv4/ping_group_range`: Invalid argument exit 126
+  session options: 
+  no container; unit: exit-code 126 failed failed 
+  | 2026-12-26 01:16:12.1515782 +0000 UTC m=+1.611933701 container create 5461ec79747128738e2b382c3b60533772240a2666b93194465ba4d415e4d2a6 (image=localhost/one:latest, name=openseat-studio-s-bbbbbbbbbbbbbbbb-g13, studio.openseat.eu/session-id=x, studio.openseat.eu/generation=13, studio.openseat.eu/start-mark=mark-13, io.buildah.version=1.33.7, studio.openseat.eu/managed-by=openseat-studio)
+  | conmon 5461ec79747128738e2b <nwarn>: runtime stderr: write to `/proc/sys/net/ipv4/ping_group_range`: Invalid argument
+  | conmon 5461ec79747128738e2b <error>: Failed to create container: exit status 1
+  | Error: OCI runtime error: crun: write to `/proc/sys/net/ipv4/ping_group_range`: Invalid argument
+
+=== a start without a range, then the same range again
+68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+  no range: Error: creating container storage: creating an ID-mapped copy of layer "39053e83790141c767c1df1de71f74b958ed2f3d192e41862d1f8ee1cb9fbfc6": error during chown: open var/cache/apt/archives/partial: perm
+  range is back, '--userns=keep-id': 33
+  range is back, '': 33
+
+=== the procedure for another range
+68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+  before: 33
+  after migrate, keep-id: Error: creating container storage: creating read-write layer with ID "58cc5b25fd800695bd33651b6b6feb8f85f9ee7d2c6aa1eb5aca1c93995e2e39": Stat /var/lib/openseat-studio-storage/studio-test-dir/overlay/c
+  default mapping: 33
+  images: 1
+  rmi: Error: openfdat /var/lib/openseat-studio-storage/studio-test-dir/overlay/cfdce17616cf2a6f1a75f4e558cf9e665353e92769389d22614cd10bf9aebc97: permission denied
+  pull again: 
+  keep-id: Error: 127.0.0.1:5000/base:1: image not known
+  reset: time="2026-12-26T01:18:04Z" level=error msg="mkdir /usr/lib/openseat-studio/podman/containers: permission denied"
+  left in the store: 6872 entries, owners    3452 1500;   3418 500000;      1 500041;      1 500042;
+  directory emptied by root: 68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081 33

@@ -1,0 +1,28 @@
+time="2026-12-26T00:40:51Z" level=error msg="Unable to clean up network for container 6ce3eb109dd37f93376338be9dab545681207663b2a5561cfec59f26d9ed6a31: \"unmounting network namespace for container 6ce3eb109dd37f93376338be9dab545681207663b2a5561cfec59f26d9ed6a31: failed to unmount NS: at /run/user/1000/netns/netns-45da6aa3-3101-ab7f-3576-a56a03526040: invalid argument\""
+time="2026-12-26T00:40:51Z" level=error msg="Unable to clean up network for container 90c5b1c63153c48b79dc05c25f6f750c4e61eb000a3c8e9262a903bae592ddde: \"unmounting network namespace for container 90c5b1c63153c48b79dc05c25f6f750c4e61eb000a3c8e9262a903bae592ddde: failed to unmount NS: at /run/user/1000/netns/netns-b44ebe0b-d231-8404-fe35-0093a9cf2fec: invalid argument\""
+time="2026-12-26T00:40:51Z" level=error msg="Unable to clean up network for container 5ae5982c50cc2c22cc50b71b8d00813ebb8e1e74ad06a9bc19c9db3d9ba0df33: \"unmounting network namespace for container 5ae5982c50cc2c22cc50b71b8d00813ebb8e1e74ad06a9bc19c9db3d9ba0df33: failed to unmount NS: at /run/user/1000/netns/netns-0041c41f-30a1-dc44-ddca-08063aca09a9: invalid argument\""
+time="2026-12-26T00:40:51Z" level=error msg="Unable to clean up network for container da27f0d47a1bba26b4b5ea3e2b995d7db9cf14b9b8afeb788b3f2c23b7dd47f8: \"unmounting network namespace for container da27f0d47a1bba26b4b5ea3e2b995d7db9cf14b9b8afeb788b3f2c23b7dd47f8: failed to unmount NS: at /run/user/1000/netns/netns-7f16e667-fdc0-3e26-87be-ac43082230c2: invalid argument\""
+time="2026-12-26T00:40:52Z" level=error msg="Unable to clean up network for container a582069c48470060046c0e9a5e86a847f83ffb672a74924ffc832a06d3ff3076: \"unmounting network namespace for container a582069c48470060046c0e9a5e86a847f83ffb672a74924ffc832a06d3ff3076: failed to unmount NS: at /run/user/1000/netns/netns-4a4f87ef-5808-fc68-65c1-aeee5e8d7da0: invalid argument\""
+
+=== before
+  runs after 4 s
+  pasta processes: 1; from inside: 91.189.92.22:80: CONNECTED after 30 ms
+  pasta was given: /run/user/1000/netns/netns-ef70ef1e-0e5e-7cf4-af03-0afae39d5887 
+
+=== linger off, no login
+ls: cannot access '/run/user/1000': No such file or directory
+  pasta processes: 0; from inside: 91.189.92.22:80: Network unreachable (os error 101) after 1 ms
+  unit success 0 active running 
+  podman stop: Error: default OCI runtime "crun" not found: invalid argument
+  podman rm: Error: default OCI runtime "crun" not found: invalid argument
+  process: alive
+
+=== linger on again
+  pasta processes: 0; from inside: 91.189.92.22:80: Network unreachable (os error 101) after 2 ms
+  podman ps: openseat-studio-s-bbbbbbbbbbbbbbbb-g61 created; process: alive
+  exec: Error: can only create exec sessions on running containers: container state improper
+  stop: openseat-studio-s-bbbbbbbbbbbbbbbb-g61
+  process: alive; unit success 0 active running 
+  rm after the stop of the unit: openseat-studio-s-bbbbbbbbbbbbbbbb-g61
+  process: gone
+  left: 0

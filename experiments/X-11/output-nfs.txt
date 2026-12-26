@@ -1,0 +1,68 @@
+nfs4   rw,relatime,vers=4.2,rsize=524288,wsize=524288,namlen=255,hard,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=127.0.0.1,local_lock=none,addr=127.0.0.1
+/export/homes 	127.0.0.1(sync,wdelay,hide,no_subtree_check,sec=sys,rw,secure,root_squash,no_all_squash)
+
+=== what a check can see before: home, then local
+exec ok;user.overlay.x ok;user.x ok; fs nfs4
+exec ok;user.overlay.x ok;user.x ok; fs ext4
+
+=== control: storage in the NFS home
+--- driver 'overlay'
+  info: Error: a network file system with user namespaces is not supported.  Please use a mount_program: backing file system is unsupported for this graph driver
+  pull: Error: a network file system with user namespaces is not supported.  Please use a mount_program: backing file system is unsupported for this graph driver
+  run keep-id: Error: a network file system with user namespaces is not supported.  Please use a mount_program: backing file system is unsupported for this graph driver 
+  run default map: Error: a network file system with user namespaces is not supported.  Please use a mount_program: backing file system is unsupported for this graph driver 
+--- driver ''
+  info: time="2026-12-26T01:04:28Z" level=warning msg="The storage 'driver' option should be set in /etc/containers/storage.conf. A driver was picked automatically."
+Error: a network file system with user namespaces is not supported.  Please use a mount_program: backing file system is unsupported for this graph driver
+  pull: time="2026-12-26T01:04:31Z" level=warning msg="The storage 'driver' option should be set in /etc/containers/storage.conf. A driver was picked automatically."
+Error: a network file system with user namespaces is not supported.  Please use a mount_program: backing file system is unsupported for this graph driver
+  run keep-id: time="2026-12-26T01:04:32Z" level=warning msg="The storage 'driver' option should be set in /etc/containers/storage.conf. A driver was picked automatically." Error: a network file system with user namespaces is not supported.  Please use a mount_program: backing file system is unsupported for this graph driver 
+  run default map: time="2026-12-26T01:04:34Z" level=warning msg="The storage 'driver' option should be set in /etc/containers/storage.conf. A driver was picked automatically." Error: a network file system with user namespaces is not supported.  Please use a mount_program: backing file system is unsupported for this graph driver 
+--- driver 'vfs'
+  info: /srv/homes/studio-test-dir/st driver=vfs fs= mount_program=<no value>
+  pull: time="2026-12-26T01:04:59Z" level=error msg="While applying layer: ApplyLayer stdout:  stderr: setting up pivot dir: mkdir /srv/homes/studio-test-dir/st/vfs/dir/39053e83790141c767c1df1de71f74b958ed2f3d192e41862d1f8ee1cb9fbfc6/.pivot_root1880149711: permission denied exit status 1"
+Error: writing blob: adding layer with blob "sha256:faaee9f56cf916790235f000a7d0eac75646ceb7ed43d671bbdac06dc59543e2": ApplyLayer stdout:  stderr: setting up pivot dir: mkdir /srv/homes/studio-test-dir/st/vfs/dir/39053e83790141c767c1df1de71f74b958ed2f3d192e41862d1f8ee1cb9fbfc6/.pivot_root1880149711: permission denied exit status 1
+  run keep-id: Copying blob sha256:faaee9f56cf916790235f000a7d0eac75646ceb7ed43d671bbdac06dc59543e2 time="2026-12-26T01:05:07Z" level=error msg="While applying layer: ApplyLayer stdout:  stderr: setting up pivot dir: mkdir /srv/homes/studio-test-dir/st/vfs/dir/39053e83790141c767c1df1de71f74b958ed2f3d192e41862d1f8ee1cb9fbfc6/.pivot_root2936582597: permission denied exit status 1" Error: writing blob: adding layer with blob "sha256:faaee9f56cf916790235f000a7d0eac75646ceb7ed43d671bbdac06dc59543e2": ApplyLayer stdout:  stderr: setting up pivot dir: mkdir /srv/homes/studio-test-dir/st/vfs/dir/39053e83790141c767c1df1de71f74b958ed2f3d192e41862d1f8ee1cb9fbfc6/.pivot_root2936582597: permission denied exit status 1 
+  run default map: time="2026-12-26T01:05:12Z" level=error msg="While applying layer: ApplyLayer stdout:  stderr: setting up pivot dir: mkdir /srv/homes/studio-test-dir/st/vfs/dir/39053e83790141c767c1df1de71f74b958ed2f3d192e41862d1f8ee1cb9fbfc6/.pivot_root1132169431: permission denied exit status 1" Error: writing blob: adding layer with blob "sha256:faaee9f56cf916790235f000a7d0eac75646ceb7ed43d671bbdac06dc59543e2": ApplyLayer stdout:  stderr: setting up pivot dir: mkdir /srv/homes/studio-test-dir/st/vfs/dir/39053e83790141c767c1df1de71f74b958ed2f3d192e41862d1f8ee1cb9fbfc6/.pivot_root1132169431: permission denied exit status 1 
+
+=== local storage by rootless_storage_path
+--- local
+  info: /var/lib/openseat-studio-storage/studio-test-dir driver=overlay fs=extfs mount_program=<no value>
+  pull: 68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+  run keep-id: 33 0 
+  run default map: 33 
+ad70d60fd78f9782a14bfd82bdac9c62c875fdafb92dd8a49a8f5b1ae0b94759
+
+real	0m17.806s
+user	0m0.419s
+sys	0m0.229s
+3000
+
+=== session with the NFS home
+  runs after 4 s
+uid=1500(studio-test-dir) gid=1500(people) groups=1500(people)
+wrote
+total 12
+drwx------ 2 1500 1500 4096 Dec 26 01:06 .
+drwxr-xr-t 3    0    0 4096 Dec 26 01:06 ..
+-rw-r--r-- 1 1500 1500    2 Dec 26 01:06 n-person
+  as 0: sh: 1: cannot create /srv/homes/studio-test-dir/n-0: Permission denied;ls: cannot open directory '/srv/homes/studio-test-dir': Permission denied;chown: cannot access '/srv/homes/studio-test-dir/n-person': Permission denied;
+  as 33: sh: 1: cannot create /srv/homes/studio-test-dir/n-33: Permission denied;ls: cannot open directory '/srv/homes/studio-test-dir': Permission denied;chown: cannot access '/srv/homes/studio-test-dir/n-person': Permission denied;
+home opened to all:
+  as 0: wrote;chown: changing ownership of '/srv/homes/studio-test-dir/d0': Operation not permitted;
+  as 33: wrote;
+  on the server: /export/homes/studio-test-dir/n-0 500000:500000
+  on the server: /export/homes/studio-test-dir/n-33 500033:500033
+  on the server: /export/homes/studio-test-dir/n-person 1500:1500
+  on the server: /export/homes/studio-test-dir/d0 500000:500000
+  on the server: /export/homes/studio-test-dir/d33 500033:500033
+left after the person removed them: 
+ls: cannot open directory '/srv/homes/studio-test-dir': Permission denied
+root of the host: ls: cannot open directory '/srv/homes/studio-test-dir': Permission denied
+
+=== graphroot mounted noexec
+--- noexec
+  info: /var/lib/openseat-studio-storage/studio-test-dir driver=overlay fs=extfs mount_program=<no value>
+  pull: 68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+  run keep-id: 33 0 
+  run default map: 33 

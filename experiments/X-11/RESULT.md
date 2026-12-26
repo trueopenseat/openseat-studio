@@ -31,7 +31,7 @@ command with a clear message. The shared read-only store does **not** work with
 ## Storage in a local directory
 
 Driver `overlay` on ext4, without a mount program. Pull, containers with and without
-`keep-id`, and a build step that writes 3000 files (25 s under emulation) worked, and the
+`keep-id`, and a build step that writes 3000 files (18 s under emulation) worked, and the
 result runs under `keep-id`.
 
 The home on NFS inside a `keep-id` container:

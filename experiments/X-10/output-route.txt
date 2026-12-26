@@ -1,0 +1,80 @@
+
+=== A: no login, no linger, XDG_RUNTIME_DIR=/run/user/1000 as in the text
+  /run/user/1000: absent; user manager: inactive; linger: not known to logind
+  no container; unit: exit-code 125 failed failed 
+  | time="2026-12-25T23:59:35Z" level=warning msg="Failed to get rootless runtime dir for DefaultAPIAddress: lstat /run/user/1000: no such file or directory"
+  | time="2026-12-25T23:59:36Z" level=warning msg="RunRoot is pointing to a path (/run/user/1000/containers) which is not writable. Most likely podman will fail."
+  | Error: default OCI runtime "crun" not found: invalid argument
+  not running
+
+=== B: no login, no linger, a runtime directory made by root in its place, storage new
+68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+  runs after 18 s
+  unit:      /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g1.service
+  container: /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g1.service/libpod-payload-6e74dbbb68b32278be1e9656ce3ffabf930c6a5676fe6cd08b07d7882657bef5
+    /: 
+    /libpod-payload-6e74dbbb68b32278be1e9656ce3ffabf930c6a5676fe6cd08b07d7882657bef5/: /usr/lib/openseat-studio/openseat-studio-agent serve /run/op ; /proc/self/exe sleep 100000 ; 
+    /runtime/: /usr/bin/podman run --pull=never --name openseat-studio-s-bb ; /usr/bin/podman run --pull=never --name openseat-studio-s-bb ; /usr/bin/podman ; /usr/bin/conmon --api-version 1 -c 6e74dbbb68b32278be1e9656c ; /usr/bin/pasta --config-net -t none -u none -T none -U none ; 
+  pause process: /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g1.service/runtime
+  cgroupfs /run/openseat-studio/podman-1000/containers
+
+=== B: a login comes and goes
+  /run/user/1000: /run/user/1000; user manager: active; linger: no
+Failed to stop x10login.service: Unit x10login.service not loaded.
+  /run/user/1000: absent; user manager: inactive; linger: not known to logind
+  container: running
+  process lives
+
+=== C: linger, storage new
+68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+  /run/user/1000: /run/user/1000; user manager: active; linger: yes
+  runs after 28 s
+  unit:      /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g1.service
+  container: /openseat.slice/openseat-studio.slice/openseat-studio-c-bbbbbbbbbbbbbbbb-g1.service/libpod-payload-076d4909d024d6d6752e76a14a7875409eb0c45e6c6cdf1bf04dfea7bcf42cea
+    /: 
+    /libpod-payload-076d4909d024d6d6752e76a14a7875409eb0c45e6c6cdf1bf04dfea7bcf42cea/: /usr/lib/openseat-studio/openseat-studio-agent serve /run/op ; /proc/self/exe sleep 100000 ; 
+    /runtime/: /usr/bin/podman run --pull=never --name openseat-studio-s-bb ; /usr/bin/conmon --api-version 1 -c 076d4909d024d6d6752e76a14 ; /usr/bin/pasta --config-net -t none -u none -T none -U none ; 
+  pause process: /user.slice/user-1000.slice/user@1000.service/user.slice/podman-pause-1c036e6b.scope
+
+=== C: a login comes and goes
+Failed to stop x10login.service: Unit x10login.service not loaded.
+  /run/user/1000: /run/user/1000; user manager: active; linger: yes
+  container: running
+
+=== C: linger is switched off under the container
+  /run/user/1000: absent; user manager: inactive; linger: not known to logind
+  container: Error: default OCI runtime "crun" not found: invalid argument; unit success 0 active running 
+6481 /usr/bin/podman run --pull=never --name openseat-studio-s-bbbbbbbbbbbbbbbb-g1 --usern
+6530 /usr/bin/conmon --api-version 1 -c 076d4909d024d6d6752e76a14a7875409eb0c45e6c6cdf1bf0
+6534 /usr/lib/openseat-studio/openseat-studio-agent serve /run/openseat-studio/agent/agent
+6560 /proc/self/exe sleep 100000
+
+=== D: no linger, a login that ends under the container
+  /run/user/1000: /run/user/1000; user manager: active; linger: no
+  runs after 5 s
+Failed to stop x10login.service: Unit x10login.service not loaded.
+  /run/user/1000: absent; user manager: inactive; linger: not known to logind
+  unit success 0 active running 
+6845 /usr/bin/podman run --pull=never --name openseat-studio-s-bbbbbbbbbbbbbbbb-g101 --use
+6870 /usr/bin/podman run --pull=never --name openseat-studio-s-bbbbbbbbbbbbbbbb-g101 --use
+6906 /usr/bin/conmon --api-version 1 -c ead8a80cc3c699edca0a3563bba6f1ffc7b770a07bfca4f74e
+6915 /usr/lib/openseat-studio/openseat-studio-agent serve /run/openseat-studio/agent/agent
+6928 /proc/self/exe sleep 100000
+  container: time="2026-12-26T00:05:10Z" level=warning msg="Failed to get rootless runtime dir for DefaultAPIAddress: lstat /run/user/1000: no such file or directory"
+Error: default OCI runtime "crun" not found: invalid argument
+
+=== E: no linger, the launch unit wants user@1000.service
+  /run/user/1000: absent; user manager: inactive; linger: not known to logind
+  runs after 7 s
+  /run/user/1000: /run/user/1000; user manager: active; linger: not known to logind
+Failed to stop x10login.service: Unit x10login.service not loaded.
+  /run/user/1000: absent; user manager: inactive; linger: not known to logind
+  unit success 0 active running ; container: Error: default OCI runtime "crun" not found: invalid argument
+
+=== F: linger is switched off, then the unit is stopped
+  runs after 7 s
+  /run/user/1000: absent; user manager: inactive; linger: not known to logind
+  unit exit-code 143 failed failed 
+  after linger again: openseat-studio-s-bbbbbbbbbbbbbbbb-g103 Created
+  rm: openseat-studio-s-bbbbbbbbbbbbbbbb-g103
+AppArmor denials: 0

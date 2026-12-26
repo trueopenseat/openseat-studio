@@ -1,0 +1,52 @@
+
+=== environment of the Studio
+  graphroot, driver, runtime, conmon: /var/lib/openseat-studio-storage/studio-test-1 overlay /usr/bin/crun /usr/bin/conmon
+  pull through the operator's mirror: 68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+  container: env=none mount=none mkdir=ok
+  programs of the home that ran: 
+
+=== environment of the Studio, launch unit
+  runs after 4 s
+  runtime crun, conmon /run/user/1000/containers/overlay-containers/1b0f248bb10920ad21d700a63227c6be6b43614d35ca56e66e713e6859472b53/userdata/conmon.pid, mounts /run/openseat-studio/agent /usr/lib/openseat-studio/openseat-studio-agent /home/studio-test-1 /run/openseat-studio/s/bbbbbbbbbbbbbbbb-g21 
+  programs of the home that ran: 
+
+=== control: HOME of the person, one kind of file at a time
+--- containers.conf
+  graphroot, driver, runtime, conmon: /var/lib/openseat-studio-storage/studio-test-1 overlay /home/studio-test-1/bin/runtime /home/studio-test-1/bin/conmon
+  pull through the operator's mirror: 68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+  container: env=containersconf mount=none mkdir=mkdir: cannot create directory '/tmp/a': Operation not permitted
+  programs of the home that ran: conmon hook runtime 
+--- storage.conf
+  graphroot, driver, runtime, conmon: /home/studio-test-1/fakestore vfs /usr/bin/crun /usr/bin/conmon
+  pull through the operator's mirror: 68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+  container: env=none mount=none mkdir=ok
+  programs of the home that ran: 
+--- registries.conf
+  graphroot, driver, runtime, conmon: /var/lib/openseat-studio-storage/studio-test-1 overlay /usr/bin/crun /usr/bin/conmon
+  pull through the operator's mirror: Error: initializing source docker://registry.example/base:1: pinging container registry registry.example: Get "https://registry.example/v2/": dial tcp: lookup registry.example on 127.0.0.53:53: no suc
+  container: env=none mount=none mkdir=ok
+  programs of the home that ran: 
+--- policy.json
+  graphroot, driver, runtime, conmon: /var/lib/openseat-studio-storage/studio-test-1 overlay /usr/bin/crun /usr/bin/conmon
+  pull through the operator's mirror: Error: Source image rejected: Running image docker://registry.example/base:1 is rejected by policy.
+  container: env=none mount=none mkdir=ok
+  programs of the home that ran: 
+--- mounts.conf
+  graphroot, driver, runtime, conmon: /var/lib/openseat-studio-storage/studio-test-1 overlay /usr/bin/crun /usr/bin/conmon
+  pull through the operator's mirror: 68b689f5716fc17d08e841b93e6070a7409f89c7d88fb11a3b3513d814857081
+  container: env=none mount=/trace-mounts mkdir=ok
+  programs of the home that ran: 
+--- auth.json
+  graphroot, driver, runtime, conmon: /var/lib/openseat-studio-storage/studio-test-1 overlay /usr/bin/crun /usr/bin/conmon
+  pull through the operator's mirror: 	* error getting credentials - err: exec: "docker-credential-trace": executable file not found in $PATH, out: ``
+  container: env=none mount=none mkdir=ok
+  programs of the home that ran: 
+--- .docker/config.json
+  graphroot, driver, runtime, conmon: /var/lib/openseat-studio-storage/studio-test-1 overlay /usr/bin/crun /usr/bin/conmon
+  pull through the operator's mirror: 	* error getting credentials - err: exec: "docker-credential-trace": executable file not found in $PATH, out: ``
+  container: env=none mount=none mkdir=ok
+  programs of the home that ran: 
+
+=== environment of the Studio without XDG_CONFIG_HOME, and with HOME alone wrong
+  only HOME set: /var/lib/openseat-studio-storage/studio-test-1 /usr/bin/crun
+  only XDG_CONFIG_HOME set, HOME of the person: /var/lib/openseat-studio-storage/studio-test-1 /usr/bin/crun

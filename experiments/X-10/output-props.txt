@@ -1,0 +1,99 @@
+
+=== as in the table, pause process new
+  left: 
+  runs after 14 s
+
+=== NoNewPrivileges=yes
+  pause process there:
+  no container; unit: exit-code 1 failed failed 
+  | time="2026-12-26T00:18:27Z" level=error msg="running `/usr/bin/newuidmap 10857 0 1000 1 1 100000 65536`: newuidmap: write to uid_map failed: Operation not permitted\n"
+  | time="2026-12-26T00:18:27Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": cannot set up namespace using \"/usr/bin/newuidmap\": exit status 1"
+  pause process new:
+  left: time="2026-12-26T00:18:31Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process"
+  no container; unit: exit-code 1 failed failed 
+  | time="2026-12-26T00:18:39Z" level=error msg="running `/usr/bin/newuidmap 11028 0 1000 1 1 100000 65536`: newuidmap: write to uid_map failed: Operation not permitted\n"
+  | time="2026-12-26T00:18:39Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": cannot set up namespace using \"/usr/bin/newuidmap\": exit status 1"
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g70=stopping
+
+=== PrivateUsers=yes
+  pause process there:
+  no container; unit: exit-code 1 failed failed 
+  | time="2026-12-26T00:18:59Z" level=error msg="running `/usr/bin/newuidmap 11289 0 1000 1 1 100000 65536`: newuidmap: write to uid_map failed: Operation not permitted\n"
+  | time="2026-12-26T00:18:59Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": cannot set up namespace using \"/usr/bin/newuidmap\": exit status 1"
+  pause process new:
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g70=stopping
+  no container; unit: exit-code 1 failed failed 
+  | time="2026-12-26T00:19:13Z" level=error msg="running `/usr/bin/newuidmap 11469 0 1000 1 1 100000 65536`: newuidmap: write to uid_map failed: Operation not permitted\n"
+  | time="2026-12-26T00:19:13Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": cannot set up namespace using \"/usr/bin/newuidmap\": exit status 1"
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g70=stopping
+
+=== ProtectHome=yes
+  pause process there:
+  no container; unit: exit-code 200 failed failed 
+  | openseat-studio-c-bbbbbbbbbbbbbbbb-g73.service: Changing to the requested working directory failed: Permission denied
+  pause process new:
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g70=stopping
+  no container; unit: exit-code 200 failed failed 
+  | openseat-studio-c-bbbbbbbbbbbbbbbb-g73.service: Changing to the requested working directory failed: Permission denied
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g70=stopping
+
+=== RestrictNamespaces=yes
+  pause process there:
+  no container; unit: exit-code 1 failed failed 
+  | cannot set user namespace
+  pause process new:
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g70=stopping
+  no container; unit: exit-code 1 failed failed 
+  | cannot clone: Operation not permitted
+  | time="2026-12-26T00:20:16Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": cannot re-exec process"
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g70=stopping
+
+=== CapabilityBoundingSet=
+  pause process there:
+  runs after 2 s
+  pause process new:
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g70=stopping
+  no container; unit: exit-code 1 failed failed 
+  | time="2026-12-26T00:21:26Z" level=error msg="running `/usr/bin/newuidmap 12827 0 1000 1 1 100000 65536`: newuidmap: open of uid_map failed: Permission denied\n"
+  | time="2026-12-26T00:21:26Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": cannot set up namespace using \"/usr/bin/newuidmap\": exit status 1"
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g70=stopping
+
+=== RestrictSUIDSGID=yes
+  pause process there:
+  runs after 2 s
+  pause process new:
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g70=stopping
+  runs after 6 s
+  left: time="2026-12-26T00:23:28Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process"
+
+=== PrivateTmp=yes
+  pause process there:
+  runs after 4 s
+  pause process new:
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g76=stopping
+  runs after 6 s
+  left: time="2026-12-26T00:25:18Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process"
+
+=== ProtectSystem=full
+  pause process there:
+  runs after 4 s
+  pause process new:
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g77=stopping
+  runs after 4 s
+  left: time="2026-12-26T00:27:04Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process"
+
+=== Delegate=no
+  pause process there:
+  runs after 3 s
+  pause process new:
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g78=stopping
+  runs after 4 s
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g78=stopping
+
+=== KillMode=mixed
+  pause process there:
+  runs after 3 s
+  pause process new:
+  left: openseat-studio-s-bbbbbbbbbbbbbbbb-g78=stopping
+  runs after 4 s
+  left: time="2026-12-26T00:30:41Z" level=error msg="invalid internal status, try resetting the pause process with \"/usr/bin/podman system migrate\": could not find any running process: no such process"
