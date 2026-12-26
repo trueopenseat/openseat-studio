@@ -132,16 +132,17 @@ fn agent_process() {
         .init();
     let places = bootstrap::Places::from_env().unwrap();
     let bootstrap = bootstrap::read(&places.file).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _in = runtime.enter();
     let start = session::Start {
         places,
         bootstrap,
         lines: Ring::default(),
         stops: session::Stops::new().unwrap(),
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let status = runtime.block_on(session::run(start)).unwrap();
     std::process::exit(i32::from(status));
 }

@@ -217,7 +217,12 @@ for _ in 1 2 3 4 5; do
     [ "$(grep -c 'PROBLEM:\|NOT ATTEMPTED:' <<<"$found")" = 1 ] || fail "$found"
 done
 echo "$found"
-has "check" "host lingering: off, and refused to the persons" "$found"
+# The account that runs the jobs of a hosted runner lingers already.
+if [ -n "${SUDO_USER:-}" ] && [ -e "/var/lib/systemd/linger/$SUDO_USER" ]; then
+    has "check" "host lingering of $SUDO_USER: on" "$found"
+else
+    has "check" "host lingering: off, and refused to the persons" "$found"
+fi
 if [ -z "$from" ]; then
     has "check" "result: ready" "$found"
 else

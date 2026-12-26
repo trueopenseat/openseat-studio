@@ -22,7 +22,7 @@ use openseat_studio_types::helper::{
 use openseat_studio_types::id::{RequestId, SessionId};
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::launcher::{
-    BackendKind, Labels, NetworkRule, ObjectRef, ProbeReason, StartMark,
+    BackendKind, Labels, LogQuery, NetworkRule, ObjectRef, ProbeReason, StartMark,
 };
 use openseat_studio_types::names;
 use rustix::fs::{FileType, OFlags};
@@ -136,6 +136,25 @@ impl Place {
         .map(drop)
     }
 
+    /// Writes to the log what became of a canary in a container, and its last
+    /// words: they go with it.
+    async fn tell(&self, object: &ObjectRef) {
+        let Self::Containers(engine) = self else {
+            return;
+        };
+        let status = engine.status(object).await;
+        let query = LogQuery {
+            since: None,
+            tail: Some(20),
+            follow: false,
+        };
+        let words: Vec<String> = match engine.logs(object, &query, None).await {
+            Ok(page) => page.lines.iter().map(|l| l.text.clone()).collect(),
+            Err(e) => vec![e.message],
+        };
+        tracing::warn!(?status, ?words, "the canary could not be looked at");
+    }
+
     /// The control group of the canary and a process in it.
     async fn group(&self, object: &ObjectRef) -> Result<Option<(PathBuf, Option<u32>)>> {
         let failed = |e: Refusal| e.into_error(ErrorCode::LauncherStartFailed);
@@ -236,7 +255,13 @@ pub(crate) async fn attempt(
     };
     let made = canary.make(material, limit).await;
     let seen = match &made {
-        Ok(object) => canary.observe(object, limit).await,
+        Ok(object) => {
+            let seen = canary.observe(object, limit).await;
+            if seen.is_err() {
+                place.tell(object).await;
+            }
+            seen
+        }
         Err(_) => Ok(Vec::new()),
     };
     let removed = canary.remove(made.as_ref().ok(), deadline).await;

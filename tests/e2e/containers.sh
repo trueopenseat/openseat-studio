@@ -56,6 +56,7 @@ run() {
         "$work/real_host" --ignored --nocapture --test-threads=1 "$@" && return
     journalctl -u openseat-studio-helper.service --since "$since" -o cat |
         grep -v '"message":"done"' | tail -n 60 >&2
+    journalctl -k --since "$since" -o cat | tail -n 40 >&2
     fail "the suite"
 }
 
