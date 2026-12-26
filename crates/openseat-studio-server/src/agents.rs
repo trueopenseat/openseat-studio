@@ -29,6 +29,7 @@ use ssh::Lines;
 pub(crate) use ssh::{Line, SshStream};
 use std::collections::HashMap;
 use std::io;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
@@ -82,7 +83,7 @@ struct Shared {
     /// the connection, because an agent goes on counting.
     seen: Mutex<HashMap<SessionId, Seen>>,
     refusals: Mutex<Refusals<u32>>,
-    ssh_refusals: Mutex<Refusals<Option<String>>>,
+    ssh_refusals: Mutex<Refusals<Option<IpAddr>>>,
     /// Whether [`Agents::shut_down`] was called.
     ending: watch::Sender<bool>,
 }

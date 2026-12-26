@@ -157,7 +157,7 @@ impl Drop for Place {
 }
 
 /// One client of IPv6 has a whole /64.
-fn network(address: IpAddr) -> IpAddr {
+pub(crate) fn network(address: IpAddr) -> IpAddr {
     match address {
         IpAddr::V4(_) => address,
         IpAddr::V6(v6) => IpAddr::from(std::net::Ipv6Addr::from_bits(

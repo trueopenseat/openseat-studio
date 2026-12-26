@@ -3,6 +3,7 @@
 
 use super::connection::Connection;
 use super::{Agents, Counted, admission, lock};
+use crate::listener::network;
 use openseat_studio_types::agent::{
     MAX_SSH_USER, SshEvent, SshHappened, SshRules, StreamOpen, StreamTarget, protocol_error,
 };
@@ -144,7 +145,9 @@ impl Agents {
 
 async fn refused(shared: &super::Shared, event: NewAuditEvent) {
     let now = shared.clock.now();
-    let source = event.source_addr.clone();
+    // Who has one address of IPv6 has a whole network of them.
+    let source = event.source_addr.as_deref().and_then(|a| a.parse().ok());
+    let source = source.map(network);
     let events = lock(&shared.ssh_refusals).note(source, event, now);
     admission::record(shared, events, now).await;
 }
