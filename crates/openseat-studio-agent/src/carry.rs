@@ -127,6 +127,9 @@ where
             end = outward => end,
         }
     };
+    // The session is let go before the other end has answered, which it may
+    // never do.
+    drop((from, to));
     let close = async {
         let frame = CloseFrame {
             code: end.code.into(),

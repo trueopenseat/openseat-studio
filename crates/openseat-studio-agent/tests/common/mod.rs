@@ -124,7 +124,21 @@ impl Host {
 
     /// The command of the agent as the backend starts it.
     pub fn command(&self) -> Command {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_openseat-studio-agent"));
+        // A test of another crate has no program of the agent. Its test
+        // `agent_process` is one.
+        let mut command = match option_env!("CARGO_BIN_EXE_openseat-studio-agent") {
+            Some(program) => std::process::Command::new(program),
+            None => {
+                let mut this = std::process::Command::new(std::env::current_exe().unwrap());
+                this.args([
+                    "--exact",
+                    "agent_process",
+                    "--nocapture",
+                    "--test-threads=1",
+                ]);
+                this
+            }
+        };
         command
             .env_clear()
             .env("PATH", test_path())

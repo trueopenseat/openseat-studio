@@ -58,7 +58,8 @@ impl Studio {
         // A program that was just written cannot always be started, because
         // the child of another test may still have it open.
         let name_service = dir.join("name-service");
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/name-service.sh");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../openseat-studio-server/tests/common/name-service.sh");
         std::os::unix::fs::symlink(script, &name_service).unwrap();
         let mut config = Config::parse(
             "[server]\nhost = \"studio.example.org\"\nlisten = \"127.0.0.1:0\"\npublic_port = 443\n\

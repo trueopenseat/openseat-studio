@@ -41,9 +41,34 @@ openseat-studio-server = { workspace = true, optional = true }
 openseat-studio-store = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["thread"], optional = true }
 
+[[test]]
+name = "ssh"
+required-features = ["server"]
+
 [dev-dependencies]
 base64.workspace = true
 uuid.workspace = true
+# The test of SSH has a whole server and an agent, as their own tests have.
+openseat-studio-agent = { workspace = true, features = ["session"] }
+openseat-studio-auth = { workspace = true, features = ["test-support"] }
+openseat-studio-launch = { workspace = true, features = ["test-support"] }
+openseat-studio-proxy.workspace = true
+openseat-studio-server = { workspace = true, features = ["test-support"] }
+openseat-studio-store = { workspace = true, features = ["test-support"] }
+openseat-studio-types = { workspace = true, features = ["test-support"] }
+axum.workspace = true
+futures-util.workspace = true
+http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+jsonwebtoken.workspace = true
+openseat-secrets.workspace = true
+rcgen.workspace = true
+rustix.workspace = true
+sha2.workspace = true
+tokio-rustls.workspace = true
+tower.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
