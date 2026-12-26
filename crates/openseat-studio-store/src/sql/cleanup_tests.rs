@@ -1,10 +1,11 @@
 use super::super::tests::{Dir, TTL};
 use super::*;
-use crate::model::Page;
-use crate::repo::{Audit, Installation, Users};
+use crate::model::{AccountUse, CleanupState, Page};
+use crate::repo::{Audit, HomeCleanups, Installation, Users};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::ErrorCode;
-use openseat_studio_types::id::InstanceId;
+use openseat_studio_types::id::{InstanceId, SessionId, UserId};
+use serde_json::{Value, json};
 
 const DAY: Duration = Duration::from_secs(86_400);
 /// Day 100 of the clock.
@@ -332,5 +333,146 @@ async fn at_depl_03_1_names_have_the_order_of_their_bytes() {
         seen.extend(users.into_iter().map(|user| user.name));
     }
     assert_eq!(seen, names);
+    store.close().await;
+}
+
+/// HOME-04: how a cleanup entry of a deleted user ends, and that the name of
+/// the account goes with the name of the user.
+#[tokio::test]
+async fn the_cleanup_entries_of_a_deleted_user_close_one_by_one() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = leased(&dir).await;
+    let user = UserId::new();
+    // The second entry is from before the account was kept in it.
+    let entries = json!([
+        {"backend": "host", "state": "pending", "deadline": NOW, "volume": null,
+         "last_session": null, "uid": 1001, "name": "ada"},
+        {"backend": "old", "state": "pending", "deadline": NOW, "volume": null,
+         "last_session": null},
+    ]);
+    let day = 86_400_000_i64;
+    store
+        .seed(
+            format!(
+                "INSERT INTO deleted_users (user_id, name, deleted_at, deleting_actor_kind,
+                 home_cleanup_state, home_cleanup_deadline, home_cleanup)
+             VALUES ('{user}', 'ada', {}, 'user', 'pending', {now}, '{entries}'),
+                    ('{}', 'bob', 0, 'user', 'complete', 0, '[]');",
+                90 * day,
+                UserId::new(),
+                now = NOW.millis(),
+            )
+            .leak(),
+        )
+        .await
+        .unwrap();
+    let row = async || {
+        let open = store.open_home_cleanups().await.unwrap();
+        assert!(open.iter().all(|u| u.user_id == user));
+        store.deleted_user(user).await.unwrap().unwrap()
+    };
+    let close = |user: UserId, backend: &str| {
+        let kind = AuditKind::StorageCleanupRemoved;
+        let event = NewAuditEvent::new(kind, Actor::ANONYMOUS, Outcome::Success).about(user);
+        store.close_home_cleanup(user, backend.to_owned(), vec![event], NOW)
+    };
+    assert_eq!(row().await.home_cleanup[0].uid, Some(1001));
+    assert_eq!(row().await.home_cleanup[1].uid, None);
+
+    let before = Timestamp::from_millis(NOW.millis() - 1);
+    store.clean_up(KEEP, before).await.unwrap();
+    assert_eq!(row().await.home_cleanup_state, "pending");
+    store.clean_up(KEEP, NOW).await.unwrap();
+    assert_eq!(row().await.home_cleanup_state, "deadline_passed");
+    assert_eq!(row().await.home_cleanup[0].name.as_deref(), Some("ada"));
+
+    for (user, backend) in [(UserId::new(), "host"), (user, "other")] {
+        let error = close(user, backend).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::StorageCleanupRefused);
+    }
+    close(user, "host").await.unwrap();
+    assert_eq!(row().await.home_cleanup_state, "partially_removed");
+    let error = close(user, "host").await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::StorageCleanupRefused);
+
+    let later = Timestamp::from_millis(NOW.millis() + 30 * day);
+    store.clean_up(KEEP, later).await.unwrap();
+    let kept = row().await;
+    assert_eq!((kept.name, kept.home_cleanup[0].name.clone()), (None, None));
+    assert_eq!(kept.home_cleanup[0].uid, Some(1001));
+    assert_eq!(kept.home_cleanup[0].state, CleanupState::Complete);
+
+    close(user, "old").await.unwrap();
+    assert_eq!(row().await.home_cleanup_state, "complete");
+    assert!(store.open_home_cleanups().await.unwrap().is_empty());
+    // One event for each entry that closed, and none for a refusal.
+    let events = "SELECT kind FROM audit_events WHERE kind = 'storage.cleanup_removed'";
+    assert_eq!(texts(&store, events).await.len(), 2);
+    store.close().await;
+}
+
+/// HOME-04: an account is in use by whoever has its uid or its name, and by
+/// a session that runs as it or belongs to the deleted user.
+#[tokio::test]
+async fn the_users_and_sessions_of_an_account_are_found() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = leased(&dir).await;
+    let ids: Vec<UserId> = (0..4).map(|_| UserId::new()).collect();
+    let [same_uid, same_name, other, gone] = ids[..] else {
+        unreachable!()
+    };
+    let runs: Vec<SessionId> = (0..5).map(|_| SessionId::new()).collect();
+    let who = |uid: u32, name: &str| json!({"uid": uid, "gid": 1, "groups": [], "name": name, "home": "/h", "shell": "/s"});
+    let session = |id, owner, state, identity: Option<Value>| {
+        let object = identity.map_or_else(String::new, |identity| {
+            format!(
+                "INSERT INTO session_objects (session_id, generation, backend, object_name, needs,
+                     identity, status, created_at)
+                 VALUES ('{id}', 1, 'host', '{id}', '[]', '{identity}', 'current', 0);"
+            )
+        });
+        format!(
+            "INSERT INTO sessions (id, owner_id, spec, backend, handle, state, state_reason,
+                 generation, intent, intent_attempts, created_at, state_changed_at, row_version)
+             VALUES ('{id}', '{owner}', '{{}}', 'host', '{id}', '{state}', '{{}}', 1, 'none', 0, 0, 0, 1);
+             {object}"
+        )
+    };
+    let pin = |user, uid, name| {
+        format!(
+            "INSERT INTO identity_pins (user_id, backend, uid, gid, name, source, pinned_at)
+             VALUES ('{user}', 'host', {uid}, 1, '{name}', 'derived', 0);"
+        )
+    };
+    store
+        .seed(
+            [
+                pin(same_uid, 1001, "bob"),
+                pin(same_name, 1002, "ada"),
+                pin(other, 1003, "cleo"),
+                session(runs[0], other, "running", Some(who(1001, "bob"))),
+                session(runs[1], other, "failed", Some(who(1009, "ada"))),
+                session(runs[2], gone, "deleting", None),
+                session(runs[3], gone, "stopped", Some(who(1001, "ada"))),
+                session(runs[4], other, "running", Some(who(1003, "cleo"))),
+            ]
+            .concat()
+            .leak(),
+        )
+        .await
+        .unwrap();
+    let mut found = store
+        .account_use(gone, 1001, "ada".to_owned())
+        .await
+        .unwrap();
+    found.users.sort();
+    let mut users = vec![same_uid, same_name];
+    users.sort();
+    assert_eq!(found.users, users);
+    let mut sessions = runs[..3].to_vec();
+    sessions.sort();
+    assert_eq!(found.sessions, sessions);
+    let none = store.account_use(UserId::new(), 7, "x".to_owned()).await;
+    assert_eq!(none.unwrap(), AccountUse::default());
     store.close().await;
 }

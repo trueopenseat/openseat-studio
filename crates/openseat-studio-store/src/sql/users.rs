@@ -6,14 +6,15 @@ use super::sign_ins::{end_live_sign_ins, still_admitted, use_step_in};
 use super::tokens::revoke_live_tokens;
 use super::{Connection, Database, Engine, Record, Tx, db, dialect, finish};
 use crate::model::{
-    DeletedUser, LoginIdentity, NewPassword, Page, PasswordChange, Proof, Shown, User, UserChange,
+    CleanupState, DeletedUser, HomeCleanup, LastSession, LoginIdentity, NewPassword, Page,
+    PasswordChange, Proof, Shown, User, UserChange,
 };
 use crate::repo::{Events, Users, unavailable};
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::audit::{Actor, ActorKind};
 use openseat_studio_types::authz::Role;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
-use openseat_studio_types::id::{LoginIdentityId, UserId};
+use openseat_studio_types::id::{LoginIdentityId, SessionId, UserId};
 use openseat_studio_types::identity::SignInMethod;
 use openseat_studio_types::launcher::BoxFuture;
 use serde::Serialize;
@@ -100,7 +101,7 @@ pub(super) async fn user_by_id(db_: &mut Connection, id: UserId) -> Result<Optio
         .transpose()
 }
 
-fn identity(row: &Record) -> Result<LoginIdentity> {
+pub(super) fn identity(row: &Record) -> Result<LoginIdentity> {
     Ok(LoginIdentity {
         id: LoginIdentityId::parse(get(row, "id")?).map_err(unavailable)?,
         user_id: UserId::parse(get(row, "user_id")?).map_err(unavailable)?,
@@ -700,31 +701,34 @@ impl Users for Engine {
 
     fn deleted_user(&self, id: UserId) -> BoxFuture<'_, Result<Option<DeletedUser>>> {
         Box::pin(async move {
-            let row = sqlx::query("SELECT * FROM deleted_users WHERE user_id = $1")
+            sqlx::query("SELECT * FROM deleted_users WHERE user_id = $1")
                 .bind(id.to_string())
                 .fetch_optional(&self.readers())
                 .await
-                .map_err(db)?;
-            let Some(row) = row else { return Ok(None) };
-            let actor: Option<String> = get(&row, "deleting_actor_id")?;
-            Ok(Some(DeletedUser {
-                user_id: id,
-                name: get(&row, "name")?,
-                deleted_at: must_time(&row, "deleted_at")?,
-                deleting_actor: Actor {
-                    kind: word(&row, "deleting_actor_kind")?,
-                    id: actor
-                        .map(|id| UserId::parse(&id))
-                        .transpose()
-                        .map_err(unavailable)?,
-                },
-                allocated_uid: maybe_number(&row, "allocated_uid")?,
-                home_cleanup_state: get(&row, "home_cleanup_state")?,
-                home_cleanup_deadline: must_time(&row, "home_cleanup_deadline")?,
-                home_cleanup: json(&row, "home_cleanup")?,
-            }))
+                .map_err(db)?
+                .as_ref()
+                .map(tombstone_of)
+                .transpose()
         })
     }
+}
+
+pub(super) fn tombstone_of(row: &Record) -> Result<DeletedUser> {
+    let actor: Option<&str> = get(row, "deleting_actor_id")?;
+    let actor = actor.map(UserId::parse).transpose().map_err(unavailable)?;
+    Ok(DeletedUser {
+        user_id: UserId::parse(get(row, "user_id")?).map_err(unavailable)?,
+        name: get(row, "name")?,
+        deleted_at: must_time(row, "deleted_at")?,
+        deleting_actor: Actor {
+            kind: word(row, "deleting_actor_kind")?,
+            id: actor,
+        },
+        allocated_uid: maybe_number(row, "allocated_uid")?,
+        home_cleanup_state: get(row, "home_cleanup_state")?,
+        home_cleanup_deadline: must_time(row, "home_cleanup_deadline")?,
+        home_cleanup: json(row, "home_cleanup")?,
+    })
 }
 
 struct UserUpdate {
@@ -785,25 +789,40 @@ async fn tombstone(
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
-        let last = match last {
-            None => Value::Null,
+        let last_session = match last {
+            None => None,
             Some(row) => {
                 let state: &str = get(&row, "state")?;
-                let ended = if matches!(state, "stopped" | "failed" | "deleted") {
-                    Some(must_time(&row, "state_changed_at")?.to_string())
-                } else {
-                    None
-                };
-                serde_json::json!({ "id": get::<&str>(&row, "id")?, "ended_at": ended })
+                let ended = matches!(state, "stopped" | "failed" | "deleted");
+                let at = must_time(&row, "state_changed_at")?;
+                Some(LastSession {
+                    id: SessionId::parse(get(&row, "id")?).map_err(unavailable)?,
+                    ended_at: ended.then_some(at),
+                })
             }
         };
-        entries.push(serde_json::json!({
-            "backend": backend,
-            "state": "pending",
-            "deadline": deadline.to_string(),
-            "volume": null,
-            "last_session": last,
-        }));
+        // The pins go with the user, and nothing else says which account the
+        // home belongs to.
+        let pin =
+            sqlx::query("SELECT uid, name FROM identity_pins WHERE user_id = $1 AND backend = $2")
+                .bind(&id)
+                .bind(&backend)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        let (uid, name) = match &pin {
+            Some(pin) => (maybe_number(pin, "uid")?, get(pin, "name")?),
+            None => (None, None),
+        };
+        entries.push(HomeCleanup {
+            backend,
+            state: CleanupState::Pending,
+            deadline,
+            volume: None,
+            last_session,
+            uid,
+            name,
+        });
     }
     let state = if entries.is_empty() {
         "complete"
@@ -818,7 +837,7 @@ async fn tombstone(
         allocated_uid: user.allocated_uid,
         home_cleanup_state: state.to_owned(),
         home_cleanup_deadline: deadline,
-        home_cleanup: entries.into(),
+        home_cleanup: entries,
     })
 }
 

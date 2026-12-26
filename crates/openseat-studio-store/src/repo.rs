@@ -123,6 +123,21 @@ repository! {
         fn deleted_user(id: UserId) -> Option<DeletedUser>;
     }
 
+    /// The storage that deleted users left (HOME-04). Only a command of the
+    /// server host uses it.
+    trait HomeCleanups {
+        /// The deleted users with a cleanup entry that is not closed.
+        fn open_home_cleanups() -> Vec<DeletedUser>;
+        /// Every way in which a user signs in.
+        fn every_login_identity() -> Vec<LoginIdentity>;
+        /// Who has the uid or the name of an account by a pin, and the
+        /// sessions that have not ended and run as it or belong to `user`.
+        fn account_use(user: UserId, uid: u32, name: String) -> AccountUse;
+        /// Closes the entry of a user on a backend. One that is not open is
+        /// `storage.cleanup_refused`.
+        fn close_home_cleanup(user: UserId, backend: String, events: Events, now: Timestamp) -> ();
+    }
+
     /// Browser sign-ins, their counters and their single steps.
     trait SignIns {
         /// Writes the groups, the times and the end of a live sign-in session
@@ -351,6 +366,7 @@ pub trait Store:
     Installation
     + Audit
     + Users
+    + HomeCleanups
     + SignIns
     + Tokens
     + Pins
@@ -366,6 +382,7 @@ impl<
     T: Installation
         + Audit
         + Users
+        + HomeCleanups
         + SignIns
         + Tokens
         + Pins

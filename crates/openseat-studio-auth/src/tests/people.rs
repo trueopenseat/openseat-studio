@@ -214,7 +214,9 @@ async fn a_deleted_user_leaves_a_tombstone() {
     let by = || By::administrator(&who, here()).unwrap();
     let tombstone = studio.auth.delete_user(ana.id, by()).await.unwrap();
     assert_eq!(tombstone.home_cleanup_state, "pending");
-    assert_eq!(tombstone.home_cleanup[0]["backend"], "host");
+    let entry = &tombstone.home_cleanup[0];
+    assert_eq!((entry.backend.as_str(), entry.uid), ("host", Some(1001)));
+    assert_eq!(entry.name.as_deref(), Some("ana"));
     let grace = tombstone.home_cleanup_deadline.seconds() - tombstone.deleted_at.seconds();
     assert_eq!(grace, 30 * 24 * 3600);
     let kept = studio.auth.store.deleted_user(ana.id).await.unwrap();

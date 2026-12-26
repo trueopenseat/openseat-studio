@@ -1,8 +1,9 @@
 //! The cleanup of every table (DATA-06), in small transactions, so that it
 //! never holds the one writer for long.
 
+use super::users::{json, to_json};
 use super::{Engine, audit, db, dialect, finish};
-use crate::model::Retention;
+use crate::model::{HomeCleanup, Retention};
 use crate::repo::Events;
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
@@ -78,11 +79,11 @@ fn plain(retention: &Retention, now: Timestamp) -> [(&'static str, Timestamp, &'
             dialect::OLD_COUNTERS,
         ),
         (
-            "deleted_users",
-            now.minus(retention.deleted_user_name),
-            "UPDATE deleted_users SET name = NULL WHERE user_id IN
+            "home_cleanups_overdue",
+            now,
+            "UPDATE deleted_users SET home_cleanup_state = 'deadline_passed' WHERE user_id IN
              (SELECT user_id FROM deleted_users
-              WHERE name IS NOT NULL AND deleted_at <= $1 LIMIT $2)",
+              WHERE home_cleanup_state = 'pending' AND home_cleanup_deadline <= $1 LIMIT $2)",
         ),
     ]
 }
@@ -101,6 +102,8 @@ impl Engine {
         for (table, before, sql) in plain(&retention, now) {
             done.push((table, self.in_batches(sql, before).await?));
         }
+        let names = now.minus(retention.deleted_user_name);
+        done.push(("deleted_users", self.forget_deleted(names).await?));
         let gone = now.minus(retention.session_tombstone);
         done.push(("sessions", self.delete_tombstones(gone).await?));
         if let Some(keep) = retention.audit {
@@ -127,6 +130,43 @@ impl Engine {
             .filter(|(_, rows)| *rows > 0)
             .map(|(table, rows)| (table.to_owned(), rows))
             .collect())
+    }
+
+    /// Erases the names of users who were deleted long ago, with the names of
+    /// the accounts in their cleanup entries.
+    async fn forget_deleted(&self, before: Timestamp) -> Result<u64> {
+        let mut all = 0;
+        loop {
+            let mut tx = self.begin_under_lease().await?;
+            let rows = sqlx::query(
+                "SELECT user_id, home_cleanup FROM deleted_users
+                 WHERE name IS NOT NULL AND deleted_at <= $1 LIMIT $2",
+            )
+            .bind(before.millis())
+            .bind(BATCH)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
+            for row in &rows {
+                let mut entries: Vec<HomeCleanup> = json(row, "home_cleanup")?;
+                for entry in &mut entries {
+                    entry.name = None;
+                }
+                sqlx::query(
+                    "UPDATE deleted_users SET name = NULL, home_cleanup = $1 WHERE user_id = $2",
+                )
+                .bind(to_json(&entries)?)
+                .bind(row.try_get::<&str, _>("user_id").map_err(db)?)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            }
+            tx.commit().await.map_err(db)?;
+            all += rows.len() as u64;
+            if rows.len() < BATCH.unsigned_abs() as usize {
+                return Ok(all);
+            }
+        }
     }
 
     async fn write_events(&self, events: Events, now: Timestamp) -> Result<()> {

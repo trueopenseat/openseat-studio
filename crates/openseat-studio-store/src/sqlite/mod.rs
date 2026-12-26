@@ -15,6 +15,8 @@ mod common;
 #[path = "../sql/content_cookies.rs"]
 mod content_cookies;
 mod dialect;
+#[path = "../sql/home_cleanup.rs"]
+mod home_cleanup;
 #[path = "../sql/idempotency.rs"]
 mod idempotency;
 mod installation;

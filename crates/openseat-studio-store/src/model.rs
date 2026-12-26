@@ -170,7 +170,53 @@ pub struct DeletedUser {
     pub home_cleanup_state: String,
     pub home_cleanup_deadline: Timestamp,
     /// One entry for each backend.
-    pub home_cleanup: Value,
+    pub home_cleanup: Vec<HomeCleanup>,
+}
+
+/// How far a cleanup entry is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupState {
+    /// It waits for its time or for the operator.
+    Pending,
+    /// The storage is removed, or the operator dismissed the entry.
+    Complete,
+}
+
+/// What a deleted user left on one backend.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct HomeCleanup {
+    pub backend: String,
+    pub state: CleanupState,
+    /// Nothing is removed before.
+    pub deadline: Timestamp,
+    /// The volume behind a claim that is removed.
+    pub volume: Option<String>,
+    pub last_session: Option<LastSession>,
+    /// The uid of the account that the user had there.
+    #[serde(default)]
+    pub uid: Option<u32>,
+    /// Its name, which is erased with the name of the user.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// The last session of a deleted user on a backend.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct LastSession {
+    pub id: SessionId,
+    /// Absent where it had not ended when the user was deleted.
+    pub ended_at: Option<Timestamp>,
+}
+
+/// Who and what uses an account of a host.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct AccountUse {
+    pub users: Vec<UserId>,
+    pub sessions: Vec<SessionId>,
 }
 
 /// A person who is signed in in a browser.

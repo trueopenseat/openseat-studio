@@ -737,7 +737,7 @@ async fn a_user_who_is_disabled_or_deleted_keeps_no_session() {
     let tombstone = delete().await.unwrap();
     assert_eq!(state(&second).await, SessionState::Deleting);
     let entry = &tombstone.home_cleanup[0];
-    assert_eq!(entry["last_session"]["id"], second.id.to_string());
+    assert_eq!(entry.last_session.as_ref().unwrap().id, second.id);
     let ended = "SELECT COUNT(*) FROM audit_events
         WHERE kind = 'session.deleted' AND actor_kind = 'user'";
     assert_eq!(count(&store, ended).await, 2);
