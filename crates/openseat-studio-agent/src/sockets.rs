@@ -23,6 +23,8 @@ pub struct TcpListener {
     pub port: u16,
     /// The account that owns it.
     pub uid: u32,
+    /// The number of the socket, by which `/proc` names it.
+    pub inode: u64,
 }
 
 /// What the tables of this network namespace say.
@@ -82,7 +84,13 @@ impl Tables {
             let uid = uid.ok_or_else(bad)?;
             if state == LISTEN {
                 let (address, port) = address(columns[1]).ok_or_else(bad)?;
-                self.listeners.push(TcpListener { address, port, uid });
+                let inode = columns.get(9).and_then(|c| c.parse().ok());
+                self.listeners.push(TcpListener {
+                    address,
+                    port,
+                    uid,
+                    inode: inode.ok_or_else(bad)?,
+                });
             } else {
                 self.connected.push(uid);
             }
@@ -137,12 +145,10 @@ fn listening_path(line: &str) -> Option<PathBuf> {
     (flags == "00010000" && rest.starts_with('/')).then(|| rest.into())
 }
 
-/// Every listener of the account, in one order.
-pub fn own_listeners(dir: &Path, uid: u32) -> io::Result<Vec<PortListener>> {
-    let mut tcp = Tables::read()?.listeners;
-    tcp.retain(|l| l.uid == uid);
+/// These listeners and the Unix sockets of the session, in one order.
+pub fn described(mut tcp: Vec<TcpListener>, dir: &Path, uid: u32) -> io::Result<Vec<PortListener>> {
     tcp.sort_unstable();
-    tcp.dedup();
+    tcp.dedup_by_key(|l| (l.address, l.port));
     let tcp = tcp.into_iter().map(|l| PortListener::Tcp {
         address: l.address,
         port: l.port,
@@ -219,7 +225,9 @@ mod tests {
         let path = dir.path().join("x.sock");
         let _unix = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let uid = rustix::process::geteuid().as_raw();
-        let found = own_listeners(dir.path(), uid).unwrap();
+        let mut own = Tables::read().unwrap().listeners;
+        own.retain(|l| l.uid == uid);
+        let found = described(own, dir.path(), uid).unwrap();
         let port = tcp.local_addr().unwrap().port();
         assert!(found.contains(&PortListener::Tcp {
             address: "127.0.0.1".parse().unwrap(),

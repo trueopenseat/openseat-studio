@@ -5,6 +5,7 @@
 //! its state into it, and the connection of the moment tells the server.
 
 use crate::bootstrap::Places;
+use crate::holders::Holders;
 use crate::http::Injection;
 use crate::logs::Ring;
 use crate::processes::{Children, end_all, signal_of};
@@ -87,6 +88,7 @@ pub(crate) struct Agent {
     /// The process of the product, 0 without one.
     pub product: AtomicU32,
     pub traffic: Traffic,
+    pub holders: Holders,
     /// The terminals that are open, by the request of their stream.
     pub terminals: Mutex<HashMap<RequestId, OwnedFd>>,
     /// The number of the last report.
@@ -163,6 +165,7 @@ pub async fn run(start: Start) -> Result<u8> {
         was_ready: watch::Sender::new(false),
         product: AtomicU32::new(0),
         traffic: Traffic::default(),
+        holders: Holders::default(),
         terminals: Mutex::default(),
         seq: AtomicU64::new(0),
         ending: watch::Sender::new(None),

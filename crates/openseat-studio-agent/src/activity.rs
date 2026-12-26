@@ -5,11 +5,12 @@ use crate::link::Out;
 use crate::processes::{cpu_of_cgroup, cpu_of_tree};
 use crate::product;
 use crate::session::Agent;
-use crate::sockets::{Tables, own_listeners};
+use crate::sockets::{Tables, described};
 use openseat_studio_types::agent::{
     ActivityReport, AgentFrame, ListenerRole, PortListener, PortsReport, Welcome,
 };
 use openseat_studio_types::launcher::Listen;
+use std::io;
 use std::path::Path;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -97,15 +98,28 @@ fn name_role(listener: &mut PortListener, plan: Option<&Listen>, dir: &Path) {
     }
 }
 
+/// The listeners of the session. Where other sessions share its loopback
+/// address, those of the same person are none of them.
+async fn listeners(agent: &Agent, welcome: &Welcome) -> io::Result<Vec<PortListener>> {
+    let (dir, uid) = (agent.runtime_dir.clone(), agent.uid);
+    let mut tcp = spawn_blocking(Tables::read).await??.listeners;
+    tcp.retain(|l| l.uid == uid);
+    if welcome.shared_loopback {
+        // A program that is new is looked up at once. The others need no look
+        // through all processes of the host every second.
+        let every = welcome.ports_interval.std();
+        tcp = agent.holders.own(&tcp, uid, every, 1).await?;
+    }
+    spawn_blocking(move || described(tcp, &dir, uid)).await?
+}
+
 /// Reports the listeners when they change and at every interval.
 pub(crate) async fn ports(agent: &Agent, welcome: &Welcome, send: &UnboundedSender<Out>) {
     let every = welcome.ports_interval.std();
     let mut told: Option<(Vec<_>, Instant)> = None;
     loop {
-        let (dir, uid) = (agent.runtime_dir.clone(), agent.uid);
-        let found = spawn_blocking(move || own_listeners(Path::new(&dir), uid)).await;
         // A table that cannot be read is no empty list: nothing is told.
-        if let Ok(Ok(mut listeners)) = found {
+        if let Ok(mut listeners) = listeners(agent, welcome).await {
             let plan = agent.accepted.get().map(|a| &a.plan.listen);
             for listener in &mut listeners {
                 name_role(listener, plan, &agent.runtime_dir);

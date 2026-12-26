@@ -618,6 +618,7 @@ async fn a_terminal_needs_no_name() {
 #[tokio::test]
 async fn a_port_is_forwarded_to_the_session_only() {
     let mut ssh = Ssh::start(|_| {}).await;
+    // It is no process of the session: here the account alone counts (DL-378).
     let (_inside, port) = ssh.listener(PERSON);
     until("the listener", || {
         std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()

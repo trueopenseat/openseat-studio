@@ -250,7 +250,11 @@ async fn open_local(
                 "::1" => std::net::Ipv6Addr::LOCALHOST.into(),
                 _ => return Err(RefusalReason::TargetNotAllowed),
             };
-            let io = reach(address, port, shared_loopback, agent.uid).await?;
+            let io = if shared_loopback {
+                reach_own(agent, address, port).await?
+            } else {
+                reach(address, port, false, agent.uid).await?
+            };
             Ok(Local {
                 io: Box::new(io),
                 is_product: matches!(listen, Some(Listen::Port(p)) if *p == port)
@@ -304,7 +308,24 @@ fn is_same(path: &Path, real: &Path) -> bool {
     path.canonicalize().is_ok_and(|p| p == real)
 }
 
-/// Connects to a port of the session on a loopback address.
+/// Connects to a port that only programs of this session hold, where other
+/// sessions of the same person have the same loopback address. The one behind
+/// the port can change by itself, and a visitor of a share would then reach
+/// what nobody shared.
+async fn reach_own(
+    agent: &Agent,
+    address: IpAddr,
+    port: u16,
+) -> std::result::Result<TcpStream, RefusalReason> {
+    agent.holders.may_reach(address, port, agent.uid).await?;
+    let io = reach(address, port, true, agent.uid).await?;
+    // The port could have changed hands before the connection.
+    agent.holders.may_reach(address, port, agent.uid).await?;
+    Ok(io)
+}
+
+/// Connects to a port of this account on a loopback address. A person who
+/// signed in with SSH reaches all of theirs.
 pub(crate) async fn reach(
     address: IpAddr,
     port: u16,

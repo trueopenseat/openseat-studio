@@ -586,7 +586,7 @@ async fn at_port_07_8_a_port_that_changed_hands_leads_nowhere() {
     let _agent = host.start();
     let mut channel = server.admit(host.plan(&[])).await;
     channel.ready().await;
-    let mut program = common::listen_as(common::PERSON, 0);
+    let mut program = common::listen_as(common::PERSON, 0).of(&host);
     let port = program.port;
     let target = || StreamTarget::Tcp {
         host: "127.0.0.1".into(),
@@ -596,15 +596,105 @@ async fn at_port_07_8_a_port_that_changed_hands_leads_nowhere() {
     assert!(program.was_reached());
     program.end();
     for address in ["127.0.0.1", "0.0.0.0"] {
-        let mut foreign = common::listen_on(address, common::OTHER, port);
+        let mut foreign = common::listen_on(address, common::OTHER, port, "").of(&host);
         assert_eq!(channel.refusal(target()).await, "target_not_allowed");
         assert!(!foreign.was_reached(), "{address}");
         foreign.end();
     }
-    let mut program = common::listen_as(common::PERSON, port);
+    let mut program = common::listen_as(common::PERSON, port).of(&host);
     channel.open(target()).await.unwrap();
     assert!(program.was_reached());
     program.end();
+}
+
+/// AT-PORT-07-9 at the agent: two sessions of one person on one host. A port
+/// leads to a program of its own session alone, whoever took it over.
+#[tokio::test]
+async fn at_port_07_9_a_port_never_leads_to_another_session() {
+    if !is_root() {
+        eprintln!("skipped: only root can make control groups");
+        return;
+    }
+    let person = common::PERSON;
+    let host = Host::new();
+    let other = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let mut channel = server.admit(host.plan(&[])).await;
+    channel.ready().await;
+    let mut program = common::listen_as(person, 0).of(&host);
+    let port = program.port;
+    let at = |host: &str| StreamTarget::Tcp {
+        host: host.into(),
+        port,
+    };
+    let listed = |f: &AgentFrame| match f {
+        AgentFrame::Ports(p) => Some(
+            p.listeners
+                .iter()
+                .any(|l| matches!(l, PortListener::Tcp { port: p, .. } if *p == port)),
+        ),
+        _ => None,
+    };
+    channel.open(at("127.0.0.1")).await.unwrap();
+    assert!(program.was_reached());
+    channel
+        .frame("the port in the list", |f| listed(f).filter(|l| *l))
+        .await;
+    program.end();
+
+    // Another session, and a program that the person started outside of any.
+    // Not every machine has IPv6.
+    let six = std::net::TcpListener::bind("[::1]:0").is_ok();
+    let addresses = ["127.0.0.1", "0.0.0.0", "::"];
+    for address in addresses.into_iter().take(if six { 3 } else { 2 }) {
+        for outside in [false, true] {
+            let mut foreign = common::listen_on(address, person, port, "");
+            if !outside {
+                foreign = foreign.of(&other);
+            }
+            for from in ["127.0.0.1", "::1"] {
+                let word = channel.refusal(at(from)).await;
+                let nobody = (address, from) == ("127.0.0.1", "::1");
+                let want = if nobody {
+                    "connect_failed"
+                } else {
+                    "target_not_allowed"
+                };
+                assert_eq!(word, want, "{address} {from} {outside}");
+            }
+            assert!(!foreign.was_reached(), "{address} {outside}");
+            foreign.end();
+        }
+    }
+    channel
+        .frame("a list without the port", |f| listed(f).filter(|l| !*l))
+        .await;
+
+    // Either of two could answer.
+    let mine = common::listen_on("127.0.0.1", person, port, "shares").of(&host);
+    let theirs = common::listen_on("127.0.0.1", person, port, "shares").of(&other);
+    assert_eq!(channel.refusal(at("127.0.0.1")).await, "target_not_allowed");
+    theirs.end();
+    channel.open(at("127.0.0.1")).await.unwrap();
+    mine.end();
+
+    // One socket that a process of each session holds.
+    let mut mine = common::listen_on("127.0.0.1", person, port, "forks").of(&host);
+    let child: u32 = mine.line().parse().unwrap();
+    other.group.as_ref().unwrap().take(child);
+    assert_eq!(channel.refusal(at("127.0.0.1")).await, "target_not_allowed");
+    host.group.as_ref().unwrap().take(child);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    channel.open(at("127.0.0.1")).await.unwrap();
+    let child = rustix::process::Pid::from_raw(i32::try_from(child).unwrap()).unwrap();
+    rustix::process::kill_process(child, Signal::KILL).unwrap();
+    mine.end();
+
+    // Who holds it cannot be read.
+    let hidden = common::listen_on("127.0.0.1", person, port, "hides").of(&host);
+    assert_eq!(channel.refusal(at("127.0.0.1")).await, "target_not_allowed");
+    hidden.end();
 }
 
 /// AT-SESS-11-8, the part of the agent: the limit of open streams.

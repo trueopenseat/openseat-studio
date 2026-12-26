@@ -66,8 +66,55 @@ pub async fn until(what: &str, mut holds: impl FnMut() -> bool) {
     .await;
 }
 
+/// A control group for a session, as systemd gives each unit its own.
+pub struct Group(PathBuf);
+
+impl Group {
+    /// None without root, which alone can make one.
+    pub fn new() -> Option<Self> {
+        if !is_root() {
+            return None;
+        }
+        let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap();
+        let mount = mounts.lines().find_map(|l| {
+            let mut parts = l.split(' ');
+            let place = parts.nth(1)?;
+            (parts.next()? == "cgroup2").then_some(place)
+        });
+        let id = RequestId::new().to_string();
+        let dir = Path::new(mount.unwrap()).join(format!("osa-{}", &id[id.len() - 12..]));
+        std::fs::create_dir(&dir).unwrap();
+        Some(Self(dir))
+    }
+
+    pub fn take(&self, pid: u32) {
+        std::fs::write(self.0.join("cgroup.procs"), pid.to_string()).unwrap();
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let _ = std::fs::write(self.0.join("cgroup.kill"), "1");
+        for _ in 0..100 {
+            if std::fs::remove_dir(&self.0).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// Whether the agents of these tests are in a control group that is not that
+/// of the whole machine. Without one an agent cannot tell its listeners from
+/// others, and the tests run as in a container with a loopback of its own.
+fn has_group() -> bool {
+    let own = std::fs::read_to_string("/proc/self/cgroup").unwrap();
+    is_root() || own.lines().any(|l| l.starts_with("0::/") && l.len() > 4)
+}
+
 /// The directories of one session, as the helper makes them.
 pub struct Host {
+    pub group: Option<Group>,
     root: PathBuf,
     pub dir: PathBuf,
     pub home: PathBuf,
@@ -83,6 +130,7 @@ impl Host {
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o711)).unwrap();
         let socket = root.join("agent.sock");
         let host = Self {
+            group: Group::new(),
             dir: root.join("run"),
             home: root.join("home"),
             material: BootstrapMaterial {
@@ -159,6 +207,9 @@ impl Host {
     /// Starts the agent as the person.
     pub fn start(&self) -> Running {
         let mut child = self.command().kill_on_drop(true).spawn().unwrap();
+        if let Some(group) = &self.group {
+            group.take(child.id().unwrap());
+        }
         let log = Arc::new(Mutex::new(String::new()));
         let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
         let to = Arc::clone(&log);
@@ -369,7 +420,7 @@ pub fn welcome(first: bool) -> Welcome {
             max_message: Size::mib(4),
         },
         server_time: SystemClock.now(),
-        shared_loopback: true,
+        shared_loopback: has_group(),
         ssh: None,
     }
 }
@@ -717,22 +768,31 @@ pub struct Listening {
 }
 
 pub fn listen_as(uid: u32, port: u16) -> Listening {
-    listen_on("127.0.0.1", uid, port)
+    listen_on("127.0.0.1", uid, port, "")
 }
 
-pub fn listen_on(address: &str, uid: u32, port: u16) -> Listening {
-    let script = "import socket,sys
-s=socket.socket()
+/// `manner` has the word `shares` for a port that others may listen on too,
+/// `hides` for a process whose files nobody of its account can read, and
+/// `forks` for a second process with the same socket, which prints its number.
+pub fn listen_on(address: &str, uid: u32, port: u16, manner: &str) -> Listening {
+    let script = "import ctypes,os,socket,sys,time
+s=socket.socket(socket.AF_INET6 if ':' in sys.argv[1] else socket.AF_INET)
 s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+if 'shares' in sys.argv[3]: s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT,1)
+if 'hides' in sys.argv[3]: ctypes.CDLL(None).prctl(4,0)
 s.bind((sys.argv[1],int(sys.argv[2])))
 s.listen()
 print(s.getsockname()[1],flush=True)
+if 'forks' in sys.argv[3]:
+    child=os.fork()
+    if not child: time.sleep(600)
+    print(child,flush=True)
 kept=[]
 while True:
     kept.append(s.accept())
     print('came',flush=True)";
     let mut child = std::process::Command::new("python3")
-        .args(["-c", script, address, &port.to_string()])
+        .args(["-c", script, address, &port.to_string(), manner])
         .uid(uid)
         .gid(uid)
         .stdout(Stdio::piped())
@@ -754,6 +814,20 @@ while True:
 }
 
 impl Listening {
+    /// The next line of the program.
+    pub fn line(&mut self) -> String {
+        self.said.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+
+    /// Makes it a program of this session.
+    #[must_use]
+    pub fn of(self, host: &Host) -> Self {
+        if let Some(group) = &host.group {
+            group.take(self.child.id());
+        }
+        self
+    }
+
     /// Whether somebody connected since the last time.
     pub fn was_reached(&mut self) -> bool {
         self.said.recv_timeout(Duration::from_millis(500)).is_ok()
