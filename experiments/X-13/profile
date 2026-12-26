@@ -1,0 +1,16 @@
+abi <abi/3.0>,
+include <tunables/global>
+# The default profile of containerd in short, and one rule about signals.
+profile @NAME@ flags=(attach_disconnected,mediate_deleted) {
+  include <abstractions/base>
+  network,
+  capability,
+  file,
+  umount,
+  @DENY@
+  signal (receive) peer=unconfined,
+  signal (receive) peer=cri-containerd.apparmor.d,
+  deny @{PROC}/sys/kernel/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny mount,
+}

@@ -1,0 +1,278 @@
+Sat Dec 26 07:23:50 UTC 2026
+Server Version: v1.33.13+k3s2
+RuntimeName:  containerd
+RuntimeVersion:  v2.2.5-k3s1.33
+RuntimeApiVersion:  v1
+6.8.0-155-generic
+
+== a-glibc: image scm, uid=2100000001 name=ada claim=home-a
+  pod/a-glibc created
+  a-glibc: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  init-pod: Uid [2100000001, 2100000001, 2100000001, 2100000001] Gid [2100000001, 2100000001, 2100000001, 2100000001] Groups [2100000001]
+  init-pod: home uid 2100000001 gid 2100000001 mode 2700
+  init-pod: signal works (signal: 15 (SIGTERM)), profile cri-containerd.apparmor.d (enforce)
+  id                                 uid=2100000001(ada) gid=2100000001(ada) groups=2100000001(ada)
+  whoami, HOME, USER, SHELL          ada /home/openseat-studio/home ada
+  getent passwd, own uid             ada:x:2100000001:2100000001:ada:/home/openseat-studio/home:/bin/bash
+  getent group, own gid              ada:x:2100000001:
+  users of the image                 root:x:0:0:root:/root:/bin/bash nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin
+  entries for the own uid and name   1 1
+  python: pwd, grp, home, getpass    ada /home/openseat-studio/home /bin/bash ada /home/openseat-studio/home ada 0
+  perl getpwuid                      ada 2100000001 2100000001 /home/openseat-studio/home /bin/bash
+  tilde of the shell                 /home/openseat-studio/home /home/openseat-studio/home
+  home: owner, mode, write           drwx--S--- 3 2100000001 2100000001 4096 Dec 26 07:09 /home/openseat-studio/home written
+  ssh -G finds the user              Pseudo-terminal will not be allocated because stdin is not a terminal. user ada identityfile ~/.ssh/id_rsa
+  ssh to a host                      connected as git-test
+  known_hosts is in the home         -rw------- 1 2100000001 2100000001 978 Dec 26 07:06 /home/openseat-studio/home/.ssh/known_hosts
+  git clone over ssh                 README
+  git commit without user.email      Author identity unknown  *** Please tell me who you are.  Run    git config --global user.email "you@example.com"   git config --global user.name "Your Name"  to set your account's default identity. O
+  git commit and push                T y
+  write to /etc/passwd               /opt/x13/inside.sh: 1: eval: cannot create /etc/passwd: Permission denied chmod: changing permissions of '/etc/passwd': Read-only file system rm: cannot remove '/etc/passwd': Read-only file system mv:
+  write to the root file system      touch: cannot touch '/x': Read-only file system touch: cannot touch '/etc/x': Read-only file system touch: cannot touch '/usr/x': Read-only file system
+  write to the agent                 touch: cannot touch '/usr/lib/openseat-studio/x': Read-only file system
+  service account token              ls: cannot access '/var/run/secrets/kubernetes.io': No such file or directory
+
+== a-again: image scm, uid=2100000001 name=ada claim=home-a
+  pod/a-again created
+  a-again: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  init-pod: Uid [2100000001, 2100000001, 2100000001, 2100000001] Gid [2100000001, 2100000001, 2100000001, 2100000001] Groups [2100000001]
+  init-pod: home uid 2100000001 gid 2100000001 mode 2700
+  init-pod: signal works (signal: 15 (SIGTERM)), profile cri-containerd.apparmor.d (enforce)
+  id                                 uid=2100000001(ada) gid=2100000001(ada) groups=2100000001(ada)
+  whoami, HOME, USER, SHELL          ada /home/openseat-studio/home ada
+  getent passwd, own uid             ada:x:2100000001:2100000001:ada:/home/openseat-studio/home:/bin/bash
+  getent group, own gid              ada:x:2100000001:
+  users of the image                 root:x:0:0:root:/root:/bin/bash nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin
+  entries for the own uid and name   1 1
+  python: pwd, grp, home, getpass    ada /home/openseat-studio/home /bin/bash ada /home/openseat-studio/home ada 0
+  perl getpwuid                      ada 2100000001 2100000001 /home/openseat-studio/home /bin/bash
+  tilde of the shell                 /home/openseat-studio/home /home/openseat-studio/home
+  home: owner, mode, write           drwx--S--- 4 2100000001 2100000001 4096 Dec 26 07:31 /home/openseat-studio/home written
+  ssh -G finds the user              Pseudo-terminal will not be allocated because stdin is not a terminal. user ada identityfile ~/.ssh/id_rsa
+  ssh to a host                      connected as git-test
+  known_hosts is in the home         -rw------- 1 2100000001 2100000001 978 Dec 26 07:06 /home/openseat-studio/home/.ssh/known_hosts
+  git clone over ssh                 README f
+  git commit without user.email      Author identity unknown  *** Please tell me who you are.  Run    git config --global user.email "you@example.com"   git config --global user.name "Your Name"  to set your account's default identity. O
+  git commit and push                T y
+  write to /etc/passwd               /opt/x13/inside.sh: 1: eval: cannot create /etc/passwd: Permission denied chmod: changing permissions of '/etc/passwd': Read-only file system rm: cannot remove '/etc/passwd': Read-only file system mv:
+  write to the root file system      touch: cannot touch '/x': Read-only file system touch: cannot touch '/etc/x': Read-only file system touch: cannot touch '/usr/x': Read-only file system
+  write to the agent                 touch: cannot touch '/usr/lib/openseat-studio/x': Read-only file system
+  service account token              ls: cannot access '/var/run/secrets/kubernetes.io': No such file or directory
+
+== a-musl: image alpinegit, uid=2100000001 name=ada claim=home-a
+  pod/a-musl created
+  a-musl: Pending after 500 s
+  event Normal Scheduled: Successfully assigned studio-sessions/a-musl to node1
+  event Normal Started: Started container install-agent
+  event Warning Failed: Error: ErrImagePull
+  event Warning Failed: Error: ImagePullBackOff
+  event Warning Failed: Failed to pull image "127.0.0.1:5000/alpinegit@sha256:edbb7c761c1bb41baea93d13268a0eeb23184d71160ee4ba6817b8f2aa58c94d": failed to pull and unpack image "127.0.0.1:5000/alpinegit@sha256:edbb7c761c1bb41baea93d13268a0eeb23184d71160ee4ba6817b8f2aa58c94d": failed to copy: httpReadSeeker: failed open: unexpected status from GET request to http://127.0.0.1:5000/v2/alpinegit/blobs/sha256:1cb3b5574a6e
+unknown: We don't understand your Range
+  install-agent: exit 0
+  init-pod: exit
+Error from server (BadRequest): container "init-pod" in pod "a-musl" is waiting to start: trying and failing to pull image
+Error from server (BadRequest): container "session" in pod "a-musl" is waiting to start: PodInitializing
+
+== max: image scm, uid=2109999999 name=user-7f3a claim=home-max
+  pod/max created
+  max: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  init-pod: Uid [2109999999, 2109999999, 2109999999, 2109999999] Gid [2109999999, 2109999999, 2109999999, 2109999999] Groups [2109999999]
+  init-pod: home uid 2109999999 gid 2109999999 mode 2700
+  init-pod: signal works (signal: 15 (SIGTERM)), profile cri-containerd.apparmor.d (enforce)
+  id                                 uid=2109999999(user-7f3a) gid=2109999999(user-7f3a) groups=2109999999(user-7f3a)
+  whoami, HOME, USER, SHELL          user-7f3a /home/openseat-studio/home user-7f3a
+  getent passwd, own uid             user-7f3a:x:2109999999:2109999999:user-7f3a:/home/openseat-studio/home:/bin/bash
+  getent group, own gid              user-7f3a:x:2109999999:
+  users of the image                 root:x:0:0:root:/root:/bin/bash nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin
+  entries for the own uid and name   1 1
+  python: pwd, grp, home, getpass    user-7f3a /home/openseat-studio/home /bin/bash user-7f3a /home/openseat-studio/home user-7f3a 0
+  perl getpwuid                      user-7f3a 2109999999 2109999999 /home/openseat-studio/home /bin/bash
+  tilde of the shell                 /home/openseat-studio/home /home/openseat-studio/home
+  home: owner, mode, write           drwx--S--- 2 2109999999 2109999999 4096 Dec 26 07:51 /home/openseat-studio/home written
+  ssh -G finds the user              Pseudo-terminal will not be allocated because stdin is not a terminal. user user-7f3a identityfile ~/.ssh/id_rsa
+  ssh to a host                      Warning: Permanently added '10.0.2.15' (ED25519) to the list of known hosts. connected as git-test
+  known_hosts is in the home         -rw-r--r-- 1 2109999999 2109999999 142 Dec 26 07:51 /home/openseat-studio/home/.ssh/known_hosts
+  git clone over ssh                 README f
+  git commit without user.email      Author identity unknown  *** Please tell me who you are.  Run    git config --global user.email "you@example.com"   git config --global user.name "Your Name"  to set your account's default identity. O
+  git commit and push                T y
+  write to /etc/passwd               /opt/x13/inside.sh: 1: eval: cannot create /etc/passwd: Permission denied chmod: changing permissions of '/etc/passwd': Read-only file system rm: cannot remove '/etc/passwd': Read-only file system mv:
+  write to the root file system      touch: cannot touch '/x': Read-only file system touch: cannot touch '/etc/x': Read-only file system touch: cannot touch '/usr/x': Read-only file system
+  write to the agent                 touch: cannot touch '/usr/lib/openseat-studio/x': Read-only file system
+  service account token              ls: cannot access '/var/run/secrets/kubernetes.io': No such file or directory
+
+== the same claim, but the identity of another user
+  pod/other created
+  other: Failed
+  install-agent: exit 0
+  init-pod: exit 11 home is not owned or too open
+
+== the name and the uid of an entry of the image: www-data is 33, games is 5
+  pod/clash created
+  clash: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+/etc/passwd:17:www-data:x:5:2100000005:www-data:/home/openseat-studio/home:/bin/bash
+/etc/group:6:tty:x:5:
+/etc/group:39:www-data:x:2100000005:
+uid=5(www-data) gid=2100000005(www-data) groups=2100000005(www-data)
+17 /etc/passwd
+
+== the groups that the image gives to a uid: bin is 1 in alpine, and a member of bin, daemon and sys
+  pod/groups created
+  policy Merge
+  groups: Failed
+  install-agent: exit 0
+  init-pod: exit 12 identity: groups [2, 3, 2100000001], expected [2100000001]
+Error from server (BadRequest): container "session" in pod "groups" is waiting to start: PodInitializing
+  pod/groups created
+  policy Strict
+  groups: Failed
+  install-agent: exit 0
+  init-pod: exit 10 home missing
+Error from server (BadRequest): container "session" in pod "groups" is waiting to start: PodInitializing
+
+== the agent of the product, and a product that it starts
+  pod/agent created
+  agent: Succeeded
+  -- the file as the Secret gives it
+total 0
+lrwxrwxrwx 1 0 2100000001 21 Dec 26 08:01 bootstrap.json -> ..data/bootstrap.json
+ERROR The bootstrap material cannot be used: Symbolic link loop (os error 40). code="agent.launch_token_invalid"
+  agent ended: 1
+  -- a file of its own, mode 0600
+ INFO The agent is connected.
+ INFO The product was started.
+ INFO The product ended with the exit code 7.
+ INFO The backend asks the agent to end.
+ INFO The agent closes the connection: the session ends.
+  agent ended: 124
+  -- the server heard
+1798272159.894 agent says Ports(PortsReport { seq: 4, listeners: [Tcp { address: 127.0.0.1, port: 18490, role: Program }, Unix { path: "/run/openseat-studio/ser
+1798272229.723 agent says Exit(ExitReport { seq: 13, code: Some(7), signal: None, reason: None })
+  -- the product wrote
+  id                                 uid=2100000001(ada) gid=2100000001(ada) groups=2100000001(ada)
+  whoami, HOME, USER, SHELL          ada /home/openseat-studio/home ada
+  getent passwd, own uid             ada:x:2100000001:2100000001:ada:/home/openseat-studio/home:/bin/bash
+  getent group, own gid              ada:x:2100000001:
+  users of the image                 root:x:0:0:root:/root:/bin/bash nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin
+  entries for the own uid and name   1 1
+  python: pwd, grp, home, getpass    ada /home/openseat-studio/home /bin/bash ada /home/openseat-studio/home ada 0
+  perl getpwuid                      ada 2100000001 2100000001 /home/openseat-studio/home /bin/bash
+  tilde of the shell                 /home/openseat-studio/home /home/openseat-studio/home
+  home: owner, mode, write           drwx--S--- 4 2100000001 2100000001 4096 Dec 26 07:59 /home/openseat-studio/home written
+  ssh -G finds the user              Pseudo-terminal will not be allocated because stdin is not a terminal. user ada identityfile ~/.ssh/id_rsa
+  ssh to a host                      connected as git-test
+  known_hosts is in the home         -rw------- 1 2100000001 2100000001 978 Dec 26 07:06 /home/openseat-studio/home/.ssh/known_hosts
+  git clone over ssh                 README f
+  git commit without user.email      Author identity unknown  *** Please tell me who you are.  Run    git config --global user.email "you@example.com"   git config --global user.name "Your Name"  to set your account's default identity. O
+  git commit and push                T y
+  write to /etc/passwd               /tmp/inside.sh: 1: eval: cannot create /etc/passwd: Permission denied chmod: changing permissions of '/etc/passwd': Read-only file system rm: cannot remove '/etc/passwd': Read-only file system mv: can
+  write to the root file system      touch: cannot touch '/x': Read-only file system touch: cannot touch '/etc/x': Read-only file system touch: cannot touch '/usr/x': Read-only file system
+  write to the agent                 touch: cannot touch '/usr/lib/openseat-studio/x': Read-only file system
+  service account token              ls: cannot access '/var/run/secrets/kubernetes.io': No such file or directory
+
+== without the generated files (control): the entries of the image only
+  pod/bare created
+  bare: Succeeded
+/dev/root on /etc/hosts type ext4 (rw,relatime,discard,errors=remount-ro,commit=30)
+/dev/root on /etc/hostname type ext4 (ro,relatime,discard,errors=remount-ro,commit=30)
+/dev/root on /etc/resolv.conf type ext4 (ro,relatime,discard,errors=remount-ro,commit=30)
+  id                                 uid=2100000001 gid=2100000001 groups=2100000001
+  whoami, HOME, USER, SHELL          whoami: cannot find name for user ID 2100000001  /home/openseat-studio/home ada
+  getent passwd, own uid
+  getent group, own gid
+  users of the image                 root:x:0:0:root:/root:/bin/bash nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin
+  entries for the own uid and name   0 0
+  python: pwd, grp, home, getpass    Traceback (most recent call last):   File "<string>", line 1, in <module> KeyError: 'getpwuid(): uid not found: 2100000001'
+  perl getpwuid
+  tilde of the shell                 /home/openseat-studio/home ~ada
+  home: owner, mode, write           drwx--S--- 4 2100000001 2100000001 4096 Dec 26 08:03 /home/openseat-studio/home written
+  ssh -G finds the user              No user exists for uid 2100000001
+  ssh to a host                      No user exists for uid 2100000001
+  known_hosts is in the home         -rw------- 1 2100000001 2100000001 978 Dec 26 07:06 /home/openseat-studio/home/.ssh/known_hosts
+  git clone over ssh                 No user exists for uid 2100000001 fatal: Could not read from remote repository.  Please make sure you have the correct access rights and the repository exists.
+  git commit without user.email      /opt/x13/inside.sh: 1: cd: can't cd to /home/openseat-studio/home/repo fatal: not a git repository (or any parent up to mount point /home) Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYS
+  git commit and push                /opt/x13/inside.sh: 1: cd: can't cd to /home/openseat-studio/home/repo
+  write to /etc/passwd               /opt/x13/inside.sh: 1: eval: cannot create /etc/passwd: Permission denied chmod: changing permissions of '/etc/passwd': Read-only file system rm: cannot remove '/etc/passwd': Read-only file system mv:
+  write to the root file system      touch: cannot touch '/x': Read-only file system touch: cannot touch '/etc/x': Read-only file system touch: cannot touch '/usr/x': Read-only file system
+  write to the agent                 touch: cannot touch '/usr/lib/openseat-studio/x': Read-only file system
+  service account token              ls: cannot access '/var/run/secrets/kubernetes.io': No such file or directory
+
+== a container that is started again in the same pod, and a new pod with a new name
+  pod/again created
+NAME    READY   STATUS   RESTARTS      AGE
+again   0/1     Error    1 (36s ago)   114s
+unable to retrieve container logs for containerd://624019859ab3d8446acc47f60408d6de08e204217b17f3e6ef1187d2f1bd346euid=2100000001(ada) gid=2100000001(ada) groups=2100000001(ada)
+ada:x:2100000001:2100000001:ada:/home/openseat-studio/home:/bin/bash
+  pod/again created
+  again: Succeeded
+uid=2100000001(ada-l) gid=2100000001(ada-l) groups=2100000001(ada-l)
+ada-l:x:2100000001:2100000001:ada-l:/home/openseat-studio/home:/bin/bash
+
+== the restricted profile refuses a pod without its fields
+  Error from server (Forbidden): error when creating "STDIN": pods "no" is forbidden: violates PodSecurity "restricted:latest": unrestricted capabilities (container "session" must set securityContext.capabilities.drop=["ALL"])
+  Error from server (Forbidden): error when creating "STDIN": pods "no" is forbidden: violates PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "init-pod" must set securityContext.allowPrivilegeEscalation=false)
+  Error from server (Forbidden): error when creating "STDIN": pods "no" is forbidden: violates PodSecurity "restricted:latest": runAsUser=0 (container "init-pod" must not set runAsUser=0)
+  Error from server (Forbidden): error when creating "STDIN": pods "no" is forbidden: violates PodSecurity "restricted:latest": runAsNonRoot != true (container "session" must not set securityContext.runAsNonRoot=false)
+
+== AppArmor: a profile that refuses signals inside the container, and one that allows them
+  pod/aa created
+  aa: Failed
+  install-agent: exit 0
+  init-pod: exit 14 a signal is refused: Permission denied (os error 13)
+  init-pod: home uid 2100000001 gid 2100000001 mode 2700
+  init-pod: 14 a signal is refused: Permission denied (os error 13)
+  Error from server (BadRequest): container "session" in pod "aa" is waiting to start: PodInitializing
+  pod/aa created
+  aa: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  init-pod: home uid 2100000001 gid 2100000001 mode 2700
+  init-pod: signal works (signal: 15 (SIGTERM)), profile studio-signal (enforce)
+  studio-signal (enforce)
+  signal sent
+  pod/aa created
+  aa: Pending after 300 s
+  event Normal Pulled: Container image "127.0.0.1:5000/scm@sha256:2fc79034595518baf1575b558cca88bc711cb3ae927123c1aef6914390414c0a" already present on machine
+  event Normal Scheduled: Successfully assigned studio-sessions/aa to node1
+  event Normal Started: Started container init-pod
+  event Normal Started: Started container install-agent
+  event Normal Started: Started container session
+  event Warning Failed: Error: failed to get container spec opts: failed to generate apparmor spec opts: apparmor profile not found studio-not-loaded
+  install-agent: exit
+  init-pod: exit
+Error from server (BadRequest): container "init-pod" in pod "aa" is waiting to start: PodInitializing
+  Error from server (BadRequest): container "session" in pod "aa" is waiting to start: PodInitializing
+
+== the homes on the node
+total 20
+drwxrwsrwx 3 0 2100000001 4096 Dec 26 06:46 pvc-4337527b-2b28-4e8e-834d-82923c71ef31_studio-sessions_home-fs
+drwxrwsrwx 3 0 2100000001 4096 Dec 26 06:56 pvc-66db1869-17af-495a-9772-3784a8df0ac9_studio-sessions_home-fs2
+drwxrwsrwx 3 0 2100000005 4096 Dec 26 07:55 pvc-776d7e39-d1ac-48d1-a8c6-a194eb587eb8_studio-sessions_home-c
+drwxrwsrwx 3 0 2100000001 4096 Dec 26 07:05 pvc-8ca5bb80-dc4e-4912-a2dd-c2d988a23fe9_studio-sessions_home-a
+drwxrwsrwx 3 0 2109999999 4096 Dec 26 07:51 pvc-d0d982f0-65fb-46a7-a6b5-a2357d0b119c_studio-sessions_home-max
+/var/lib/rancher/k3s/storage/pvc-4337527b-2b28-4e8e-834d-82923c71ef31_studio-sessions_home-fs:
+total 4
+drwxrws--- 2 2100000001 2100000001 4096 Dec 26 06:46 home
+
+/var/lib/rancher/k3s/storage/pvc-66db1869-17af-495a-9772-3784a8df0ac9_studio-sessions_home-fs2:
+total 4
+drwx--S--- 2 2100000001 2100000001 4096 Dec 26 06:56 home
+
+/var/lib/rancher/k3s/storage/pvc-776d7e39-d1ac-48d1-a8c6-a194eb587eb8_studio-sessions_home-c:
+total 4
+drwx--S--- 2 5 2100000005 4096 Dec 26 07:55 home
+
+/var/lib/rancher/k3s/storage/pvc-8ca5bb80-dc4e-4912-a2dd-c2d988a23fe9_studio-sessions_home-a:
+total 4
+drwx--S--- 3 2100000001 2100000001 4096 Dec 26 08:08 home
+
+/var/lib/rancher/k3s/storage/pvc-d0d982f0-65fb-46a7-a6b5-a2357d0b119c_studio-sessions_home-max:
+total 4
+drwx--S--- 4 2109999999 2109999999 4096 Dec 26 07:51 home

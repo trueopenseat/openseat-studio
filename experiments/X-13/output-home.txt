@@ -1,0 +1,54 @@
+Sat Dec 26 08:37:35 UTC 2026
+Server Version: v1.33.13+k3s2
+RuntimeName:  containerd
+RuntimeVersion:  v2.2.5-k3s1.33
+RuntimeApiVersion:  v1
+6.8.0-155-generic
+
+== the home over two starts, with each fsGroupChangePolicy
+  pod/fs created
+  policy none
+  fs: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  drwx--S--- 2 2100000001 2100000001 4096 Dec 26 08:41 .
+  -rw------- 1 2100000001 2100000001    0 Dec 26 08:41 key
+  pod/fs created
+  policy none
+  fs: Failed
+  install-agent: exit 0
+  init-pod: exit 11 home is not owned or too open
+  pod/fs created
+  policy OnRootMismatch
+  fs: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  drwx--S--- 2 2100000001 2100000001 4096 Dec 26 08:45 .
+  -rw------- 1 2100000001 2100000001    0 Dec 26 08:45 key
+  pod/fs created
+  policy OnRootMismatch
+  fs: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  drwx--S--- 2 2100000001 2100000001 4096 Dec 26 08:45 .
+  -rw------- 1 2100000001 2100000001    0 Dec 26 08:45 key
+/var/lib/rancher/k3s/storage/pvc-8b2f33fd-e24c-4d50-9b63-2cd04fd8b593_studio-sessions_home-fs2:
+drwx--S--- 2 2100000001 2100000001 4096 Dec 26 08:45 home
+
+/var/lib/rancher/k3s/storage/pvc-92da2ad5-46e5-4978-bee8-2360eec719dc_studio-sessions_home-fs:
+drwxrws--- 2 2100000001 2100000001 4096 Dec 26 08:41 home
+
+== the groups that the image gives to a uid: bin is 1 in alpine, and a member of bin, daemon and sys
+  pod/groups created
+  policy Merge
+  groups: Failed
+  install-agent: exit 0
+  init-pod: exit 12 identity: groups [2, 3, 2100000001], expected [2100000001]
+Error from server (BadRequest): container "session" in pod "groups" is waiting to start: PodInitializing
+  pod/groups created
+  policy Strict
+  groups: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  Groups:	2100000001
+  uid=1(bin) gid=2100000001(bin) groups=2100000001(bin)

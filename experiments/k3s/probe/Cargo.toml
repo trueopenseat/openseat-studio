@@ -1,0 +1,36 @@
+[package]
+name = "k8s-probe"
+description = "Stand-ins for the Kubernetes experiments: the init containers, the agent endpoint, many agents, browsers and a network canary"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+
+# A package of its own: the experiment does not join the workspace above it.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[dependencies]
+# The channel of the product itself, for both ends.
+openseat-studio-agent = { path = "../../../crates/openseat-studio-agent", default-features = false }
+openseat-studio-types = { path = "../../../crates/openseat-studio-types" }
+futures-util = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rustix = { version = "1", features = ["process"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+[profile.release]
+opt-level = 2
+strip = true

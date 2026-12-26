@@ -1,0 +1,34 @@
+Sat Dec 26 08:31:15 UTC 2026
+Server Version: v1.33.13+k3s2
+RuntimeName:  containerd
+RuntimeVersion:  v2.2.5-k3s1.33
+RuntimeApiVersion:  v1
+6.8.0-155-generic
+
+== a-musl: image alpinegit, uid=2100000001 name=ada claim=home-a
+  pod/a-musl created
+  a-musl: Succeeded
+  install-agent: exit 0
+  init-pod: exit 0
+  init-pod: Uid [2100000001, 2100000001, 2100000001, 2100000001] Gid [2100000001, 2100000001, 2100000001, 2100000001] Groups [2100000001]
+  init-pod: home uid 2100000001 gid 2100000001 mode 2700
+  init-pod: signal works (signal: 15 (SIGTERM)), profile cri-containerd.apparmor.d (enforce)
+  id                                 uid=2100000001(ada) gid=2100000001(ada) groups=2100000001(ada)
+  whoami, HOME, USER, SHELL          ada /home/openseat-studio/home ada
+  getent passwd, own uid             ada:x:2100000001:2100000001:ada:/home/openseat-studio/home:/bin/sh
+  getent group, own gid              ada:x:2100000001:
+  users of the image                 root:x:0:0:root:/root:/bin/sh nobody:x:65534:65534:nobody:/:/sbin/nologin sshd:x:22:22:sshd:/dev/null:/sbin/nologin
+  entries for the own uid and name   1 1
+  perl getpwuid                      ada 2100000001 2100000001 /home/openseat-studio/home /bin/sh
+  tilde of the shell                 /home/openseat-studio/home /home/openseat-studio/home
+  home: owner, mode, write           drwx--S---    3 2100000001 2100000001      4096 Dec 26 08:08 /home/openseat-studio/home written
+  ssh -G finds the user              Pseudo-terminal will not be allocated because stdin is not a terminal. user ada identityfile ~/.ssh/id_rsa
+  ssh to a host                      connected as git-test
+  known_hosts is in the home         -rw-------    1 2100000001 2100000001       978 Dec 26 07:06 /home/openseat-studio/home/.ssh/known_hosts
+  git clone over ssh                 README f
+  git commit without user.email      Author identity unknown  *** Please tell me who you are.  Run    git config --global user.email "you@example.com"   git config --global user.name "Your Name"  to set your account's default identity. O
+  git commit and push                T y
+  write to /etc/passwd               /opt/x13/inside.sh: eval: line 4: can't create /etc/passwd: Permission denied chmod: /etc/passwd: Read-only file system rm: can't remove '/etc/passwd': Read-only file system mv: can't remove '/etc/pas
+  write to the root file system      touch: /x: Read-only file system touch: /etc/x: Read-only file system touch: /usr/x: Read-only file system
+  write to the agent                 touch: /usr/lib/openseat-studio/x: Read-only file system
+  service account token              ls: /var/run/secrets/kubernetes.io: No such file or directory
