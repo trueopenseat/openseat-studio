@@ -170,6 +170,11 @@ pub(crate) async fn serve(agent: Arc<Agent>, mut stream: ChannelStream, terms: A
         Err(reason) => return refuse(stream, reason).await,
     };
     let request_id = open.request_id;
+    // Nothing new begins in a session that ends, also not while its hooks
+    // run. Its logs can be read to the last.
+    if agent.ending.borrow().is_some() && !matches!(open.target, StreamTarget::Log { .. }) {
+        return refuse(stream, RefusalReason::ConnectFailed).await;
+    }
     let done = match open.target {
         StreamTarget::Log {
             source,

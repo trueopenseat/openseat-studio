@@ -6,6 +6,7 @@
 
 use crate::bootstrap::Places;
 use crate::holders::Holders;
+use crate::hooks::Hooks;
 use crate::http::Injection;
 use crate::logs::Ring;
 use crate::processes::{Children, end_all, signal_of};
@@ -82,6 +83,8 @@ pub(crate) struct Agent {
     /// The key of the SSH server.
     pub host_key: HostKey,
     pub accepted: OnceLock<Accepted>,
+    /// The hooks of the operator.
+    pub hooks: Hooks,
     pub phase: watch::Sender<Phase>,
     /// Whether the product was ready at any time.
     pub was_ready: watch::Sender<bool>,
@@ -166,6 +169,7 @@ pub async fn run(start: Start) -> Result<u8> {
         children: Children::default(),
         host_key: HostKey::generate()?,
         accepted: OnceLock::new(),
+        hooks: Hooks::default(),
         phase: watch::Sender::new(Phase::Starting),
         was_ready: watch::Sender::new(false),
         product: AtomicU32::new(0),
@@ -205,11 +209,23 @@ pub async fn run(start: Start) -> Result<u8> {
     if let Some((signal, grace)) = order {
         end_all(signal, grace, agent.product()).await;
     }
-    if agent.accepted.get().is_some() {
+    let mut ran = false;
+    if agent.accepted.get().is_some() && agent.hooks.are_done() {
         // The task of the product has the exit status by now, or soon.
         let mut phase = agent.phase.subscribe();
         let ended = phase.wait_for(|p| matches!(p, Phase::Ended { .. }));
-        let _ = tokio::time::timeout(LAST_WORDS, ended).await;
+        ran = matches!(tokio::time::timeout(LAST_WORDS, ended).await, Ok(Ok(_)));
+    }
+    if !link_ended {
+        // The connection does not come back once the session ends, and with
+        // it go the hooks that were not sent.
+        tokio::select! {
+            () = agent.hooks.finish(ran) => {}
+            _ = &mut link => link_ended = true,
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        end_all(Signal::TERM, LAST_WORDS, None).await;
     }
     product::forget(&agent);
     agent.finished.send_replace(true);

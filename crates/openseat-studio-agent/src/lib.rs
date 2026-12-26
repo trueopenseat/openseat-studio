@@ -23,6 +23,8 @@ mod files;
 #[cfg(feature = "session")]
 mod holders;
 #[cfg(feature = "session")]
+mod hooks;
+#[cfg(feature = "session")]
 mod http;
 #[cfg(feature = "session")]
 mod link;

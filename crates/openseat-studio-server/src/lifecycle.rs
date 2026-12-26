@@ -18,6 +18,7 @@
 
 mod dry_run;
 mod helper_events;
+mod hooks;
 mod idle;
 mod lease;
 mod logs;
@@ -182,6 +183,8 @@ struct Memory {
     /// The objects of other installations, by backend.
     foreign: BTreeMap<String, u32>,
     tails: startup_log::Tails,
+    /// The workers that wait for the results of hooks, and the generation.
+    hooks: HashMap<SessionId, (u32, hooks::Waiting)>,
 }
 
 /// How late a report of the listeners may come after its interval. The agent

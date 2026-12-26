@@ -905,6 +905,7 @@ impl Definition {
             }),
             busy_probe: self.activity.busy_probe.clone(),
             session_host: r.session_host.to_owned(),
+            start_hooks: Vec::new(),
         };
         plan.check()?;
         Ok(plan)

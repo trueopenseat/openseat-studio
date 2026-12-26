@@ -8,11 +8,11 @@ use crate::channel::{
 };
 use crate::product::{self, CREDENTIAL_FILE};
 use crate::session::{Accepted, Agent, Phase};
-use crate::{bootstrap, files, processes, ssh, streams};
+use crate::{bootstrap, files, hooks, processes, ssh, streams};
 use openseat_studio_types::agent::{
     self, AgentFrame, AgentLogSource, AgentLogStream, Close, Credential, Dial, ExitReport, Hello,
-    LogReport, MAX_LOG_FRAME, MAX_STREAMS, ReadyReport, Seq, ServerFrame, SshHostKey, StopOrder,
-    Welcome, close,
+    HookResult, LogReport, MAX_LOG_FRAME, MAX_STREAMS, ReadyReport, SESSION_HOOKS, Seq,
+    ServerFrame, SshHostKey, StopOrder, Welcome, close,
 };
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::launcher::Plan;
@@ -259,7 +259,7 @@ fn hello(agent: &Agent) -> Hello {
         handle: agent.bootstrap.handle.clone(),
         started_at: agent.started_at,
         has_plan: agent.accepted.get().is_some(),
-        features: Vec::new(),
+        features: vec![SESSION_HOOKS.to_owned()],
     }
 }
 
@@ -418,6 +418,7 @@ async fn read(
                 }
             }
             ServerFrame::Stop(order) => stop(agent, &order),
+            ServerFrame::HookRun(run) => hooks::order(agent, *run, send),
             ServerFrame::RotateCredential(rotation) => {
                 store_credential(agent, &rotation.credential);
                 *held = Some(rotation.credential.secret.clone());
@@ -448,6 +449,7 @@ fn take_on(agent: &Arc<Agent>, plan: Plan) -> Result<()> {
         plan,
         injection: OnceLock::new(),
     };
+    agent.hooks.expect(&accepted.plan.start_hooks);
     if agent.accepted.set(accepted).is_ok() {
         tokio::spawn(product::supervise(Arc::clone(agent)));
     }
@@ -460,6 +462,9 @@ fn stop(agent: &Agent, order: &StopOrder) {
         tracing::warn!("The signal of the order is unknown; SIGTERM is sent.");
         Signal::TERM
     });
+    if agent.ending.borrow().is_none() {
+        agent.hooks.expect_stop(order.stop_hooks);
+    }
     agent.end(signal, order.grace.std());
 }
 
@@ -588,6 +593,7 @@ async fn send(
         | AgentFrame::NotReady(ReadyReport { seq, .. })
         | AgentFrame::Log(LogReport { seq, .. })
         | AgentFrame::Exit(ExitReport { seq, .. })
+        | AgentFrame::HookResult(HookResult { seq, .. })
         | AgentFrame::Heartbeat(Seq { seq }) => *seq = next,
         AgentFrame::Activity(report) => report.seq = next,
         AgentFrame::Ports(report) => report.seq = next,

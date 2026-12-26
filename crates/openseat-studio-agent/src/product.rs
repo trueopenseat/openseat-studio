@@ -63,6 +63,14 @@ pub(crate) async fn supervise(agent: Arc<Agent>) {
             reason: None,
         });
     }
+    // The hooks of the operator come first (HOOK-03). Without them nothing
+    // was started, so there is nothing to tell either.
+    let mut ending = agent.ending.subscribe();
+    tokio::select! {
+        biased;
+        _ = ending.wait_for(Option::is_some), if !agent.hooks.are_done() => return,
+        () = agent.hooks.done() => {}
+    }
     // What cannot be served is reported as a product that never became ready.
     let never_ready = Phase::Ended {
         code: None,

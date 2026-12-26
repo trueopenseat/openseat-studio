@@ -348,6 +348,10 @@ pub struct Plan {
     pub busy_probe: Option<BusyProbe>,
     /// The host name of the session.
     pub session_host: String,
+    /// The start hooks that the agent waits for before it starts the
+    /// product, by their identities. Only the plan of an agent has any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_hooks: Vec<String>,
 }
 
 impl Plan {

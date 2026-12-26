@@ -254,7 +254,7 @@ async fn a_script_is_run_once_for_each_start() {
     assert_eq!(session.state, SessionState::Running);
     world.restart(seconds(1)).await;
     world.pass().await;
-    let (_, plan) = world.life.connected(session.id, 1).await.unwrap();
+    let (_, plan) = world.life.connected(session.id, 1, NEW).await.unwrap();
     assert_eq!(plan.unwrap().env["GENERATION"], "first");
     assert_eq!(runs(), 1);
     // The limit of the script holds after the restart too.

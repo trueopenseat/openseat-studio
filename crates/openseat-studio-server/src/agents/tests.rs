@@ -17,6 +17,7 @@ use openseat_studio_types::agent::{
     Credential, Hello, ReadyReport, Seq, ServerFrame, StreamResult, StreamTarget, Welcome,
 };
 use openseat_studio_types::audit::{Actor, AuditKind, Outcome};
+use openseat_studio_types::hooks::{Hook, HookPoint, OnFailure};
 use openseat_studio_types::id::{AgentCredentialId, InstanceId, RequestId, SessionEventId, UserId};
 use openseat_studio_types::identity::{IdentitySource, PosixIdentity};
 use openseat_studio_types::launcher::{HomeSpec, Listen, Readiness, ReadinessKind};
@@ -25,6 +26,7 @@ use openseat_studio_types::session::{
     Environment, EventActor, Intent, LifecycleActor, ObjectRowStatus, Reason, SessionEvent,
     SessionSpec, SessionState, StateReason, Transition,
 };
+use openseat_studio_types::session_type::Cwd;
 use openseat_studio_types::time::FakeClock;
 use openseat_studio_types::units;
 use std::path::{Path, PathBuf};
@@ -82,7 +84,12 @@ impl Double {
 }
 
 impl Events for Double {
-    fn connected(&self, id: SessionId, g: u32) -> BoxFuture<'_, Result<(Session, Option<Plan>)>> {
+    fn connected(
+        &self,
+        id: SessionId,
+        g: u32,
+        _: Greeting,
+    ) -> BoxFuture<'_, Result<(Session, Option<Plan>)>> {
         Box::pin(async move {
             self.say(format!("connected {g}"));
             let mut session = self.store.session(id).await?.unwrap();
@@ -93,6 +100,9 @@ impl Events for Double {
             let plan = lock(&self.plan).clone();
             Ok((session, Some(plan)))
         })
+    }
+    fn welcomed(&self, _: SessionId, _: u32) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Ok(()) })
     }
     fn reported(&self, id: SessionId, _: u32, frame: AgentFrame) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
@@ -133,6 +143,7 @@ fn plan() -> Plan {
         bridge: None,
         busy_probe: None,
         session_host: "s.sessions.example.net".into(),
+        start_hooks: Vec::new(),
     }
 }
 
@@ -886,6 +897,7 @@ async fn a_stop_is_delivered_before_the_channel_closes() {
     let order = StopOrder {
         signal: "SIGTERM".into(),
         grace: units::Duration::secs(5),
+        stop_hooks: 0,
     };
     let error = host.agents.stop(session.id, order.clone()).await;
     assert_eq!(error.unwrap_err().code, ErrorCode::AgentNotConnected);
@@ -1193,7 +1205,8 @@ async fn at_depl_05_4_an_agent_is_told_that_the_server_goes_away() {
 
 /// AT-SESS-11-1 and the reconnect of AT-SESS-11-6 with the real agent, which
 /// starts a real product. `OPENSEAT_STUDIO_TEST_AGENT` names the program of
-/// the agent, and `python3` has to be installed.
+/// the agent, `python3` has to be installed, and the test needs a control group
+/// of its own: elsewhere the agent cannot tell whose port it is.
 #[tokio::test]
 #[ignore = "needs the program of the agent"]
 async fn the_real_agent_works_against_this_endpoint() {
@@ -1207,6 +1220,23 @@ async fn the_real_agent_works_against_this_endpoint() {
         free.local_addr().unwrap().port()
     };
     let command = format!("python3 -m http.server {port} --bind 127.0.0.1");
+    // And with a hook at each end of the product (AT-EXTN-05-2, 05-3).
+    let hook = Hook {
+        command: vec!["echo".into(), "from a hook".into()],
+        env: [].into(),
+        cwd: Cwd::Home,
+        timeout: units::Duration::secs(5),
+        on_failure: OnFailure::Fail,
+    };
+    let run = |point| HookRun::of(&hook, point, 0, hook.timeout);
+    let ran = async |host: &Host, point: HookPoint| {
+        let wanted = |l: &String| {
+            l.contains("outcome: Succeeded")
+                && l.contains("from a hook")
+                && l.contains(&format!("point: \"{point}\""))
+        };
+        until(async || host.log().iter().any(wanted)).await;
+    };
     *lock(&host.events.plan) = Plan {
         command: command.split(' ').map(str::to_owned).collect(),
         listen: Listen::Port(port),
@@ -1215,6 +1245,7 @@ async fn the_real_agent_works_against_this_endpoint() {
             path: "/".into(),
             ..plan().readiness
         },
+        start_hooks: vec![hook.identity(HookPoint::Start, 0)],
         ..plan()
     };
     let session = host.session_of(person).await;
@@ -1238,12 +1269,17 @@ async fn the_real_agent_works_against_this_endpoint() {
     command
         .env(openseat_studio_types::names::BOOTSTRAP_ENV, &file)
         .env(openseat_studio_types::names::RUNTIME_DIR_ENV, &runtime)
+        .env("HOME", &runtime)
         .kill_on_drop(true);
     if uid() == 0 {
         command.uid(person).gid(person);
     }
     let mut agent = command.spawn().unwrap();
 
+    until(async || host.agents.is_connected(session.id, 1)).await;
+    let start = host.agents.hook(session.id, 1, run(HookPoint::Start));
+    start.unwrap();
+    ran(&host, HookPoint::Start).await;
     until(async || host.state(&session).await.0 == SessionState::Running).await;
     assert!(
         host.fetch(&session, port)
@@ -1266,8 +1302,12 @@ async fn the_real_agent_works_against_this_endpoint() {
     let order = StopOrder {
         signal: "SIGTERM".into(),
         grace: units::Duration::secs(5),
+        stop_hooks: 1,
     };
     host.agents.stop(session.id, order).await.unwrap();
+    let stop = host.agents.hook(session.id, 1, run(HookPoint::Stop));
+    stop.unwrap();
+    ran(&host, HookPoint::Stop).await;
     let ended = tokio::time::timeout(Duration::from_secs(10), agent.wait()).await;
     assert!(ended.unwrap().unwrap().success());
     until(async || host.log().last().unwrap() == "disconnected 1").await;

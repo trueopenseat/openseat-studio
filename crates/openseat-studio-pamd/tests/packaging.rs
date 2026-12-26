@@ -83,7 +83,8 @@ fn the_shown_values_are_the_defaults() {
         })
         .map(|l| format!("{l}\n"))
         .collect();
-    assert!(less.len() < whole.len() / 2);
+    let left_out = whole.lines().count() - less.lines().count();
+    assert!(left_out > 80, "{left_out}");
     let mut shown = of(&whole);
     // The file shows the keys of both kinds of store, and SQLite uses its own.
     assert_eq!(

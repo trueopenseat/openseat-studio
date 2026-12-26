@@ -1,11 +1,13 @@
 //! What agents say (parts 20 and 23).
 
+use super::hooks::Before;
 use super::{Lifecycle, SYSTEM, because, by, change, plain};
-use crate::agents::Events;
+use crate::agents::{Events, Greeting};
 use futures_util::future::join_all;
 use openseat_studio_store::model::Step;
 use openseat_studio_types::agent::{AgentFrame, AgentLogStream, ExitReason, ExitReport};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::hooks::HookProgress;
 use openseat_studio_types::id::SessionId;
 use openseat_studio_types::launcher::{BoxFuture, ObjectStatus, Plan};
 use openseat_studio_types::session::{
@@ -20,6 +22,7 @@ impl Lifecycle {
         &self,
         id: SessionId,
         generation: u32,
+        hello: Greeting,
     ) -> Result<(Session, Option<Plan>)> {
         if self.active_since().is_none() {
             // The next run would not know that the agent is there.
@@ -49,6 +52,13 @@ impl Lifecycle {
                     if !self.note_agent(id, generation) {
                         // Read once more now that the check of the contacts
                         // sees the agent: it may have just failed the session.
+                        continue;
+                    }
+                    if session.state == SessionState::Starting
+                        && !hello.has_plan
+                        && self.hooks_before_plan(&session, hello.runs_hooks).await?
+                            == Before::Again
+                    {
                         continue;
                     }
                     // An agent that already has a plan keeps it. One that
@@ -92,9 +102,21 @@ impl Lifecycle {
         let name = session.handle.object_name(session.generation);
         let host = self.session_host(&session.handle);
         let returned = row.as_ref().and_then(|r| r.extension.scripted.as_ref());
-        self.parts
-            .catalogue
-            .plan(&session.spec.session_type, &name, identity, &host, returned)
+        let mut plan = self.parts.catalogue.plan(
+            &session.spec.session_type,
+            &name,
+            identity,
+            &host,
+            returned,
+        )?;
+        // What has ended is not run again in this generation.
+        plan.start_hooks = row
+            .iter()
+            .flat_map(|r| &r.extension.start_hooks)
+            .filter(|h| h.result == HookProgress::Pending)
+            .map(|h| h.identity.clone())
+            .collect();
+        Ok(plan)
     }
 
     /// Whether the backend says that the object of a lost session is there.
@@ -147,12 +169,17 @@ impl Lifecycle {
                 }
                 Ok(())
             }
+            AgentFrame::HookResult(result) => self.hook_ended(id, generation, result).await,
             // A product that is slow for a while changes no state.
             _ => Ok(()),
         }
     }
 
     async fn product_ready(&self, id: SessionId, generation: u32) -> Result<()> {
+        if !self.hooks_are_over(id, generation).await? {
+            tracing::warn!(session = %id, "an agent calls the product ready before the hooks have ended");
+            return Ok(());
+        }
         loop {
             let session = self.parts.store.session(id).await?;
             let Some(session) =
@@ -228,6 +255,10 @@ impl Lifecycle {
             memory.connected.remove(&id);
             memory.away.insert(id, now);
         }
+        // Nothing more comes for the worker that waits.
+        if memory.hooks.get(&id).is_some_and(|w| w.0 == generation) {
+            memory.hooks.remove(&id);
+        }
     }
 
     /// Fails the running sessions of a backend whose agent has been away for
@@ -298,7 +329,8 @@ impl Lifecycle {
             if failed.is_some() && self.signals(session).agent_connected {
                 // It came back at this very moment, and brings the session
                 // back as any agent does.
-                self.agent_connected(session.id, session.generation).await?;
+                self.agent_connected(session.id, session.generation, Greeting::KNOWN)
+                    .await?;
             }
         }
         Ok(())
@@ -310,8 +342,12 @@ impl Events for Lifecycle {
         &self,
         session: SessionId,
         generation: u32,
+        hello: Greeting,
     ) -> BoxFuture<'_, Result<(Session, Option<Plan>)>> {
-        Box::pin(self.agent_connected(session, generation))
+        Box::pin(self.agent_connected(session, generation, hello))
+    }
+    fn welcomed(&self, session: SessionId, generation: u32) -> BoxFuture<'_, Result<()>> {
+        Box::pin(self.next_start_hook(session, generation))
     }
     fn reported(
         &self,

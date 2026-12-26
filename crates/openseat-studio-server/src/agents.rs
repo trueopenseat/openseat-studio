@@ -16,7 +16,7 @@ use connection::End;
 use openseat_studio_agent::channel::{self, ChannelStream, Mux};
 use openseat_studio_proxy::{ByteStream, Channels};
 use openseat_studio_store::Store;
-use openseat_studio_types::agent::{AgentFrame, RefusalReason, StopOrder, StreamOpen};
+use openseat_studio_types::agent::{AgentFrame, HookRun, RefusalReason, StopOrder, StreamOpen};
 use openseat_studio_types::audit::{AuditKind, NewAuditEvent};
 use openseat_studio_types::config::Config;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
@@ -55,8 +55,13 @@ pub trait Events: Send + Sync {
         &self,
         session: SessionId,
         generation: u32,
+        hello: Greeting,
     ) -> BoxFuture<'_, Result<(Session, Option<Plan>)>>;
-    /// A report: `ready`, `not_ready`, `activity`, `ports`, `log` or `exit`.
+    /// The agent has its `welcome`, and the plan where it needed one. Orders
+    /// reach it from here on.
+    fn welcomed(&self, session: SessionId, generation: u32) -> BoxFuture<'_, Result<()>>;
+    /// A report: `ready`, `not_ready`, `activity`, `ports`, `log`, `exit` or
+    /// `hook_result`.
     fn reported(
         &self,
         session: SessionId,
@@ -66,6 +71,23 @@ pub trait Events: Send + Sync {
     /// The channel of a generation ended. It follows every [`Self::connected`],
     /// also one that failed, unless the endpoint itself was dropped.
     fn disconnected(&self, session: SessionId, generation: u32) -> BoxFuture<'_, Result<()>>;
+}
+
+/// What an agent says of itself when it comes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Greeting {
+    /// It has taken on a plan.
+    pub has_plan: bool,
+    /// It can run hooks.
+    pub runs_hooks: bool,
+}
+
+impl Greeting {
+    /// An agent of this version that has its plan.
+    pub(crate) const KNOWN: Self = Self {
+        has_plan: true,
+        runs_hooks: true,
+    };
 }
 
 /// The agents of this server.
@@ -109,8 +131,9 @@ struct Seen {
 }
 
 /// What the rest of the server asks of a connection.
-enum Order {
+pub(crate) enum Order {
     Stop(StopOrder),
+    Hook(Box<HookRun>),
     Close(End),
 }
 
@@ -212,10 +235,21 @@ impl Agents {
     /// be opened to it.
     #[cfg(test)]
     pub(crate) fn pretend_connected(&self, session: SessionId, generation: u32) {
+        drop(self.pretend_agent(session, generation));
+    }
+
+    /// The same, and gives what an agent would be told.
+    #[cfg(test)]
+    pub(crate) fn pretend_agent(
+        &self,
+        session: SessionId,
+        generation: u32,
+    ) -> mpsc::UnboundedReceiver<Order> {
         let (io, _) = tokio::io::duplex(64);
+        let (sender, orders) = mpsc::unbounded_channel();
         let entry = Entry {
             generation,
-            orders: mpsc::unbounded_channel().0,
+            orders: sender,
             open: Some(Open {
                 mux: Mux::start(io, channel::Role::Studio, 1).0,
                 streams: Arc::new(Semaphore::new(1)),
@@ -223,6 +257,13 @@ impl Agents {
             ssh: Lines::default(),
         };
         lock(&self.shared.entries).insert(session, entry);
+        orders
+    }
+
+    /// Takes away what [`Self::pretend_agent`] made.
+    #[cfg(test)]
+    pub(crate) fn pretend_gone(&self, session: SessionId) {
+        lock(&self.shared.entries).remove(&session);
     }
 
     /// Asks the product of a session to end. The order is written before
@@ -232,6 +273,15 @@ impl Agents {
             .get(&session)
             .filter(|e| e.open.is_some())
             .and_then(|e| e.orders.send(Order::Stop(order)).ok())
+            .ok_or_else(|| Error::of(ErrorCode::AgentNotConnected))
+    }
+
+    /// Has the agent of a generation run a hook. The result comes as a report.
+    pub fn hook(&self, session: SessionId, generation: u32, run: HookRun) -> Result<()> {
+        lock(&self.shared.entries)
+            .get(&session)
+            .filter(|e| e.generation == generation && e.open.is_some())
+            .and_then(|e| e.orders.send(Order::Hook(Box::new(run))).ok())
             .ok_or_else(|| Error::of(ErrorCode::AgentNotConnected))
     }
 

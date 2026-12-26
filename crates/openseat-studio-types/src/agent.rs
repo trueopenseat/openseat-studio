@@ -6,14 +6,17 @@
 use crate::Handle;
 use crate::error::{Error, ErrorCode, Result};
 use crate::frame;
+use crate::hooks::{HOOKS_VERSION, Hook, HookOutcome, HookPoint, digest};
 use crate::id::{RequestId, SessionId};
 use crate::launcher::{BootstrapMaterial, Plan};
 use crate::secret::{AgentSecretKind, Secret};
+use crate::session_type::Cwd;
 use crate::time::Timestamp;
 use crate::units::{Duration, Size};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// The protocol versions that this build speaks, the highest first.
@@ -289,6 +292,113 @@ pub struct Seq {
 pub struct StopOrder {
     pub signal: String,
     pub grace: Duration,
+    /// How many stop hooks follow. The agent stays for them after the
+    /// product has ended.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stop_hooks: u32,
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde wants it so")]
+const fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// What an agent says in `hello.features` when it can run hooks.
+pub const SESSION_HOOKS: &str = "session_hooks";
+
+/// Runs one hook (HOOK-05). The words are read as text, because the agent
+/// answers one that it does not know with a result and not with the end of
+/// the connection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookRun {
+    /// The version of the frame.
+    pub hook_version: u32,
+    /// True: an agent that does not know the frame closes the connection.
+    pub critical: bool,
+    /// `start` or `stop`.
+    pub point: String,
+    /// The place in the list of the point.
+    pub index: u32,
+    /// The digest of the command.
+    pub digest: String,
+    /// The program and its arguments.
+    pub command: Vec<String>,
+    /// What the operator adds to the environment.
+    pub env: BTreeMap<String, String>,
+    /// `home` or `workspace`.
+    pub cwd: String,
+    /// How long it may take.
+    pub timeout: Duration,
+    /// `fail` or `warn`.
+    pub on_failure: String,
+}
+
+impl HookRun {
+    /// The frame of a hook, which may take at most this long.
+    #[must_use]
+    pub fn of(hook: &Hook, point: HookPoint, index: usize, most: Duration) -> Self {
+        Self {
+            hook_version: HOOKS_VERSION,
+            critical: true,
+            point: point.to_string(),
+            index: u32::try_from(index).unwrap_or(u32::MAX),
+            digest: digest(&hook.command),
+            command: hook.command.clone(),
+            env: hook.env.clone(),
+            cwd: match hook.cwd {
+                Cwd::Home => "home",
+                Cwd::Workspace => "workspace",
+            }
+            .to_owned(),
+            timeout: if hook.timeout.std() < most.std() {
+                hook.timeout
+            } else {
+                most
+            },
+            on_failure: hook.on_failure.to_string(),
+        }
+    }
+
+    /// The identity that it names.
+    #[must_use]
+    pub fn identity(&self) -> String {
+        format!("{}[{}] sha256:{}", self.point, self.index, self.digest)
+    }
+}
+
+/// How a hook ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookResult {
+    /// The number of the report.
+    pub seq: u64,
+    /// The version of the frame.
+    pub hook_version: u32,
+    /// The point, as it was named.
+    pub point: String,
+    /// The place, as it was named.
+    pub index: u32,
+    /// The digest, as it was named.
+    pub digest: String,
+    /// How it ended.
+    pub outcome: HookOutcome,
+    /// The exit code.
+    pub exit_code: Option<i32>,
+    /// The name of the signal that ended it.
+    pub signal: Option<String>,
+    /// What it printed, at most [`crate::hooks::MAX_HOOK_OUTPUT`].
+    pub output: String,
+    /// Whether it printed more.
+    pub output_truncated: bool,
+    /// How much of it is not here, in bytes.
+    pub output_dropped_bytes: u64,
+}
+
+impl HookResult {
+    /// The identity that it names.
+    #[must_use]
+    pub fn identity(&self) -> String {
+        format!("{}[{}] sha256:{}", self.point, self.index, self.digest)
+    }
 }
 
 /// The next credential.
@@ -364,6 +474,7 @@ pub enum AgentFrame {
     CredentialAck {},
     SshHostKey(SshHostKey),
     SshEvent(SshEvent),
+    HookResult(HookResult),
     Close(Close),
 }
 
@@ -380,6 +491,7 @@ impl AgentFrame {
         "credential_ack",
         "ssh_host_key",
         "ssh_event",
+        "hook_result",
         "close",
     ];
 
@@ -396,6 +508,7 @@ impl AgentFrame {
             Self::Heartbeat(r) => Some(r.seq),
             Self::SshHostKey(r) => Some(r.seq),
             Self::SshEvent(r) => Some(r.seq),
+            Self::HookResult(r) => Some(r.seq),
             Self::Hello(_) | Self::CredentialAck {} | Self::Close(_) => None,
         }
     }
@@ -410,6 +523,7 @@ pub enum ServerFrame {
     Plan(Box<Plan>),
     HeartbeatAck(Seq),
     Stop(StopOrder),
+    HookRun(Box<HookRun>),
     RotateCredential(Box<Rotation>),
     Close(Close),
 }
@@ -420,6 +534,7 @@ impl ServerFrame {
         "plan",
         "heartbeat_ack",
         "stop",
+        "hook_run",
         "rotate_credential",
         "close",
     ];

@@ -274,8 +274,22 @@
 #effect = "permit"
 #reason = "whoever may sign in may launch"
 #[[policy.rules]]
-#id = "large-for-research"
+#id = "no-guests"
 #effect = "forbid"
-#profile = "large"
 #groups = ["guests"]
-#reason = "guests take the small size"
+#reason = "guests have no account of their own"
+
+# Commands that run inside each session as its person, one at a time: "start"
+# before the product starts, "stop" after it has ended. No shell reads them.
+# A failed start hook with on_failure = "fail" fails the start. With a stop
+# hook, stop_timeout and delete_timeout must be 60 s above stop_grace.
+#[hooks]
+#hooks_version = 1
+#[[hooks.start]]
+#command = ["/usr/local/bin/prepare-session", "--quiet"]
+#cwd = "home"
+#timeout = "30s"
+#on_failure = "warn"
+#[[hooks.stop]]
+#command = ["/usr/local/bin/tidy-session"]
+#cwd = "home"

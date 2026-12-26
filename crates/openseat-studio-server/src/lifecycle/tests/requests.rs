@@ -271,7 +271,7 @@ async fn stop_and_resume_keep_the_home_and_make_a_new_generation() {
         .unwrap();
     assert!(old.iter().all(|c| c.revoked_at.is_some()) && !old.is_empty());
     // An agent of the old generation is no agent any more.
-    let late = world.life.connected(resumed.id, 1).await;
+    let late = world.life.connected(resumed.id, 1, NEW).await;
     assert_eq!(late.unwrap_err().code, ErrorCode::AgentCredentialRevoked);
     world.drive(resumed.id).await;
     let resumed = world.ready(resumed.id).await;
@@ -306,7 +306,7 @@ async fn a_session_out_of_reach_fails_returns_and_can_be_stopped() {
     assert_eq!(failed.reason.code, Reason::AgentUnreachable);
     assert_eq!(world.objects().await.len(), 1);
 
-    let (back, plan) = world.life.connected(session.id, 1).await.unwrap();
+    let (back, plan) = world.life.connected(session.id, 1, NEW).await.unwrap();
     assert_eq!(back.state, SessionState::Running);
     assert_eq!(back.reason.code, Reason::AgentReconnected);
     assert!(plan.is_some(), "the agent may be a new process");

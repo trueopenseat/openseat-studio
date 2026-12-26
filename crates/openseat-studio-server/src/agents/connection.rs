@@ -2,7 +2,7 @@
 //! the rotation of the credential, and the end (AGNT-02 to AGNT-05).
 
 use super::admission::{self, Admitted, Peer};
-use super::{Claim, Events, Open, Order, Seen, Shared, lock};
+use super::{Claim, Events, Greeting, Open, Order, Seen, Shared, lock};
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
 use openseat_studio_agent::channel::{
@@ -11,9 +11,10 @@ use openseat_studio_agent::channel::{
 use openseat_studio_store::model::AgentCredential;
 use openseat_studio_types::agent::{
     self, AgentFrame, ChannelLimits, Close, Credential, Hello, MAX_DETAIL, MAX_LOG_FRAME, Rotation,
-    ServerFrame, Welcome, close, protocol_error,
+    SESSION_HOOKS, ServerFrame, Welcome, close, protocol_error,
 };
 use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::hooks::MAX_HOOK_OUTPUT;
 use openseat_studio_types::id::AgentCredentialId;
 use openseat_studio_types::launcher::Plan;
 use openseat_studio_types::secret::{AgentSecretKind, Secret};
@@ -34,7 +35,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// How a connection ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct End {
+pub(crate) struct End {
     /// The code of the `close` frame. `None` is `normal`.
     code: Option<ErrorCode>,
     /// The code of the WebSocket.
@@ -280,6 +281,7 @@ impl Connection<'_> {
     async fn obey(&mut self, order: Order) -> Result<(), End> {
         match order {
             Order::Stop(stop) => self.write(&ServerFrame::Stop(stop)).await,
+            Order::Hook(run) => self.write(&ServerFrame::HookRun(run)).await,
             Order::Close(end) => Err(end),
         }
     }
@@ -353,9 +355,13 @@ impl Connection<'_> {
         }
 
         self.announced = true;
+        let greeting = Greeting {
+            has_plan: hello.has_plan,
+            runs_hooks: hello.features.iter().any(|f| f == SESSION_HOOKS),
+        };
         let (session, plan) = self
             .events
-            .connected(self.session.id, self.session.generation)
+            .connected(self.session.id, self.session.generation, greeting)
             .await?;
         if session.generation != self.session.generation
             || !(admission::admits(kind, session.state)
@@ -393,6 +399,9 @@ impl Connection<'_> {
         if !hello.has_plan && session.state != SessionState::Failed {
             self.plan(plan).await?;
         }
+        self.events
+            .welcomed(self.session.id, self.session.generation)
+            .await?;
         Ok(())
     }
 
@@ -535,6 +544,18 @@ fn bounded(mut frame: AgentFrame) -> AgentFrame {
                 room = room.saturating_sub(line.len());
                 fits
             });
+        }
+        AgentFrame::HookResult(result) => {
+            const LONGEST_NAME: usize = 64;
+            result.output.retain(|c| c != '\0');
+            let cut = |text: &mut String, most| text.truncate(text.floor_char_boundary(most));
+            cut(&mut result.output, MAX_HOOK_OUTPUT);
+            cut(&mut result.point, LONGEST_NAME);
+            cut(&mut result.digest, LONGEST_NAME);
+            if let Some(signal) = &mut result.signal {
+                signal.retain(|c| c.is_ascii_alphanumeric());
+                cut(signal, 16);
+            }
         }
         _ => {}
     }

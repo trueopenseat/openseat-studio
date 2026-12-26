@@ -6,6 +6,7 @@ mod agent;
 mod crash;
 mod extend;
 mod homes;
+mod hooks;
 mod idle;
 mod ports;
 mod reconcile;
@@ -44,7 +45,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use crate::agents::Events;
+use crate::agents::{Events, Greeting};
 use crate::catalogue::operator::Folder;
 
 const CONFIG: &str = r#"
@@ -68,6 +69,12 @@ base = "team-host"
 session_types = ["terminal"]
 resource_profiles = ["small"]
 "#;
+
+/// An agent that has just started.
+const NEW: Greeting = Greeting {
+    has_plan: false,
+    runs_hooks: true,
+};
 
 fn seconds(count: u64) -> Duration {
     Duration::from_secs(count)
@@ -523,7 +530,7 @@ impl World {
 
     async fn connect(&self, session: &Session) {
         self.life
-            .connected(session.id, session.generation)
+            .connected(session.id, session.generation, NEW)
             .await
             .unwrap();
     }

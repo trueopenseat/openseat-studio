@@ -7,7 +7,7 @@
 //! crash anywhere costs at most a repeated call, and every call is
 //! idempotent by the name of the object.
 
-use super::{Lifecycle, SYSTEM, ask, because, change, plain, told};
+use super::{Lifecycle, SYSTEM, ask, because, change, hooks, plain, told};
 use openseat_studio_launch::DynLauncher;
 use openseat_studio_store::model::{
     AgentCredential, IntentChange, LaunchToken, ObjectChange, SessionObject, Step,
@@ -67,6 +67,8 @@ pub(super) struct Progress {
     undelivered: Option<AgentCredentialId>,
     /// The agent was asked to end the product, and its secrets are revoked.
     asked: bool,
+    /// When the stop hooks of the generation began.
+    pub(super) hooks_since: Option<Instant>,
 }
 
 impl Progress {
@@ -578,6 +580,14 @@ impl Lifecycle {
             Ok(ObjectStatus::Creating | ObjectStatus::Unknown { .. }) | Err(_) => {}
         }
         let mut next = limit.min(now.plus(LOOK_EVERY));
+        let reconnect_grace = self.parts.config.agent.reconnect_grace.std();
+        if let Some(at) = hooks::overdue_at(row, reconnect_grace) {
+            if now >= at {
+                let reason = hooks::never_answered(row);
+                return self.fail_start(session, row, reason).await;
+            }
+            next = next.min(at);
+        }
         let waits = is_starting_step(session.reason.code, Reason::StartingProduct);
         if let Some(seen) = progress.running_since.filter(|_| waits) {
             let timeout = self.parts.config.agent.connect_timeout.std();
@@ -608,11 +618,10 @@ impl Lifecycle {
         self.copy_log(session, row).await;
         self.log_note(session, reason.detail.clone()).await;
         let step = Step::Transition(Transition::T5, reason);
-        if self
-            .write(session, change(session, step, SYSTEM), vec![])
-            .await?
-            .is_some()
-        {
+        let mut failed = change(session, step, SYSTEM);
+        let (object, events) = self.abandon_hook(session, row).await;
+        failed.object = object;
+        if self.write(session, failed, events).await?.is_some() {
             self.close_log(session.id, session.generation);
         }
         Ok(Next::Again)
@@ -738,12 +747,12 @@ impl Lifecycle {
         let order = self.stop_order(session, current);
         let grace = order.grace.std();
         if !progress.asked {
-            // An agent that is not there hears nothing, and the backend ends
-            // the processes in any case.
-            let _ = self.parts.agents.stop(session.id, order).await;
+            self.end_through_agent(session, current, order, deadline, progress)
+                .await?;
             self.watched(self.parts.agents.revoke(session.id).await)?;
             progress.asked = true;
         }
+        let grace = hooks::grace_after(progress.hooks_since, grace);
         // The one that runs comes first, and one that cannot be removed keeps
         // no other: what fails is told when all of them were tried.
         let mut first = Ok(());
@@ -882,10 +891,12 @@ impl Lifecycle {
                 } else {
                     most
                 },
+                stop_hooks: 0,
             },
             None => StopOrder {
                 signal: STOP_SIGNAL.to_owned(),
                 grace: units::Duration::clone(&most),
+                stop_hooks: 0,
             },
         }
     }

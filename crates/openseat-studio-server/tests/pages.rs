@@ -627,6 +627,7 @@ async fn an_agent() {
                 write_control(&mut control, &ready).await.unwrap();
             }
             Ok(ServerFrame::Welcome(_)) => {}
+            Ok(ServerFrame::HookRun(_)) => panic!("no hook is configured"),
             Ok(ServerFrame::HeartbeatAck(_)) | Ok(ServerFrame::RotateCredential(_)) => {}
             Ok(ServerFrame::Stop(_) | ServerFrame::Close(_)) | Err(_) => return,
         }

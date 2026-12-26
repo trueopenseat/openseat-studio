@@ -70,8 +70,8 @@ fn cut(lines: &mut Vec<LogLineView>, limit: u64) -> bool {
 }
 
 impl Tail {
-    fn add(&mut self, line: LogLineView, limit: u64) {
-        self.others.push(line);
+    fn add(&mut self, lines: impl Iterator<Item = LogLineView>, limit: u64) {
+        self.others.extend(lines);
         self.truncated |= cut(&mut self.others, limit);
     }
 
@@ -174,7 +174,10 @@ impl Lifecycle {
             s.generation == generation
                 && matches!(
                     s.state,
-                    SessionState::Pending | SessionState::Starting | SessionState::Stopping
+                    SessionState::Pending
+                        | SessionState::Starting
+                        | SessionState::Stopping
+                        | SessionState::Deleting
                 )
         });
         if !open {
@@ -221,9 +224,7 @@ impl Lifecycle {
     ) -> Result<()> {
         let limit = self.log_limit();
         self.on_tail(session, generation, |tail| {
-            for text in lines {
-                tail.add(line(at, stream, text), limit);
-            }
+            tail.add(lines.iter().map(|text| line(at, stream, text)), limit);
         })
         .await
     }

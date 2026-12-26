@@ -35,7 +35,6 @@ pub(super) enum Kind {
     /// A text or a whole number, or a list of them.
     Values,
     /// A table of texts.
-    #[expect(dead_code, reason = "the hooks, which come next")]
     Variables,
 }
 
@@ -393,9 +392,17 @@ pub(super) const KEYS: &[Key] = &[
     key("policy.rules[].profile.cpu", 6, Values, Unset),
     key("policy.rules[].profile.memory", 6, Values, Unset),
     key("policy.rules[].profile.processes", 6, Values, Unset),
-    key("hooks.hooks_version", 6, Later, Unset),
-    key("hooks.start", 6, Later, Is(r#"[]"#)),
-    key("hooks.stop", 6, Later, Is(r#"[]"#)),
+    key("hooks.hooks_version", 6, Int(0, 4_294_967_295), Unset),
+    key("hooks.start[].command", 6, Texts, Unset),
+    key("hooks.start[].env", 6, Variables, Unset),
+    key("hooks.start[].cwd", 6, OneOf(&["home", "workspace"]), Unset),
+    key("hooks.start[].timeout", 6, Span(1_000, 300_000), Is(r#""30s""#)),
+    key("hooks.start[].on_failure", 6, OneOf(&["fail", "warn"]), Is(r#""fail""#)),
+    key("hooks.stop[].command", 6, Texts, Unset),
+    key("hooks.stop[].env", 6, Variables, Unset),
+    key("hooks.stop[].cwd", 6, OneOf(&["home", "workspace"]), Unset),
+    key("hooks.stop[].timeout", 6, Span(1_000, 300_000), Is(r#""30s""#)),
+    key("hooks.stop[].on_failure", 6, OneOf(&["fail", "warn"]), Is(r#""warn""#)),
     key("backends[].executable", 6, Later, Unset),
     key("backends[].agent_carrier", 6, Later, Is(r#""unix_socket""#)),
     key("backends[].external_args", 6, Later, Is(r#"[]"#)),

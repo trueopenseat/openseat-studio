@@ -696,6 +696,7 @@ impl Lifecycle {
             kind: LifecycleActor::Administrator,
             id: asker.actor.id,
         };
+        let deleting = session.clone();
         let session = self
             .decide(&asker, kind, session, |session| {
                 if !asker.administrator {
@@ -714,6 +715,7 @@ impl Lifecycle {
                 Ok((forced, event))
             })
             .await?;
+        self.note_forced(&deleting).await?;
         // The agent may still be connected. Its secrets are revoked, and this
         // closes the channel.
         if let Err(error) = self.parts.agents.revoke(id).await {

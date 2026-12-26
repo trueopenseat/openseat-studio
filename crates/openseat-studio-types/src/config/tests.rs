@@ -188,7 +188,6 @@ fn a_part_of_a_later_stage_is_refused_by_name() {
         ("[auth]\nmethods = [\"ldap\"]", 6),
         ("[telemetry]\notlp_endpoint = \"http://localhost:4317\"", 6),
         ("[repositories]\nenabled = true", 5),
-        ("[[hooks.start]]\ncommand = \"x\"", 6),
         ("[agent]\nurl = \"https://studio.example.com\"", 4),
         (
             "[[backends]]\nname = \"c\"\nkind = \"container\"\ndefault = true",
@@ -872,6 +871,98 @@ fn a_faulty_policy_refuses_the_file() {
         let (code, message) = only(&text);
         assert_eq!(code, ErrorCode::ConfigBadValue, "{text}");
         assert!(message.contains(named), "{message}");
+    }
+}
+
+const HOOK: &str =
+    "[hooks]\nhooks_version = 1\n[[hooks.start]]\ncommand = [\"true\"]\ncwd = \"home\"\n";
+
+/// AT-EXTN-05-1, the part of the file.
+#[test]
+fn hooks_are_read_with_their_defaults() {
+    use crate::hooks::OnFailure;
+    let stop = "[[hooks.stop]]\ncommand = [\"sync\", \"--all\"]\ncwd = \"workspace\"\ntimeout = \"5m\"\n[hooks.stop.env]\nA_1 = \"b\"\n";
+    let hooks = Config::parse(&format!("{SMALL}{HOOK}{stop}"))
+        .unwrap()
+        .hooks;
+    assert_eq!(hooks.start[0].timeout, Duration::secs(30));
+    assert_eq!(hooks.start[0].on_failure, OnFailure::Fail);
+    assert_eq!(hooks.stop[0].on_failure, OnFailure::Warn);
+    assert_eq!(hooks.stop[0].env["A_1"], "b");
+    assert!(Config::parse(SMALL).unwrap().hooks.is_empty());
+}
+
+/// AT-EXTN-05-4: no shell line, no name of its own, no other point and no
+/// variable of the Studio.
+#[test]
+fn a_faulty_hook_refuses_the_file() {
+    let secret = format!("oss_agl_{}", "a".repeat(43));
+    let change = |from: &str, to: &str| HOOK.replacen(from, to, 1);
+    let cwd = "cwd = \"home\"";
+    for (text, named) in [
+        (change("[\"true\"]", "\"true\""), "command"),
+        (change("[\"true\"]", "[]"), "command"),
+        (change("[\"true\"]", "[\"\"]"), "command"),
+        (change("[\"true\"]", &format!("[\"{secret}\"]")), "command"),
+        (change("command = [\"true\"]\n", ""), "command"),
+        (change(cwd, ""), "cwd"),
+        (change(cwd, "cwd = \"/tmp\""), "cwd"),
+        (change(cwd, &format!("{cwd}\nname = \"x\"")), "name"),
+        (change(cwd, &format!("{cwd}\nuser = \"root\"")), "user"),
+        (
+            change(cwd, &format!("{cwd}\ntimeout = \"999ms\"")),
+            "timeout",
+        ),
+        (
+            change(cwd, &format!("{cwd}\ntimeout = \"301s\"")),
+            "timeout",
+        ),
+        (
+            change(cwd, &format!("{cwd}\non_failure = \"ignore\"")),
+            "on_failure",
+        ),
+        (
+            change(
+                cwd,
+                &format!("{cwd}\nenv.OPENSEAT_STUDIO_AGENT_BOOTSTRAP = \"x\""),
+            ),
+            "env",
+        ),
+        (change(cwd, &format!("{cwd}\nenv.\"A B\" = \"x\"")), "env"),
+        (change(cwd, &format!("{cwd}\nenv.A = 1")), "env"),
+        (change(cwd, &format!("{cwd}\nenv.A = \"{secret}\"")), "env"),
+        (change("hooks_version = 1\n", ""), "hooks_version"),
+        (change("hooks.start", "hooks.attach"), "attach"),
+    ] {
+        let (code, message) = only(&text);
+        assert_eq!(code, ErrorCode::ConfigBadValue, "{text}");
+        assert!(
+            message.contains(named) && !message.contains(&secret),
+            "{message}"
+        );
+    }
+    let (code, _) = only(&change("hooks_version = 1", "hooks_version = 2"));
+    assert_eq!(code, ErrorCode::ExtensionVersionUnsupported);
+}
+
+/// HOOK-04: the hooks of a stop need time beside its grace.
+#[test]
+fn a_stop_hook_needs_a_longer_stop() {
+    let stop = HOOK.replace("hooks.start", "hooks.stop");
+    let limits = |grace: &str, stop: &str, delete: &str| {
+        format!(
+            "[lifecycle]\nstop_grace = \"{grace}\"\nstop_timeout = \"{stop}\"\ndelete_timeout = \"{delete}\"\n"
+        )
+    };
+    let text = |l: String, hooks: &str| format!("{SMALL}{l}{hooks}");
+    assert!(Config::parse(&text(limits("10s", "70s", "70s"), &stop)).is_ok());
+    assert!(Config::parse(&text(limits("10s", "69s", "70s"), HOOK)).is_ok());
+    for (l, named) in [
+        (limits("10s", "69s", "70s"), "stop_timeout"),
+        (limits("10s", "70s", "69s"), "delete_timeout"),
+    ] {
+        let found = errors(&text(l, &stop));
+        assert!(found.len() == 1 && found[0].1.contains(named), "{found:?}");
     }
 }
 

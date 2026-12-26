@@ -265,6 +265,7 @@ impl Host {
             bridge: None::<Bridge>,
             busy_probe: None,
             session_host: "abcdefghijklmnop.content.test".into(),
+            start_hooks: Vec::new(),
         }
     }
 }
@@ -519,6 +520,7 @@ impl Channel {
         self.send(ServerFrame::Stop(StopOrder {
             signal: "SIGTERM".into(),
             grace: Span::secs(5),
+            stop_hooks: 0,
         }))
         .await;
     }

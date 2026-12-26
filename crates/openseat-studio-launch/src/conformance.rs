@@ -1152,6 +1152,7 @@ pub fn request(subject: &dyn Subject, installation: InstallationId) -> Result<La
             bridge: None,
             busy_probe: None,
             session_host: format!("{handle}.studio.example.com"),
+            start_hooks: Vec::new(),
         },
         profile: ResourceProfile {
             name: "none".into(),
