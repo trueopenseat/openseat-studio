@@ -199,11 +199,12 @@ def podman(who, *args, status=0):
 
 
 def own_podman(who, *args):
-    """The Podman that a person who is signed in runs for themselves."""
+    """The Podman that a person who is signed in runs for themselves. Hosted
+    runners give everybody the directories of one account, so it gets its own."""
+    mine = f"/run/user/{who.pw_uid}"
     return run("systemd-run", "--quiet", "--wait", "--pipe", "--user", f"--machine={who.pw_name}@.host",
-               # Hosted runners give everybody the directory of one account.
-               f"--setenv=XDG_RUNTIME_DIR=/run/user/{who.pw_uid}",
-               f"--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{who.pw_uid}/bus", "podman", *args)
+               "env", "-i", "-C", "/", "PATH=/usr/bin:/usr/sbin", f"HOME={who.pw_dir}", f"USER={who.pw_name}",
+               f"XDG_RUNTIME_DIR={mine}", f"DBUS_SESSION_BUS_ADDRESS=unix:path={mine}/bus", "podman", *args)
 
 
 @contextlib.contextmanager
