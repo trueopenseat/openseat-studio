@@ -26,6 +26,7 @@ IMAGE = sys.argv[1]
 SERVER = pwd.getpwnam("openseat-studio")
 ANA, BEN = pwd.getpwnam("studio-suite-a"), pwd.getpwnam("studio-suite-b")
 STORAGE = pathlib.Path("/var/lib/openseat-studio-storage")
+AS_SERVER = threading.Lock()
 PROPERTIES = "studio.openseat.eu"
 # What a file of the home would send to a registry.
 LEAK = "c3R1ZGlvOmxlYWs="
@@ -56,14 +57,16 @@ def ask(op, members, seconds=60):
     frame = json.dumps(body).encode()
     with socket.socket(socket.AF_UNIX) as stream:
         stream.settimeout(seconds)
-        # The kernel tells the helper who connects.
-        os.setegid(SERVER.pw_gid)
-        os.seteuid(SERVER.pw_uid)
-        try:
-            stream.connect(SOCKET)
-        finally:
-            os.seteuid(0)
-            os.setegid(0)
+        # The kernel tells the helper who connects. All threads change with
+        # this one, so one after the other.
+        with AS_SERVER:
+            os.setegid(SERVER.pw_gid)
+            os.seteuid(SERVER.pw_uid)
+            try:
+                stream.connect(SOCKET)
+            finally:
+                os.seteuid(0)
+                os.setegid(0)
         stream.sendall(struct.pack(">I", len(frame)) + frame)
         answer = b""
         while part := stream.recv(65536):
@@ -198,7 +201,9 @@ def podman(who, *args, status=0):
 def own_podman(who, *args):
     """The Podman that a person who is signed in runs for themselves."""
     return run("systemd-run", "--quiet", "--wait", "--pipe", "--user", f"--machine={who.pw_name}@.host",
-               "podman", *args)
+               # Hosted runners give everybody the directory of one account.
+               f"--setenv=XDG_RUNTIME_DIR=/run/user/{who.pw_uid}",
+               f"--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{who.pw_uid}/bus", "podman", *args)
 
 
 @contextlib.contextmanager
@@ -659,7 +664,9 @@ def lost_holder():
         held(ANA)
         three.end()
 
-    # One that cannot start.
+    # One that cannot start, of a person with a container.
+    ended = Session(BEN).start()
+    run("systemctl", "stop", ended.unit)
     without_holder(BEN)
     place = STORAGE / BEN.pw_name / "libpod"
     aside = place.with_name("aside")
@@ -680,6 +687,7 @@ def lost_holder():
         place.unlink()
         aside.rename(place)
     Session(BEN).start().end()
+    ended.end()
     check("then the listing is whole", ask("list_containers", listing).get("complete") is True)
 
 
