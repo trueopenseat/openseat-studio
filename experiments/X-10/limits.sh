@@ -14,4 +14,3 @@ echo "  $(qp $u inspect -f 'status {{.State.Status}} oom {{.State.OOMKilled}}' $
 sec "memory, the main process wants 400 MiB"; launch $u $g -- $AGENT mem 400; for _ in $(seq 60); do systemctl is-active -q $(unit $g) || break; sleep 1; done
 echo "  unit $(ustate $g)"; qp $u inspect -f '  status {{.State.Status}} exit {{.State.ExitCode}} oom {{.State.OOMKilled}}' $c; journalctl -k -o cat --no-pager | grep -E 'oom-kill|Memory cgroup out' | tail -2; ls -d $CG$U 2>&1; rmc $u $g
 sec "unit limit lower than that of the container"; SDOPT="-p MemoryMax=128M" launch $u $g; await $u $g; P=$(cpid $g); inside $AGENT mem 200 | tail -1; grep oom_kill $CG$U/memory.events; rmc $u $g
-sec "a limit that Podman refuses"; launch $u $g --cpus 64; await $u $g; rmc $u $g

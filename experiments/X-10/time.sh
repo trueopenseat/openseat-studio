@@ -20,6 +20,6 @@ t "keep-id, first" r --userns=keep-id; du_; t "keep-id, second" r --userns=keep-
 t "keep-id:uid=33, first" r --userns=keep-id:uid=33,gid=33; du_; t "keep-id:uid=33, second" r --userns=keep-id:uid=33,gid=33
 t "default mapping" r
 fi
-sec "first one killed after 10 s, then done again"; qp $u rmi -f big >/dev/null; mkdir -p $W; cd $W; printf 'FROM %s\nUSER root\nRUN head -c %sM /dev/urandom >/one\n' $IMG $mb >Containerfile; chmod -R a+rX $W; qp $u build -q --network=host --isolation=chroot --pull=never -t big -f $W/Containerfile $W
-QMAX=10 t "killed" r --userns=keep-id; du_; t "again" r --userns=keep-id; t "second" r --userns=keep-id; du_
+sec "first one killed after 4 s, then done again"; qp $u rmi -f big >/dev/null; mkdir -p $W; cd $W; printf 'FROM %s\nUSER root\nRUN head -c %sM /dev/urandom >/one\n' $IMG $mb >Containerfile; chmod -R a+rX $W; qp $u build -q --network=host --isolation=chroot --pull=never -t big -f $W/Containerfile $W
+QMAX=4 t "killed" r --userns=keep-id; du_; t "again" r --userns=keep-id; t "second" r --userns=keep-id; du_
 qp $u rmi -f big >/dev/null; rm -rf $W; du_

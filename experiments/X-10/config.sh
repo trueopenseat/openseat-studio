@@ -48,10 +48,11 @@ mk
 sec "environment of the Studio"; tried studio
 sec "environment of the Studio, launch unit"; launch $u $G; await $u $G; qp $u inspect -f '  runtime {{.OCIRuntime}}, conmon {{.ConmonPidFile}}, mounts {{range .Mounts}}{{.Destination}} {{end}}' $(ctr $G); echo "  programs of the home that ran: $(ls $T | tr '\n' ' ')"; rm -f $T/*; rmc $u $G
 sec "control: HOME of the person, one kind of file at a time"
-cd $h/.config/containers; mkdir -p /var/tmp/aside; mv containers.conf storage.conf registries.conf policy.json mounts.conf auth.json /var/tmp/aside/
-for f in containers.conf storage.conf registries.conf policy.json mounts.conf; do cp -p /var/tmp/aside/$f .; echo "--- $f"; tried own; rm -f $f; done
+cd $h/.config/containers; mkdir -p /var/tmp/aside; mv containers.conf storage.conf registries.conf policy.json mounts.conf auth.json /var/tmp/aside/; mv $h/.docker/config.json /var/tmp/aside/docker.json
+for f in containers.conf storage.conf registries.conf policy.json mounts.conf auth.json; do cp -p /var/tmp/aside/$f .; echo "--- $f"; tried own; rm -f $f; done
+echo "--- .docker/config.json"; cp -p /var/tmp/aside/docker.json $h/.docker/config.json; tried own
 sec "environment of the Studio without XDG_CONFIG_HOME, and with HOME alone wrong"
-cp -p /var/tmp/aside/* .
+cp -p /var/tmp/aside/*.conf /var/tmp/aside/[ap]*.json .
 env1() { runuser -u $u -- env -i HOME=/usr/lib/openseat-studio/podman USER=$u PATH=/usr/bin:/bin:/usr/sbin XDG_RUNTIME_DIR=/run/user/$id XDG_DATA_HOME=/var/lib/openseat-studio-storage/$u/openseat-studio-podman "$@"; }
 echo "  only HOME set: $(env1 podman info -f '{{.Store.GraphRoot}} {{.Host.OCIRuntime.Path}}' 2>&1 | tail -1)"
 echo "  only XDG_CONFIG_HOME set, HOME of the person: $(env1 env HOME=$h XDG_CONFIG_HOME=/usr/lib/openseat-studio/podman podman info -f '{{.Store.GraphRoot}} {{.Host.OCIRuntime.Path}}' 2>&1 | tail -1)"
