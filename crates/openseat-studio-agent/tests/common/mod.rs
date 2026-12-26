@@ -694,6 +694,62 @@ pub fn connect_as_other(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// A program of some account that listens and says who came.
+pub struct Listening {
+    child: std::process::Child,
+    said: std::sync::mpsc::Receiver<String>,
+    pub port: u16,
+}
+
+pub fn listen_as(uid: u32, port: u16) -> Listening {
+    listen_on("127.0.0.1", uid, port)
+}
+
+pub fn listen_on(address: &str, uid: u32, port: u16) -> Listening {
+    let script = "import socket,sys
+s=socket.socket()
+s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+s.bind((sys.argv[1],int(sys.argv[2])))
+s.listen()
+print(s.getsockname()[1],flush=True)
+kept=[]
+while True:
+    kept.append(s.accept())
+    print('came',flush=True)";
+    let mut child = std::process::Command::new("python3")
+        .args(["-c", script, address, &port.to_string()])
+        .uid(uid)
+        .gid(uid)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let (tell, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufRead::lines(out).map_while(Result::ok) {
+            let _ = tell.send(line);
+        }
+    });
+    let port = said.recv_timeout(Duration::from_secs(10)).unwrap();
+    Listening {
+        child,
+        said,
+        port: port.parse().unwrap(),
+    }
+}
+
+impl Listening {
+    /// Whether somebody connected since the last time.
+    pub fn was_reached(&mut self) -> bool {
+        self.said.recv_timeout(Duration::from_millis(500)).is_ok()
+    }
+
+    pub fn end(mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+}
+
 /// A client that speaks to the product's socket without the agent.
 pub async fn direct(path: &Path) -> std::io::Result<UnixStream> {
     UnixStream::connect(path).await

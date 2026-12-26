@@ -3,7 +3,9 @@
 
 mod common;
 
+use common::idp::{Idp, with_provider};
 use common::running::{Jar, Running, listens, on, run, until};
+use common::visitor::Web;
 use common::{Person, Reply, Studio, browser, program};
 use openseat_studio_types::agent::{ListenerRole, PortListener};
 use openseat_studio_types::audit::{AuditEvent, Outcome};
@@ -21,6 +23,13 @@ struct World {
     session: Running,
 }
 
+/// The proxy in front of the Studio ends TLS and says so, and a port may be
+/// shared with everybody.
+fn allowed(config: &mut Config) {
+    config.server.trusted_proxies = vec![[127, 0, 0, 1].into()];
+    config.sharing.default_ceiling = Ceiling::PublicLink;
+}
+
 impl World {
     /// A session of `ana` with programs on the ports 8080 and 9090, where the
     /// operator allows everything.
@@ -30,12 +39,14 @@ impl World {
 
     async fn with(change: impl FnOnce(&mut Config)) -> Self {
         let studio = Studio::start(|config| {
-            // The proxy in front of the Studio ends TLS and says so.
-            config.server.trusted_proxies = vec![[127, 0, 0, 1].into()];
-            config.sharing.default_ceiling = Ceiling::PublicLink;
+            allowed(config);
             change(config);
         })
         .await;
+        Self::over(studio).await
+    }
+
+    async fn over(studio: Studio) -> Self {
         let ana = studio.person("ana", false).await;
         let bob = studio.person("bob", false).await;
         let session = run(&studio, &ana).await;
@@ -430,7 +441,47 @@ async fn at_port_03_3_nobody_waits_for_a_name_that_does_not_exist() {
     w.studio.stop().await;
 }
 
-/// AT-PORT-03-7, by a password. The way over a provider is the same `next`.
+/// AT-PORT-03-7, by a provider.
+#[tokio::test]
+async fn at_port_03_7_the_provider_leads_to_the_port_as_well() {
+    let idp = Idp::start().await;
+    let studio = Studio::with_methods(Some(&idp), |config| {
+        let local = "[auth.local]\nposix_name_from = \"login_name\"";
+        with_provider(config, idp.issuer(), local);
+        allowed(config);
+    })
+    .await;
+    let w = World::over(studio).await;
+    let who = || json!({"sub": "s-9", "preferred_username": "dora"});
+    let mut first = Web::new(&w.studio);
+    first.sign_in(&idp, who()).await;
+    let dora = first.person().await;
+    w.shared(8080, named(&[&dora.id.to_string()])).await;
+
+    let mut jar = Jar::default();
+    let (_, page) = jar.go(&w.studio, &w.url(8080, "/docs?x=1")).await;
+    let start = page
+        .split("href=\"")
+        .find(|p| p.starts_with("/auth/oidc/start"));
+    let start = start.unwrap().split('"').next().unwrap();
+    let start = start.replace("&amp;", "&");
+    let mut web = Web::new(&w.studio);
+    let to = web.get(&start).await;
+    assert_eq!(to.status, 303, "{}", to.text);
+    let back = idp.authorize(to.location(), who());
+    let back = web.get(&back).await;
+    // The callback goes on in the same way as a sign-in with a password.
+    let next = format!("https://studio.example.org{}", back.location());
+    let signed_in = web.person().await;
+    let (_, answer) = w.jar(&signed_in).go(&w.studio, &next).await;
+    assert!(
+        answer.contains("port 8080 saw GET /docs?x=1"),
+        "{next}: {answer}"
+    );
+    w.studio.stop().await;
+}
+
+/// AT-PORT-03-7, by a password.
 #[tokio::test]
 async fn at_port_03_7_a_signed_out_person_lands_on_the_port() {
     let w = World::new().await;

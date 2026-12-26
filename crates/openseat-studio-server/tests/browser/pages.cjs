@@ -38,6 +38,8 @@ run([input.host], async (browser, out, step) => {
   const pages = {
     home: '/', launch: '/launch', 'launch-form': '/launch?preset=python',
     detail: `/sessions/${running.id}`, failed: `/sessions/${failed.id}`, delete: `/sessions/${running.id}?confirm=delete`,
+    ports: `/sessions/${running.id}/ports`, share: `/sessions/${running.id}/ports?share=8080`, 'share-public': `/sessions/${running.id}/ports?share=8080&audience=public_link`,
+    'share-end': `/sessions/${running.id}/ports?revoke=01920000-0000-7000-8000-000000000001`,
     account: '/tokens', revoke: '/tokens?revoke=AAAAAAAA', 'sign-in': '/auth/sign-in?again=1',
     device: '/auth/device', error: '/errors/session.limit_reached', nothing: '/nothing',
   };
@@ -241,7 +243,7 @@ function look() {
     const large = parseFloat(style.fontSize) >= 24 || (parseFloat(style.fontSize) >= 18.66 && style.fontWeight >= 700);
     if (ratio < (large ? 3 : 4.5)) wrong.push(`contrast ${ratio.toFixed(2)} of "${text.slice(0, 40)}"`);
   }
-  for (const one of document.querySelectorAll('a[href], button, input:not([type=hidden]), select')) {
+  for (const one of document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea')) {
     if (!one.checkVisibility({ visibilityProperty: true }) || one.closest('.skip')) continue;
     const name = one.getAttribute('aria-label') || one.textContent.trim() || [...(one.labels ?? [])].map((l) => l.textContent).join('');
     if (!name) wrong.push(`no name: ${one.outerHTML.slice(0, 80)}`);

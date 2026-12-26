@@ -574,6 +574,40 @@ async fn streams_lead_to_the_session_and_nowhere_else() {
     assert_eq!(channel.refusal(ssh).await, "connect_failed");
 }
 
+/// AT-PORT-07-8, the first run at the agent: a port that changed hands leads
+/// to nobody, and to the session again when it has it back.
+#[tokio::test]
+async fn at_port_07_8_a_port_that_changed_hands_leads_nowhere() {
+    if !is_root() {
+        eprintln!("skipped: only root can listen for two accounts");
+        return;
+    }
+    let host = Host::new();
+    let server = host.listen();
+    let _agent = host.start();
+    let mut channel = server.admit(host.plan(&[])).await;
+    channel.ready().await;
+    let mut program = common::listen_as(common::PERSON, 0);
+    let port = program.port;
+    let target = || StreamTarget::Tcp {
+        host: "127.0.0.1".into(),
+        port,
+    };
+    channel.open(target()).await.unwrap();
+    assert!(program.was_reached());
+    program.end();
+    for address in ["127.0.0.1", "0.0.0.0"] {
+        let mut foreign = common::listen_on(address, common::OTHER, port);
+        assert_eq!(channel.refusal(target()).await, "target_not_allowed");
+        assert!(!foreign.was_reached(), "{address}");
+        foreign.end();
+    }
+    let mut program = common::listen_as(common::PERSON, port);
+    channel.open(target()).await.unwrap();
+    assert!(program.was_reached());
+    program.end();
+}
+
 /// AT-SESS-11-8, the part of the agent: the limit of open streams.
 #[tokio::test]
 async fn a_stream_above_the_limit_is_refused() {

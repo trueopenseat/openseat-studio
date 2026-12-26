@@ -381,7 +381,74 @@ fn fill(world: &World) -> Vec<Value> {
         world.add(session);
     }
     world.api.put("GET /api/v1/sessions", 200, list(&sessions));
+    shares(world, &sessions[0]);
     sessions
+}
+
+/// What listens in a session, with every kind of share.
+fn shares(world: &World, session: &Value) {
+    let id = session["id"].as_str().unwrap();
+    let grant = |n: u8, port: u16, audience: &str, end: Option<Timestamp>, expired: bool| {
+        json!({"id": format!("01920000-0000-7000-8000-0000000000{n:02}"), "session": id,
+            "generation": 1, "port": port, "audience": audience, "created_at": ago(100),
+            "principals": [{"principal": "group:<lab>", "name": "<lab>"},
+                {"principal": format!("user:{}", world.ana)}],
+            "expires_at": end, "expired": expired})
+    };
+    let url = "https://x-p8080.sessions.example.net/";
+    let ports = json!([
+        {"port": 8080, "addresses": ["127.0.0.1"], "shareable": true, "audience": "public_link",
+            "url": url, "grants": [grant(1, 8080, "named", None, false),
+                grant(2, 8080, "public_link", Some(ago(-7000)), false)]},
+        {"port": 9090, "addresses": ["127.0.0.1"], "shareable": true, "audience": "owner",
+            "url": url, "grants": [grant(3, 9090, "signed_in", Some(ago(60)), true)]},
+        {"path": "/run/a/product.sock", "shareable": false, "reason": "product_listener",
+            "audience": "owner", "grants": []},
+    ]);
+    world.api.put(
+        &format!("GET /api/v1/sessions/{id}/ports"),
+        200,
+        json!({"reported_at": ago(3), "stale": false, "ceiling": "public_link", "ports": ports}),
+    );
+}
+
+/// AT-INTF-02-1 and AT-INTF-02-3: who gets in and until when is there before
+/// anything is changed, an expired share has no button, and nothing of
+/// another person acts on the page.
+#[tokio::test]
+async fn at_intf_02_1_the_page_of_the_ports() {
+    let world = World::new().await;
+    let sessions = fill(&world);
+    let id = sessions[0]["id"].as_str().unwrap();
+    let home = format!("/sessions/{id}/ports");
+    let page = world.page(&home).await;
+    page.has(&[
+        "Shared with the group &lt;lab&gt;, a user who is gone",
+        "ends when the session stops",
+        "Public link",
+        "is for its owner alone",
+        &format!("href=\"{home}?share=8080\""),
+        &format!("href=\"{home}?revoke=01920000-0000-7000-8000-000000000001\""),
+        "data-live=\"30\"",
+    ]);
+    page.lacks(&[
+        "<lab>",
+        "revoke=01920000-0000-7000-8000-000000000003",
+        "<form method=\"post\" action=\"/api",
+    ]);
+    let again = world
+        .page(&format!("{home}?share=8080&audience=public_link"))
+        .await;
+    again.has(&[
+        "the old link stops working at once",
+        "name=\"_idempotency_key\"",
+    ]);
+    let over = world
+        .page(&format!(
+            "{home}?revoke=01920000-0000-7000-8000-000000000003"
+        ))
+        .await;
+    over.has(&["/errors/sharing.grant_expired"]);
 }
 
 fn tokens(world: &World) {

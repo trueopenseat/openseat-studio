@@ -191,6 +191,17 @@ mod tests {
         assert!(tables.add("head\n 0: xx:1 y 0A a b c 1 2 3\n").is_err());
     }
 
+    /// AT-PORT-07-8, the second run: either of two could answer. No ordinary
+    /// kernel lets two accounts listen like that, so only a table shows it.
+    #[cfg(target_endian = "little")]
+    #[test]
+    fn at_port_07_8_a_listener_on_every_address_is_behind_the_port_too() {
+        let mut tables = Tables::default();
+        tables.add(&TCP.replace(":1D23", ":1F90")).unwrap();
+        let behind = tables.behind("127.0.0.1".parse().unwrap(), 0x1F90);
+        assert_eq!(behind.map(|l| l.uid).collect::<Vec<_>>(), [1000, 1001]);
+    }
+
     #[test]
     fn a_row_of_the_unix_table_is_read_by_its_columns() {
         let row = "0000000000000000: 00000002 00000000 00010000 0001 01 1234 /run/a b/x.sock";
