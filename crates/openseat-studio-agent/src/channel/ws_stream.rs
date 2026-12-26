@@ -176,6 +176,7 @@ fn to_io(error: tungstenite::Error) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pings;
     use std::future::poll_fn;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_tungstenite::tungstenite::protocol::Role;
@@ -238,31 +239,29 @@ mod tests {
         }
     }
 
-    /// A peer that sends pings and reads nothing gets no memory for the
-    /// answers, and one that reads again has lost nothing.
+    /// AT-PRXY-02-9: a peer that sends pings and reads nothing gets no memory
+    /// for the answers, and one that reads again has lost nothing. The server
+    /// is one of these ends and the agent the other.
     #[tokio::test]
-    async fn pings_of_a_peer_that_does_not_read_fill_no_memory() {
-        let (near, mut peer) = tokio::io::duplex(4096);
-        let config = Some(websocket_config(MAX));
-        let socket = WebSocketStream::from_raw_socket(near, Role::Server, config).await;
-        let mut stream = WsByteStream::new(socket, MAX);
-        let reading = tokio::spawn(async move {
-            let byte = stream.read_u8().await.unwrap();
-            stream.write_all(b"well").await.unwrap();
-            stream.flush().await.unwrap();
-            byte
-        });
-        // A masked ping of 125 bytes, and a message of one byte.
-        let ping = [&[0x89, 0x80 | 125, 0, 0, 0, 0][..], &[7; 125]].concat();
-        let pings = ping.repeat(100);
-        for _ in 0..400 {
-            peer.write_all(&pings).await.unwrap();
+    async fn at_prxy_02_9_pings_of_a_peer_that_does_not_read_fill_no_memory() {
+        for role in [Role::Server, Role::Client] {
+            let (near, peer) = tokio::io::duplex(pings::PIPE);
+            let is_client = role == Role::Server;
+            let config = Some(websocket_config(MAX));
+            let socket = WebSocketStream::from_raw_socket(near, role, config).await;
+            let (mut reader, mut writer) = tokio::io::split(WsByteStream::new(socket, MAX));
+            let reading = tokio::spawn(async move { reader.read_u8().await });
+            let bytes: Vec<u8> = (0..100_000u32).flat_map(u32::to_le_bytes).collect();
+            let said = bytes.clone();
+            let writing = tokio::spawn(async move {
+                writer.write_all(&said).await.unwrap();
+                writer.flush().await.unwrap();
+                writer
+            });
+            let peer = pings::flood(peer, is_client, &bytes, MAX + SPARE).await;
+            writing.await.unwrap();
+            drop(peer);
+            assert!(reading.await.unwrap().is_err());
         }
-        peer.write_all(&[0x82, 0x81, 0, 0, 0, 0, 9]).await.unwrap();
-        let mut answers = Vec::new();
-        peer.read_to_end(&mut answers).await.unwrap();
-        assert!(answers.len() < 2 * SPARE, "{} bytes", answers.len());
-        assert!(answers.ends_with(b"well"));
-        assert_eq!(reading.await.unwrap(), 9);
     }
 }

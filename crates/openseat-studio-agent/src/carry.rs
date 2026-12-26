@@ -156,6 +156,7 @@ fn told(frame: Option<&CloseFrame>) -> End {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pings;
     use std::future::pending;
     use tokio::io::{DuplexStream, duplex, sink, split};
     use tokio_tungstenite::tungstenite::protocol::Role;
@@ -253,26 +254,29 @@ mod tests {
         assert_eq!(end, End::LOST);
     }
 
-    /// A peer that sends pings and reads nothing gets no memory for the
-    /// answers: they take the place of each other.
-    #[tokio::test(start_paused = true)]
-    async fn pings_of_a_peer_that_does_not_read_fill_no_memory() {
-        let (near, mut peer) = duplex(4096);
-        let socket =
-            WebSocketStream::from_raw_socket(near, Role::Server, Some(websocket_config())).await;
-        let (_held, silent) = duplex(1);
-        let one = tokio::spawn(carry(socket, silent, sink(), PING, pending()));
-        // A masked ping of 125 bytes.
-        let ping = [&[0x89, 0x80 | 125, 0, 0, 0, 0][..], &[7; 125]].concat();
-        let pings = ping.repeat(100);
-        for _ in 0..400 {
-            peer.write_all(&pings).await.unwrap();
+    /// AT-PRXY-02-9: a peer that sends pings and reads nothing gets no memory
+    /// for the answers, and one that reads again has lost nothing. The server
+    /// is one of these ends and `openseat-studio ssh` the other.
+    #[tokio::test]
+    async fn at_prxy_02_9_pings_of_a_peer_that_does_not_read_fill_no_memory() {
+        for role in [Role::Server, Role::Client] {
+            let (near, peer) = duplex(pings::PIPE);
+            let is_client = role == Role::Server;
+            let config = Some(websocket_config());
+            let socket = WebSocketStream::from_raw_socket(near, role, config).await;
+            let (mut program, local) = duplex(4096);
+            let long = Duration::from_secs(600);
+            let one = tokio::spawn(carry(socket, local, sink(), long, pending()));
+            let bytes: Vec<u8> = (0..100_000u32).flat_map(u32::to_le_bytes).collect();
+            let said = bytes.clone();
+            let writing = tokio::spawn(async move {
+                program.write_all(&said).await.unwrap();
+                program
+            });
+            let peer = pings::flood(peer, is_client, &bytes, MAX_MESSAGE + (1 << 20)).await;
+            writing.await.unwrap();
+            drop(peer);
+            one.await.unwrap();
         }
-        // All that waits is written before the end of the stream.
-        let _ = peer.write_all(&[0x81, 0x80, 0, 0, 0, 0]).await;
-        let mut answers = Vec::new();
-        let _ = timeout(PING, peer.read_to_end(&mut answers)).await;
-        assert!(answers.len() < 3 * MAX_MESSAGE, "{} bytes", answers.len());
-        assert_eq!(one.await.unwrap().code, 1002);
     }
 }

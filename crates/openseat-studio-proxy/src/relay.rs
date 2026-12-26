@@ -1028,6 +1028,52 @@ mod tests {
         assert!(got.unwrap().unwrap() == Message::binary(wanted));
     }
 
+    /// AT-PRXY-02-9: a peer on either hop that sends 100 MB of pings and reads
+    /// nothing gets memory for one answer, and has lost nothing when it reads
+    /// again.
+    #[tokio::test]
+    async fn at_prxy_02_9_pings_of_a_peer_that_does_not_read_fill_no_memory() {
+        const PINGS: u64 = 800_000;
+        let numbered = |n: u64| [&n.to_be_bytes()[..], &[b'p'; 117]].concat();
+        for up in [true, false] {
+            const PIPE: usize = 64 * 1024;
+            let mut rig = rig(PIPE).await;
+            let (from, to) = match up {
+                true => (rig.browser.get_mut(), rig.product.get_mut()),
+                false => (rig.product.get_mut(), rig.browser.get_mut()),
+            };
+            // More than the pipe holds waits for this peer.
+            let bytes: Vec<u8> = (0..100_000u32).flat_map(u32::to_le_bytes).collect();
+            let message = frame(Sort::Binary, true, !up, &bytes);
+            to.write_all(&message).await.unwrap();
+            let mut many = Vec::new();
+            for n in 0..PINGS {
+                many.extend(frame(Sort::Ping, true, up, &numbered(n)));
+                if many.len() > PIPE || n + 1 == PINGS {
+                    from.write_all(&many).await.unwrap();
+                    many.clear();
+                }
+            }
+            let mut back = Wire::of(!up);
+            back.until(from, |w| w.got > 0).await;
+            let last = frame(Sort::Ping, true, up, &numbered(PINGS));
+            from.write_all(&last).await.unwrap();
+            let done = |w: &Wire| w.has_whole() && w.pongs.last() == Some(&numbered(PINGS));
+            back.until(from, done).await;
+            assert!(back.bytes() == bytes);
+            let numbers: Vec<u64> = (back.pongs.iter())
+                .map(|p| {
+                    let n = u64::from_be_bytes(p[..8].try_into().unwrap());
+                    assert_eq!(*p, numbered(n));
+                    n
+                })
+                .collect();
+            assert!(numbers.is_sorted_by(|a, b| a < b));
+            // Those that the pipe took, the one that waited and the last.
+            assert!(numbers.len() <= PIPE / 127 + 2, "{}", numbers.len());
+        }
+    }
+
     /// AT-PRXY-02-5: a ping is answered while a large message comes in and
     /// while one goes out, and before what waits there.
     #[tokio::test(start_paused = true)]

@@ -9,6 +9,8 @@
 
 pub mod carry;
 pub mod channel;
+#[cfg(test)]
+mod pings;
 
 #[cfg(feature = "session")]
 mod activity;
