@@ -39,7 +39,7 @@ Raw output: `output-nginx.txt` (1000, ended by hand after the reload),
 | all stood, at 3 new ones in a second | after 416 s | after 426 s |
 | lost in 30 minutes | 2, both "the server is silent" | **572**, 526 of them "the server is silent" |
 | cut by an idle timeout | none seen | none seen |
-| memory of the controller, before and with 1000 | 2 x 21 MB, 2 x 46 MB | 99 MB, 223 MB |
+| memory of the controller, before and with 1000 | 2 x 21 MB, 2 x 46 MB | 100 MB, 223 MB |
 | memory of the endpoint | 147 MB, about 145 kB for a channel | the same |
 
 "Silent" means that no answer to a heartbeat came in 30 s. The processor was
@@ -61,9 +61,10 @@ The 60 s are nginx's `proxy_read_timeout`. A heartbeat of 10 s keeps far below i
 
 Streams over 5 percent of the channels for 20 s, and then for 60 s with a new
 configuration in the middle. No stream failed and none that was open broke, with
-either controller. Then:
+either controller. With 1000 channels a new stream took up to 9 s, with 200 0.3 s
+(99 of 100). Then:
 
-| | ingress-nginx, 1000 | ingress-nginx, 200 | Traefik |
+| | ingress-nginx, 1000 | ingress-nginx, 200 | Traefik, 432 |
 |---|---|---|---|
 | lost in 5 minutes after the reload | **1000**, from 260 to 283 s | **200**, from 251 to 254 s | 0 |
 | all back | **never, in 9 minutes** | 14 s | - |
@@ -96,6 +97,8 @@ for the handshake than for the back-off, or a larger back-off after many failure
 
 ## Limits of this run
 
+- The headings "and one new configuration" of the last part of the output files are
+  wrong: there was none in that part.
 - **No cloud load balancer and no managed ingress**, and one node only: neither the
   timeouts nor the maximum lifetimes of those were seen.
 - HTTP/2 to the controller was not tried: the channel is a WebSocket over HTTP/1.1.

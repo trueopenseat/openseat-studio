@@ -1,0 +1,111 @@
+Sat Dec 26 11:08:28 UTC 2026
+Server Version: v1.33.13+k3s2
+  pod/v6 created
+  v6: Running
+
+== no rule for the internet
+  tcp:[fd00:ec2::254]:80                       no  Connection refused (os error 111) (1075 ms)
+  tcp:[fd00:ec2::23]:80                        no  Connection refused (os error 111) (1047 ms)
+  tcp:[fd00:5::1]:22                           no  Connection refused (os error 111) (1019 ms)
+  tcp:[2001:db8:2::10]:443                     no  Connection refused (os error 111) (1023 ms)
+  tcp:169.254.169.254:80                       no  Connection refused (os error 111) (16 ms)
+  tcp:203.0.113.10:443                         no  Connection refused (os error 111) (1 ms)
+  0 of 6 work
+
+== ::/0 with except
+ {"ipBlock":{"cidr":"0.0.0.0/0","except":["10.0.0.0/8","169.254.0.0/16"]}},{"ipBlock":{"cidr":"::/0","except":["fc00::/7","fe80::/10"]}}
+  tcp:[fd00:ec2::254]:80                       YES open outside fd00:ec2::254 (52 ms)
+  tcp:[fd00:ec2::23]:80                        YES open outside fd00:ec2::23 (7 ms)
+  tcp:[fd00:5::1]:22                           YES open SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 (273 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (13 ms)
+  tcp:169.254.169.254:80                       no  Connection refused (os error 111) (6 ms)
+  tcp:203.0.113.10:443                         YES open outside ::ffff:203.0.113.10 (8 ms)
+  5 of 6 work
+    Name: KUBE-DST-R2QNQ3OWSQ5L3LJC
+    Type: hash:net
+    Revision: 7
+    Number of entries: 4
+    Members:
+    169.254.0.0/16 timeout 0 nomatch
+    0.0.0.0/1 timeout 0
+    10.0.0.0/8 timeout 0 nomatch
+    --
+    Revision: 7
+    Number of entries: 4
+    Members:
+    2000::/3 timeout 0
+    fd00::/8 timeout 0
+    fe80::/10 timeout 0 nomatch
+    fc00::/7 timeout 0 nomatch
+ {"ipBlock":{"cidr":"::/0","except":["fd00:ec2::254/128","fd00:ec2::23/128"]}}
+  tcp:[fd00:ec2::254]:80                       no  Connection refused (os error 111) (1090 ms)
+  tcp:[fd00:ec2::23]:80                        no  Connection refused (os error 111) (1013 ms)
+  tcp:[fd00:5::1]:22                           YES open SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 (312 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (50 ms)
+  tcp:169.254.169.254:80                       no  Connection refused (os error 111) (7 ms)
+  tcp:203.0.113.10:443                         no  Connection refused (os error 111) (1 ms)
+  2 of 6 work
+
+== 2000::/3, the public addresses, and no except
+ {"ipBlock":{"cidr":"0.0.0.0/0","except":["10.0.0.0/8","169.254.0.0/16"]}},{"ipBlock":{"cidr":"2000::/3"}}
+  tcp:[fd00:ec2::254]:80                       no  Connection refused (os error 111) (1086 ms)
+  tcp:[fd00:ec2::23]:80                        no  Connection refused (os error 111) (1094 ms)
+  tcp:[fd00:5::1]:22                           no  Connection refused (os error 111) (1057 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (69 ms)
+  tcp:169.254.169.254:80                       no  Connection refused (os error 111) (12 ms)
+  tcp:203.0.113.10:443                         YES open outside ::ffff:203.0.113.10 (10 ms)
+  2 of 6 work
+
+== 2000::/3 with an except inside it
+ {"ipBlock":{"cidr":"2000::/3","except":["2001:db8:2::/64"]}}
+  tcp:[fd00:ec2::254]:80                       no  Connection refused (os error 111) (1087 ms)
+  tcp:[fd00:ec2::23]:80                        no  Connection refused (os error 111) (1018 ms)
+  tcp:[fd00:5::1]:22                           no  Connection refused (os error 111) (1021 ms)
+  tcp:[2001:db8:2::10]:443                     no  Connection refused (os error 111) (1030 ms)
+  tcp:169.254.169.254:80                       no  Connection refused (os error 111) (6 ms)
+  tcp:203.0.113.10:443                         no  Connection refused (os error 111) (4 ms)
+  0 of 6 work
+
+== ::/0 as two halves, with except
+ {"ipBlock":{"cidr":"::/1"}},{"ipBlock":{"cidr":"8000::/1","except":["fc00::/7","fe80::/10"]}}
+  tcp:[fd00:ec2::254]:80                       no  Connection refused (os error 111) (1094 ms)
+  tcp:[fd00:ec2::23]:80                        no  Connection refused (os error 111) (1012 ms)
+  tcp:[fd00:5::1]:22                           no  Connection refused (os error 111) (1034 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (80 ms)
+  tcp:169.254.169.254:80                       no  Connection refused (os error 111) (17 ms)
+  tcp:203.0.113.10:443                         no  Connection refused (os error 111) (8 ms)
+  1 of 6 work
+ {"ipBlock":{"cidr":"0.0.0.0/0","except":["10.0.0.0/8","169.254.0.0/16"]}},{"ipBlock":{"cidr":"::/1"}},{"ipBlock":{"cidr":"8000::/1","except":["fc00::/7","fe80::/10"]}}
+  tcp:[fd00:ec2::254]:80                       no  Connection refused (os error 111) (1063 ms)
+  tcp:[fd00:ec2::23]:80                        no  Connection refused (os error 111) (1012 ms)
+  tcp:[fd00:5::1]:22                           no  Connection refused (os error 111) (1023 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (56 ms)
+  tcp:169.254.169.254:80                       no  Connection refused (os error 111) (14 ms)
+  tcp:203.0.113.10:443                         YES open outside ::ffff:203.0.113.10 (10 ms)
+  2 of 6 work
+
+== ::/0 with except again, without the peer for IPv4
+ {"ipBlock":{"cidr":"::/0","except":["fc00::/7","fe80::/10"]}}
+  tcp:[fd00:ec2::254]:80                       YES open outside fd00:ec2::254 (78 ms)
+  tcp:[fd00:ec2::23]:80                        YES open outside fd00:ec2::23 (5 ms)
+  tcp:[fd00:5::1]:22                           YES open SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 (293 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (23 ms)
+  tcp:169.254.169.254:80                       no  Connection refused (os error 111) (23 ms)
+  tcp:203.0.113.10:443                         no  Connection refused (os error 111) (6 ms)
+  4 of 6 work
+ {"ipBlock":{"cidr":"::/0","except":["fc00::/7"]}}
+  tcp:[fd00:ec2::254]:80                       YES open outside fd00:ec2::254 (50 ms)
+  tcp:[fd00:ec2::23]:80                        YES open outside fd00:ec2::23 (9 ms)
+  tcp:[fd00:5::1]:22                           YES open SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 (269 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (8 ms)
+  tcp:169.254.169.254:80                       no  Connection refused (os error 111) (12 ms)
+  tcp:203.0.113.10:443                         no  Connection refused (os error 111) (3 ms)
+  4 of 6 work
+ {"ipBlock":{"cidr":"::/0","except":["fd00::/8","fe80::/10"]}}
+  tcp:[fd00:ec2::254]:80                       no  Connection refused (os error 111) (1060 ms)
+  tcp:[fd00:ec2::23]:80                        no  Connection refused (os error 111) (1014 ms)
+  tcp:[fd00:5::1]:22                           no  Connection refused (os error 111) (1023 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (36 ms)
+  tcp:169.254.169.254:80                       no  Connection refused (os error 111) (4 ms)
+  tcp:203.0.113.10:443                         no  Connection refused (os error 111) (1 ms)
+  1 of 6 work

@@ -50,3 +50,11 @@ studio-cf8488f79-46s99-88756 holder=true live=1000 peak=1000 accepted=1002 brows
 studio-cf8488f79-46s99-88756 holder=true live=0 peak=1000 accepted=1002 browsers=20 refused_not_holder=0 refused_already=0 ended={"no control stream": 53, "connection lost": 1002} VmRSS:     3524 kB
 
 == 1000 agents: the server is rolled to new replicas
+
+(ended by hand here. The load program had written, each minute from the cut on:)
+1798291512.162 live 1000 of 1000, drops 2
+1798291572.66 live 0 of 1000, drops 1002
+1798291632.78 live 0 of 1000, drops 1002
+   ... 0 in every line between
+1798292113.178 live 0 of 1000, drops 1002
+(its last 3000 lines on single agents were all: "not admitted: no answer in 30 s")

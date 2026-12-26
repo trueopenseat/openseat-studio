@@ -1,6 +1,6 @@
 #!/bin/bash
-# Changes the public manifest of Calico for this one node: the paths of k3s, the
-# private registry, no BGP and no tunnel, and IPv6 beside IPv4.
+# Changes the public manifest of Calico for this one node: the private
+# registry, no BGP and no tunnel, and IPv6 beside IPv4.
 #   calico.sh calico.yaml | kubectl apply --server-side -f -
 python3 -I - "$1" <<'P'
 import re, sys
@@ -10,12 +10,14 @@ def sub(a, b, n=1):
     assert s.count(a) >= 1, a
     s = s.replace(a, b) if n == 0 else s.replace(a, b, n)
 s = re.sub(r"image: quay.io/calico/([a-z-]+):\S+", r"image: 127.0.0.1:5000/calico-\1:1", s)
-sub("path: /opt/cni/bin\n", "path: /var/lib/rancher/k3s/data/cni\n")
-sub("path: /etc/cni/net.d\n", "path: /var/lib/rancher/k3s/agent/etc/cni/net.d\n")
 sub('calico_backend: "bird"', 'calico_backend: "none"')
 sub('"type": "calico-ipam"\n', '"type": "calico-ipam", "assign_ipv4": "true", "assign_ipv6": "true"\n')
 sub('value: "k8s,bgp"', 'value: "k8s"')
 s = re.sub(r"\n +- -bird(6?)-(ready|live)", "", s)
+# Each probe starts a large program, which the emulated processor cannot pay for
+# every 10 s. The controllers only clean up after nodes that are gone.
+s = s.replace("periodSeconds: 10\n", "periodSeconds: 600\n")
+s = s.replace("  replicas: 1\n", "  replicas: 0\n")
 def env(name, value):
     global s
     s, n = re.subn(rf'(- name: {name}\n +value: )"[^"]*"', rf'\g<1>"{value}"', s)

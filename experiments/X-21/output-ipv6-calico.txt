@@ -1,0 +1,96 @@
+Sat Dec 26 16:59:57 UTC 2026
+Server Version: v1.33.13+k3s2
+  pod/v6 created
+  v6: Running
+
+== no rule for the internet
+  tcp:[fd00:ec2::254]:80                       no  timeout (5005 ms)
+  tcp:[fd00:ec2::23]:80                        no  timeout (5005 ms)
+  tcp:[fd00:5::1]:22                           no  timeout (5003 ms)
+  tcp:[2001:db8:2::10]:443                     no  timeout (5004 ms)
+  tcp:169.254.169.254:80                       no  timeout (5005 ms)
+  tcp:203.0.113.10:443                         no  timeout (5003 ms)
+  0 of 6 work
+
+== ::/0 with except
+ {"ipBlock":{"cidr":"0.0.0.0/0","except":["10.0.0.0/8","169.254.0.0/16"]}},{"ipBlock":{"cidr":"::/0","except":["fc00::/7","fe80::/10"]}}
+  tcp:[fd00:ec2::254]:80                       no  timeout (5005 ms)
+  tcp:[fd00:ec2::23]:80                        no  timeout (5001 ms)
+  tcp:[fd00:5::1]:22                           no  timeout (5010 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (93 ms)
+  tcp:169.254.169.254:80                       no  timeout (5003 ms)
+  tcp:203.0.113.10:443                         YES open outside ::ffff:203.0.113.10 (16 ms)
+  2 of 6 work
+ {"ipBlock":{"cidr":"::/0","except":["fd00:ec2::254/128","fd00:ec2::23/128"]}}
+E1226 17:04:41.930146   33102 websocket.go:297] Unknown stream id 1, discarding message
+  tcp:[fd00:ec2::254]:80                       no  timeout (5007 ms)
+  tcp:[fd00:ec2::23]:80                        no  timeout (5002 ms)
+  tcp:[fd00:5::1]:22                           YES open SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 (500 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (38 ms)
+  tcp:169.254.169.254:80                       no  timeout (5005 ms)
+  tcp:203.0.113.10:443                         no  timeout (5002 ms)
+  2 of 6 work
+
+== 2000::/3, the public addresses, and no except
+ {"ipBlock":{"cidr":"0.0.0.0/0","except":["10.0.0.0/8","169.254.0.0/16"]}},{"ipBlock":{"cidr":"2000::/3"}}
+  tcp:[fd00:ec2::254]:80                       no  timeout (5015 ms)
+  tcp:[fd00:ec2::23]:80                        no  timeout (5003 ms)
+  tcp:[fd00:5::1]:22                           no  timeout (5002 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (40 ms)
+  tcp:169.254.169.254:80                       no  timeout (5002 ms)
+  tcp:203.0.113.10:443                         YES open outside ::ffff:203.0.113.10 (12 ms)
+  2 of 6 work
+
+== 2000::/3 with an except inside it
+ {"ipBlock":{"cidr":"2000::/3","except":["2001:db8:2::/64"]}}
+  tcp:[fd00:ec2::254]:80                       no  timeout (5014 ms)
+  tcp:[fd00:ec2::23]:80                        no  timeout (5025 ms)
+  tcp:[fd00:5::1]:22                           no  timeout (5021 ms)
+  tcp:[2001:db8:2::10]:443                     no  timeout (5002 ms)
+  tcp:169.254.169.254:80                       no  timeout (5003 ms)
+  tcp:203.0.113.10:443                         no  timeout (5002 ms)
+  0 of 6 work
+
+== ::/0 as two halves, with except
+ {"ipBlock":{"cidr":"::/1"}},{"ipBlock":{"cidr":"8000::/1","except":["fc00::/7","fe80::/10"]}}
+  tcp:[fd00:ec2::254]:80                       no  timeout (5015 ms)
+  tcp:[fd00:ec2::23]:80                        no  timeout (5002 ms)
+  tcp:[fd00:5::1]:22                           no  timeout (5001 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (59 ms)
+  tcp:169.254.169.254:80                       no  timeout (5002 ms)
+  tcp:203.0.113.10:443                         no  timeout (5005 ms)
+  1 of 6 work
+ {"ipBlock":{"cidr":"0.0.0.0/0","except":["10.0.0.0/8","169.254.0.0/16"]}},{"ipBlock":{"cidr":"::/1"}},{"ipBlock":{"cidr":"8000::/1","except":["fc00::/7","fe80::/10"]}}
+  tcp:[fd00:ec2::254]:80                       no  timeout (5006 ms)
+  tcp:[fd00:ec2::23]:80                        no  timeout (5003 ms)
+  tcp:[fd00:5::1]:22                           no  timeout (5002 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (99 ms)
+  tcp:169.254.169.254:80                       no  timeout (5007 ms)
+  tcp:203.0.113.10:443                         YES open outside ::ffff:203.0.113.10 (22 ms)
+  2 of 6 work
+
+== ::/0 with except again, without the peer for IPv4
+ {"ipBlock":{"cidr":"::/0","except":["fc00::/7","fe80::/10"]}}
+  tcp:[fd00:ec2::254]:80                       no  timeout (5005 ms)
+  tcp:[fd00:ec2::23]:80                        no  timeout (5003 ms)
+  tcp:[fd00:5::1]:22                           no  timeout (5004 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (48 ms)
+  tcp:169.254.169.254:80                       no  timeout (5003 ms)
+  tcp:203.0.113.10:443                         no  timeout (5008 ms)
+  1 of 6 work
+ {"ipBlock":{"cidr":"::/0","except":["fc00::/7"]}}
+  tcp:[fd00:ec2::254]:80                       no  timeout (5020 ms)
+  tcp:[fd00:ec2::23]:80                        no  timeout (5005 ms)
+  tcp:[fd00:5::1]:22                           no  timeout (5002 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (60 ms)
+  tcp:169.254.169.254:80                       no  timeout (5003 ms)
+  tcp:203.0.113.10:443                         no  timeout (5202 ms)
+  1 of 6 work
+ {"ipBlock":{"cidr":"::/0","except":["fd00::/8","fe80::/10"]}}
+  tcp:[fd00:ec2::254]:80                       no  timeout (5013 ms)
+  tcp:[fd00:ec2::23]:80                        no  timeout (5002 ms)
+  tcp:[fd00:5::1]:22                           no  timeout (5002 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (39 ms)
+  tcp:169.254.169.254:80                       no  timeout (5005 ms)
+  tcp:203.0.113.10:443                         no  timeout (5002 ms)
+  1 of 6 work

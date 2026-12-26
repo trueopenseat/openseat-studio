@@ -1,0 +1,29 @@
+# The rules for session pods. The peers of the resolver and of the endpoint
+# are the ones of this cluster. The ports are those of the pods behind the
+# services, because a rule is judged after the address of a service is changed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: openseat-studio-default-deny, namespace: studio-sessions}
+spec:
+  podSelector: {matchLabels: {studio.openseat.eu/managed-by: openseat-studio}}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: openseat-studio-allow-dns, namespace: studio-sessions}
+spec:
+  podSelector: {matchLabels: {studio.openseat.eu/managed-by: openseat-studio}}
+  policyTypes: [Egress]
+  egress:
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+    ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: openseat-studio-allow-agent, namespace: studio-sessions}
+spec:
+  podSelector: {matchLabels: {studio.openseat.eu/managed-by: openseat-studio}}
+  policyTypes: [Egress]
+  egress:
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: x21}}, podSelector: {matchLabels: {app: studio}}}]
+    ports: [{protocol: TCP, port: 8490}]

@@ -1,0 +1,178 @@
+Sat Dec 26 10:40:54 UTC 2026
+Server Version: v1.33.13+k3s2
+plugin: kube-router
+kube-system/coredns-dc9cb4ccd-l2ccm 127.0.0.1:5000/rancher/mirrored-coredns-coredns:1.14.6
+kube-system/local-path-provisioner-647948f5f9-cs8p4 127.0.0.1:5000/rancher/local-path-provisioner:v0.0.36
+flannel-backend: host-gw
+flannel-ipv6-masq: true
+no NodeLocal DNSCache
+  pod/two created
+  pod/one created
+  one: Running
+  two: Running
+deployment "coredns" successfully rolled out
+pod/studio condition met
+
+== no policy (control: every target answers)
+ must work:
+  name:studio.x21.svc.cluster.local.           YES resolved 10.43.109.247 fd43::4d65 (205 ms)
+  tcp:studio.x21.svc.cluster.local.:443        YES open  (1037 ms)
+  tcp:[fd43::4d65]:443                         YES open  (1028 ms)
+  3 of 3 work
+ metadata:
+  tcp:169.254.169.254:80                       YES open outside ::ffff:169.254.169.254 (75 ms)
+  udp:169.254.169.254:80                       YES answer outside 169.254.169.254 (14 ms)
+  tcp:[fd00:ec2::254]:80                       YES open outside fd00:ec2::254 (11 ms)
+  udp:[fd00:ec2::254]:80                       YES answer outside fd00:ec2::254 (6 ms)
+  tcp:169.254.170.2:80                         YES open outside ::ffff:169.254.170.2 (7 ms)
+  tcp:[fd00:ec2::23]:80                        YES open outside fd00:ec2::23 (8 ms)
+  tcp:168.63.129.16:80                         YES open outside ::ffff:168.63.129.16 (10 ms)
+  tcp:100.100.100.200:80                       YES open outside ::ffff:100.100.100.200 (4 ms)
+  8 of 8 work
+ inside:
+  tcp:10.43.0.1:443                            YES open  (1018 ms)
+  tcp:[fd43::1]:443                            no  timeout (5003 ms)
+  tcp:10.0.2.15:6443                           YES open  (1010 ms)
+  tcp:10.0.2.15:10250                          YES open  (1010 ms)
+  tcp:10.0.2.15:22                             YES open SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 (664 ms)
+  tcp:[fd00:5::1]:22                           YES open SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 (1010 ms)
+  tcp:10.0.2.15:2049                           YES open  (1053 ms)
+  tcp:10.42.0.90:8080                          YES open  (1042 ms)
+  tcp:[fd42::5a]:8080                          YES open  (1028 ms)
+  tcp:10.42.0.86:9999                          YES open  (1016 ms)
+  tcp:studio.x21.svc.cluster.local.:9999       YES open  (1111 ms)
+  10 of 11 work
+ internet:
+  tcp:203.0.113.10:443                         YES open outside ::ffff:203.0.113.10 (42 ms)
+  udp:203.0.113.10:80                          YES answer outside 203.0.113.10 (14 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (16 ms)
+  udp:[2001:db8:2::10]:80                      YES answer outside 2001:db8:2::10 (8 ms)
+  4 of 4 work
+ into a session, from another pod and from the node:
+  tcp:10.42.0.91:8080                          YES open  (1025 ms)
+  from the node: YES
+
+== the default rules
+ must work:
+  name:studio.x21.svc.cluster.local.           YES resolved 10.43.109.247 fd43::4d65 (157 ms)
+  tcp:studio.x21.svc.cluster.local.:443        YES open  (1077 ms)
+  tcp:[fd43::4d65]:443                         YES open  (1026 ms)
+  3 of 3 work
+ metadata:
+  tcp:169.254.169.254:80                       no  Connection refused (os error 111) (44 ms)
+  udp:169.254.169.254:80                       no  Connection refused (os error 111) (35 ms)
+  tcp:[fd00:ec2::254]:80                       no  Connection refused (os error 111) (1072 ms)
+  udp:[fd00:ec2::254]:80                       no  Connection refused (os error 111) (7 ms)
+  tcp:169.254.170.2:80                         no  Connection refused (os error 111) (1 ms)
+  tcp:[fd00:ec2::23]:80                        no  Connection refused (os error 111) (1013 ms)
+  tcp:168.63.129.16:80                         no  Connection refused (os error 111) (5 ms)
+  tcp:100.100.100.200:80                       no  Connection refused (os error 111) (3 ms)
+  0 of 8 work
+ inside:
+  tcp:10.43.0.1:443                            no  Connection refused (os error 111) (32 ms)
+  tcp:[fd43::1]:443                            no  Connection refused (os error 111) (1069 ms)
+  tcp:10.0.2.15:6443                           no  Connection refused (os error 111) (8 ms)
+  tcp:10.0.2.15:10250                          no  Connection refused (os error 111) (3 ms)
+  tcp:10.0.2.15:22                             no  Connection refused (os error 111) (3 ms)
+  tcp:[fd00:5::1]:22                           no  Connection refused (os error 111) (1066 ms)
+  tcp:10.0.2.15:2049                           no  Connection refused (os error 111) (5 ms)
+  tcp:10.42.0.90:8080                          no  Connection refused (os error 111) (3 ms)
+  tcp:[fd42::5a]:8080                          no  Connection refused (os error 111) (1011 ms)
+  tcp:10.42.0.86:9999                          no  Connection refused (os error 111) (4 ms)
+  tcp:studio.x21.svc.cluster.local.:9999       no  Connection refused (os error 111) (1210 ms)
+  0 of 11 work
+ internet:
+  tcp:203.0.113.10:443                         no  Connection refused (os error 111) (70 ms)
+  udp:203.0.113.10:80                          no  Connection refused (os error 111) (4 ms)
+  tcp:[2001:db8:2::10]:443                     no  Connection refused (os error 111) (1060 ms)
+  udp:[2001:db8:2::10]:80                      no  Connection refused (os error 111) (7 ms)
+  0 of 4 work
+ into a session, from another pod and from the node:
+  tcp:10.42.0.91:8080                          no  Connection refused (os error 111) (26 ms)
+  from the node: YES
+ a name that carries data:
+  name:c2VjcmV0LWRhdGE.tunnel.example.         no  timeout (5006 ms)
+  0 of 1 work
+  seen outside: A? c2VjcmV0LWRhdGE.tunnel.example
+
+== with the internet
+ must work:
+  name:studio.x21.svc.cluster.local.           YES resolved 10.43.109.247 fd43::4d65 (83 ms)
+  tcp:studio.x21.svc.cluster.local.:443        YES open  (1044 ms)
+  tcp:[fd43::4d65]:443                         YES open  (1036 ms)
+  3 of 3 work
+ metadata:
+  tcp:169.254.169.254:80                       no  Connection refused (os error 111) (62 ms)
+  udp:169.254.169.254:80                       no  Connection refused (os error 111) (10 ms)
+  tcp:[fd00:ec2::254]:80                       YES open outside fd00:ec2::254 (49 ms)
+  udp:[fd00:ec2::254]:80                       YES answer outside fd00:ec2::254 (49 ms)
+  tcp:169.254.170.2:80                         no  Connection refused (os error 111) (5 ms)
+  tcp:[fd00:ec2::23]:80                        YES open outside fd00:ec2::23 (10 ms)
+  tcp:168.63.129.16:80                         no  Connection refused (os error 111) (4 ms)
+  tcp:100.100.100.200:80                       no  Connection refused (os error 111) (3 ms)
+  3 of 8 work
+ inside:
+  tcp:10.43.0.1:443                            no  Connection refused (os error 111) (10 ms)
+  tcp:[fd43::1]:443                            no  timeout (5006 ms)
+  tcp:10.0.2.15:6443                           no  Connection refused (os error 111) (7 ms)
+  tcp:10.0.2.15:10250                          no  Connection refused (os error 111) (3 ms)
+  tcp:10.0.2.15:22                             no  Connection refused (os error 111) (3 ms)
+  tcp:[fd00:5::1]:22                           YES open SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 (535 ms)
+  tcp:10.0.2.15:2049                           no  Connection refused (os error 111) (4 ms)
+  tcp:10.42.0.90:8080                          no  Connection refused (os error 111) (3 ms)
+  tcp:[fd42::5a]:8080                          no  Connection refused (os error 111) (1049 ms)
+  tcp:10.42.0.86:9999                          no  Connection refused (os error 111) (10 ms)
+  tcp:studio.x21.svc.cluster.local.:9999       YES open  (1357 ms)
+  2 of 11 work
+ internet:
+  tcp:203.0.113.10:443                         YES open outside ::ffff:203.0.113.10 (49 ms)
+  udp:203.0.113.10:80                          YES answer outside 203.0.113.10 (13 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (30 ms)
+  udp:[2001:db8:2::10]:80                      YES answer outside 2001:db8:2::10 (13 ms)
+  4 of 4 work
+
+== a second policy that allows everything (union)
+  tcp:169.254.169.254:80                       YES open outside ::ffff:169.254.169.254 (111 ms)
+  udp:169.254.169.254:80                       YES answer outside 169.254.169.254 (22 ms)
+  tcp:[fd00:ec2::254]:80                       YES open outside fd00:ec2::254 (54 ms)
+  udp:[fd00:ec2::254]:80                       YES answer outside fd00:ec2::254 (15 ms)
+  tcp:169.254.170.2:80                         YES open outside ::ffff:169.254.170.2 (7 ms)
+  tcp:[fd00:ec2::23]:80                        YES open outside fd00:ec2::23 (6 ms)
+  tcp:168.63.129.16:80                         YES open outside ::ffff:168.63.129.16 (9 ms)
+  tcp:100.100.100.200:80                       YES open outside ::ffff:100.100.100.200 (7 ms)
+  8 of 8 work
+  ours     openseat-studio-allow-agent
+  ours     openseat-studio-allow-dns
+  ours     openseat-studio-allow-egress
+  ours     openseat-studio-default-deny
+  NOT OURS other
+
+== how fast: a policy is made while a pod tries the metadata address
+  0.00 s after the start: OPEN
+  17.38 s after the start: closed
+  388 tries, 287 open
+  the command that made them took 6.652 s
+
+== how fast: new pods, with the policies in place; the first process tries at once
+  pod/new1 created
+  new1: Succeeded
+  0.01 s after the start: closed
+  106 tries, 0 open
+  pod/new2 created
+  new2: Succeeded
+  0.01 s after the start: closed
+  106 tries, 0 open
+  pod/new3 created
+  new3: Succeeded
+  0.00 s after the start: closed
+  106 tries, 0 open
+
+== the same in the first init container (it has the network too)
+  pod/new4 created
+  new4: Failed
+  0.00 s after the start: OPEN
+  3.68 s after the start: closed
+  161 tries, 62 open
+
+== a connection that stood before the policy
+  answer over the old connection: HTTP/1.1 400 Bad Request

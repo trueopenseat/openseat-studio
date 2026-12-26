@@ -1,0 +1,27 @@
+# The endpoint, and beside it on another port what a session must not reach.
+apiVersion: v1
+kind: Namespace
+metadata: {name: x21}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: studio, namespace: x21, labels: {app: studio}}
+spec:
+  containers:
+  - {name: studio, image: "127.0.0.1:5000/agent:1", command: [/openseat-studio-agent, serve]}
+  - {name: other, image: "127.0.0.1:5000/agent:1", command: [/openseat-studio-agent, serve, --listen, "[::]:9999"]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: studio, namespace: x21}
+spec: {ipFamilyPolicy: RequireDualStack, selector: {app: studio}, ports: [{name: a, port: 443, targetPort: 8490}, {name: b, port: 9999}]}
+---
+# What reaches this resolver comes from inside through the resolver of the cluster.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: coredns-custom, namespace: kube-system}
+data:
+  tunnel.server: |
+    tunnel.example:53 {
+      forward . 203.0.113.10:53
+    }

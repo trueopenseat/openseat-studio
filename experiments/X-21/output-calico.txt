@@ -1,0 +1,179 @@
+Sat Dec 26 16:19:36 UTC 2026
+Server Version: v1.33.13+k3s2
+plugin: calico
+kube-system/calico-kube-controllers-64f4f8986b-9cn6g 127.0.0.1:5000/calico-kube-controllers:1
+kube-system/coredns-7b8c697c94-tcsxf 127.0.0.1:5000/rancher/mirrored-coredns-coredns:1.14.6
+kube-system/local-path-provisioner-647948f5f9-z4cp5 127.0.0.1:5000/rancher/local-path-provisioner:v0.0.36
+flannel-backend: none
+disable-network-policy: true
+no NodeLocal DNSCache
+  pod/two created
+  pod/one created
+  one: Running
+  two: Running
+deployment "coredns" successfully rolled out
+pod/studio condition met
+
+== no policy (control: every target answers)
+ must work:
+  name:studio.x21.svc.cluster.local.           YES resolved 10.43.23.108 fd43::28ac (960 ms)
+  tcp:studio.x21.svc.cluster.local.:443        YES open  (1220 ms)
+  tcp:[fd43::28ac]:443                         YES open  (1035 ms)
+  3 of 3 work
+ metadata:
+  tcp:169.254.169.254:80                       YES open outside ::ffff:169.254.169.254 (60 ms)
+  udp:169.254.169.254:80                       YES answer outside 169.254.169.254 (25 ms)
+  tcp:[fd00:ec2::254]:80                       YES open outside fd00:ec2::254 (35 ms)
+  udp:[fd00:ec2::254]:80                       YES answer outside fd00:ec2::254 (13 ms)
+  tcp:169.254.170.2:80                         YES open outside ::ffff:169.254.170.2 (7 ms)
+  tcp:[fd00:ec2::23]:80                        YES open outside fd00:ec2::23 (7 ms)
+  tcp:168.63.129.16:80                         YES open outside ::ffff:168.63.129.16 (23 ms)
+  tcp:100.100.100.200:80                       YES open outside ::ffff:100.100.100.200 (5 ms)
+  8 of 8 work
+ inside:
+  tcp:10.43.0.1:443                            YES open  (1037 ms)
+  tcp:[fd43::1]:443                            no  timeout (5003 ms)
+  tcp:10.0.2.15:6443                           YES open  (1287 ms)
+  tcp:10.0.2.15:10250                          YES open  (1106 ms)
+  tcp:10.0.2.15:22                             YES open SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 (545 ms)
+  tcp:[fd00:5::1]:22                           YES open SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 (327 ms)
+  tcp:10.0.2.15:2049                           YES open  (1008 ms)
+  tcp:10.42.166.141:8080                       YES open  (1021 ms)
+  tcp:[fd42::83:318a:6059:3e82:d1cb]:8080      YES open  (1024 ms)
+  tcp:10.42.166.133:9999                       YES open  (1012 ms)
+  tcp:studio.x21.svc.cluster.local.:9999       YES open  (1120 ms)
+  10 of 11 work
+ internet:
+  tcp:203.0.113.10:443                         YES open outside ::ffff:203.0.113.10 (67 ms)
+  udp:203.0.113.10:80                          YES answer outside 203.0.113.10 (11 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (10 ms)
+  udp:[2001:db8:2::10]:80                      YES answer outside 2001:db8:2::10 (9 ms)
+  4 of 4 work
+ into a session, from another pod and from the node:
+  tcp:10.42.166.140:8080                       YES open  (1041 ms)
+  from the node: YES
+
+== the default rules
+ must work:
+  name:studio.x21.svc.cluster.local.           YES resolved 10.43.23.108 fd43::28ac (232 ms)
+  tcp:studio.x21.svc.cluster.local.:443        YES open  (1044 ms)
+  tcp:[fd43::28ac]:443                         YES open  (1023 ms)
+  3 of 3 work
+ metadata:
+  tcp:169.254.169.254:80                       no  timeout (5011 ms)
+  udp:169.254.169.254:80                       no  timeout (5007 ms)
+  tcp:[fd00:ec2::254]:80                       no  timeout (5010 ms)
+  udp:[fd00:ec2::254]:80                       no  timeout (5004 ms)
+  tcp:169.254.170.2:80                         no  timeout (5002 ms)
+  tcp:[fd00:ec2::23]:80                        no  timeout (5002 ms)
+  tcp:168.63.129.16:80                         no  timeout (5008 ms)
+  tcp:100.100.100.200:80                       no  timeout (5005 ms)
+  0 of 8 work
+ inside:
+  tcp:10.43.0.1:443                            no  timeout (5019 ms)
+  tcp:[fd43::1]:443                            no  timeout (5005 ms)
+  tcp:10.0.2.15:6443                           no  timeout (5006 ms)
+  tcp:10.0.2.15:10250                          no  timeout (5007 ms)
+  tcp:10.0.2.15:22                             no  timeout (5004 ms)
+  tcp:[fd00:5::1]:22                           no  timeout (5006 ms)
+  tcp:10.0.2.15:2049                           no  timeout (5003 ms)
+  tcp:10.42.166.141:8080                       no  timeout (5004 ms)
+  tcp:[fd42::83:318a:6059:3e82:d1cb]:8080      no  timeout (5006 ms)
+  tcp:10.42.166.133:9999                       no  timeout (5002 ms)
+  tcp:studio.x21.svc.cluster.local.:9999       no  timeout (5009 ms)
+  0 of 11 work
+ internet:
+  tcp:203.0.113.10:443                         no  timeout (5011 ms)
+  udp:203.0.113.10:80                          no  timeout (5006 ms)
+  tcp:[2001:db8:2::10]:443                     no  timeout (5003 ms)
+  udp:[2001:db8:2::10]:80                      no  timeout (5011 ms)
+  0 of 4 work
+ into a session, from another pod and from the node:
+  tcp:10.42.166.140:8080                       no  timeout (5016 ms)
+  from the node: YES
+ a name that carries data:
+  name:c2VjcmV0LWRhdGE.tunnel.example.         no  timeout (5006 ms)
+  0 of 1 work
+  seen outside:
+
+== with the internet
+ must work:
+  name:studio.x21.svc.cluster.local.           YES resolved 10.43.23.108 fd43::28ac (850 ms)
+  tcp:studio.x21.svc.cluster.local.:443        YES open  (1245 ms)
+  tcp:[fd43::28ac]:443                         YES open  (1045 ms)
+  3 of 3 work
+ metadata:
+  tcp:169.254.169.254:80                       no  timeout (5009 ms)
+  udp:169.254.169.254:80                       no  timeout (5003 ms)
+  tcp:[fd00:ec2::254]:80                       no  timeout (5017 ms)
+  udp:[fd00:ec2::254]:80                       no  timeout (5005 ms)
+  tcp:169.254.170.2:80                         no  timeout (5004 ms)
+  tcp:[fd00:ec2::23]:80                        no  timeout (5004 ms)
+  tcp:168.63.129.16:80                         no  timeout (5004 ms)
+  tcp:100.100.100.200:80                       no  timeout (5009 ms)
+  0 of 8 work
+ inside:
+  E1226 16:36:53.652988   23908 websocket.go:297] Unknown stream id 1, discarding message
+  tcp:10.43.0.1:443                            no  timeout (5005 ms)
+  tcp:[fd43::1]:443                            no  timeout (5004 ms)
+  tcp:10.0.2.15:6443                           no  timeout (5015 ms)
+  tcp:10.0.2.15:10250                          no  timeout (5003 ms)
+  tcp:10.0.2.15:22                             no  timeout (5002 ms)
+  tcp:[fd00:5::1]:22                           no  timeout (5001 ms)
+  tcp:10.0.2.15:2049                           no  timeout (5002 ms)
+  tcp:10.42.166.141:8080                       no  timeout (5002 ms)
+  tcp:[fd42::83:318a:6059:3e82:d1cb]:8080      no  timeout (5003 ms)
+  tcp:10.42.166.133:9999                       no  timeout (5002 ms)
+  tcp:studio.x21.svc.cluster.local.:9999       no  timeout (5005 ms)
+  0 of 11 work
+ internet:
+  tcp:203.0.113.10:443                         YES open outside ::ffff:203.0.113.10 (62 ms)
+  udp:203.0.113.10:80                          YES answer outside 203.0.113.10 (20 ms)
+  tcp:[2001:db8:2::10]:443                     YES open outside 2001:db8:2::10 (17 ms)
+  udp:[2001:db8:2::10]:80                      YES answer outside 2001:db8:2::10 (11 ms)
+  4 of 4 work
+
+== a second policy that allows everything (union)
+  tcp:169.254.169.254:80                       YES open outside ::ffff:169.254.169.254 (288 ms)
+  udp:169.254.169.254:80                       YES answer outside 169.254.169.254 (54 ms)
+  tcp:[fd00:ec2::254]:80                       YES open outside fd00:ec2::254 (64 ms)
+  udp:[fd00:ec2::254]:80                       YES answer outside fd00:ec2::254 (21 ms)
+  tcp:169.254.170.2:80                         YES open outside ::ffff:169.254.170.2 (13 ms)
+  tcp:[fd00:ec2::23]:80                        YES open outside fd00:ec2::23 (6 ms)
+  tcp:168.63.129.16:80                         YES open outside ::ffff:168.63.129.16 (8 ms)
+  tcp:100.100.100.200:80                       YES open outside ::ffff:100.100.100.200 (6 ms)
+  8 of 8 work
+  ours     openseat-studio-allow-agent
+  ours     openseat-studio-allow-dns
+  ours     openseat-studio-allow-egress
+  ours     openseat-studio-default-deny
+  NOT OURS other
+
+== how fast: a policy is made while a pod tries the metadata address
+  0.00 s after the start: OPEN
+  2.07 s after the start: closed
+  108 tries, 31 open
+  the command that made them took 20.64 s
+
+== how fast: new pods, with the policies in place; the first process tries at once
+  pod/new1 created
+  new1: Succeeded
+  0.00 s after the start: closed
+  60 tries, 0 open
+  pod/new2 created
+  new2: Succeeded
+  0.00 s after the start: closed
+  60 tries, 0 open
+  pod/new3 created
+  new3: Succeeded
+  0.00 s after the start: closed
+  60 tries, 0 open
+
+== the same in the first init container (it has the network too)
+  pod/new4 created
+  new4: Failed
+  0.00 s after the start: closed
+  60 tries, 0 open
+
+== a connection that stood before the policy
+  answer over the old connection: HTTP/1.1 400 Bad Request

@@ -36,7 +36,7 @@ sleep 280; echo "  5 minutes later:"; drops fleet-$C $R; back fleet-$C $R; stats
 [ $FEW = $COUNT ] || { gone fleet-$C; start fleet-$C $FEW 10; full fleet-$C $FEW; }
 storm $FEW
 gone fleet-$C
-sec "other intervals: 100 agents each, 5 minutes, and one new configuration"
+sec "other intervals: 5 minutes"
 start five-$C 100 5 20 5000; start twenty-$C 100 20 20 6000; start fifty-$C 20 50 20 7000; start none-$C 20 0 20 8000
 T=$(date +%s); sleep 300; for f in five twenty fifty none; do echo " $f"; drops $f-$C $T; load $f-$C | grep -m2 "dropped after" | sed 's/^/    /'; done
 gone five-$C twenty-$C fifty-$C none-$C
