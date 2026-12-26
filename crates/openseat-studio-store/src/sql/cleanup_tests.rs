@@ -1,6 +1,7 @@
 use super::super::tests::{Dir, TTL};
 use super::*;
 use crate::repo::{Audit, Installation};
+use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::ErrorCode;
 use openseat_studio_types::id::InstanceId;
 
@@ -259,5 +260,41 @@ async fn no_session_is_deleted_without_the_lease() {
     let error = store.delete_tombstones(NOW).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::StoreLeaseHeld);
     assert_eq!(texts(&store, "SELECT id FROM sessions").await, ["gone"]);
+    store.close().await;
+}
+
+/// Row 308: the holder writes the fingerprint of the keys, in the place of
+/// the one that it read. A store from before has no place for it.
+#[tokio::test]
+async fn the_fingerprint_of_the_keys_is_written_by_the_holder() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = leased(&dir).await;
+    store.prepare(NOW).await.unwrap();
+    let read = async || store.key_fingerprint().await.unwrap();
+    let write = async |old: Option<&str>, new: &str| {
+        let old = old.map(str::to_owned);
+        store.replace_key_fingerprint(old, new.into()).await
+    };
+    assert_eq!(read().await, None);
+    assert!(write(None, "one").await.unwrap());
+    assert_eq!(read().await.as_deref(), Some("one"));
+    assert!(!write(None, "two").await.unwrap());
+    assert!(!write(Some("other"), "two").await.unwrap());
+    assert!(write(Some("one"), "two").await.unwrap());
+
+    store.seed("DELETE FROM leases").await.unwrap();
+    let error = write(Some("two"), "three").await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::StoreLeaseHeld);
+    assert_eq!(read().await.as_deref(), Some("two"));
+
+    // No other change of one that lost the lease is written either.
+    let event = NewAuditEvent::new(AuditKind::UserCreated, Actor::SYSTEM, Outcome::Success);
+    let error = store.record(vec![event], NOW).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::StoreLeaseHeld);
+    store
+        .seed("UPDATE schema_version SET version = 3")
+        .await
+        .unwrap();
+    assert_eq!(read().await, None);
     store.close().await;
 }

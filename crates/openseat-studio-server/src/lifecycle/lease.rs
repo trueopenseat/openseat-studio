@@ -1,5 +1,6 @@
 //! Taking and keeping the lease (RECN-02).
 
+use crate::keys;
 use openseat_studio_store::Store;
 use openseat_studio_store::model::Lease;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
@@ -16,6 +17,19 @@ pub(crate) struct Keeper {
     pub(super) clock: Arc<dyn Clock>,
     pub(super) ttl: Duration,
     pub(super) holder: InstanceId,
+    /// The keys of this server. A test may have none.
+    keys: Option<Arc<keys::Own>>,
+}
+
+/// Whether it is no use to wait and ask again: the operator has to act.
+pub(super) fn is_final(error: &Error) -> bool {
+    matches!(
+        error.code,
+        ErrorCode::StoreSchemaNewer
+            | ErrorCode::StoreMigrationFailed
+            | ErrorCode::ConfigBadValue
+            | ErrorCode::ConfigSecretFileMissing
+    )
 }
 
 impl Keeper {
@@ -25,6 +39,34 @@ impl Keeper {
             clock,
             ttl,
             holder: InstanceId::new(),
+            keys: None,
+        }
+    }
+
+    /// The same for a server whose keys have to be those of the store.
+    pub(crate) fn with_keys(mut self, keys: keys::Own) -> Self {
+        self.keys = Some(Arc::new(keys));
+        self
+    }
+
+    /// Refuses where this server has other keys than the store was served
+    /// with (TOPO-02).
+    async fn agree(&self) -> Result<()> {
+        match &self.keys {
+            Some(keys) => keys.agree(&*self.store).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Makes the store ready for this server, which holds the lease: its
+    /// version, and the keys that it is served with from now on.
+    pub(super) async fn prepare(&self) -> Result<()> {
+        // With other keys nothing is changed either.
+        self.agree().await?;
+        self.store.prepare(self.clock.now()).await?;
+        match &self.keys {
+            Some(keys) => keys.record(&*self.store).await,
+            None => Ok(()),
         }
     }
 
@@ -45,18 +87,18 @@ impl Keeper {
     /// clock can be set back. So a lease is free too when nobody has renewed
     /// it for its whole life, by the monotonic clock of this instance
     /// (DL-382).
-    pub(crate) async fn take(&self, ended: impl Future<Output = ()>) -> Option<Lease> {
+    pub(crate) async fn take(&self, ended: impl Future<Output = ()>) -> Result<Option<Lease>> {
         tokio::pin!(ended);
         let mut told: Option<Instant> = None;
         let mut still: Option<(Lease, Instant)> = None;
         loop {
             let asked = tokio::select! {
                 biased;
-                () = &mut ended => return None,
+                () = &mut ended => return Ok(None),
                 asked = self.ask_or_wait(&mut still) => asked,
             };
             match asked {
-                Ok(Some(lease)) => return Some(lease),
+                Ok(Some(lease)) => return Ok(Some(lease)),
                 Ok(None) => {
                     if told.is_none_or(|at| at.elapsed() >= self.ttl) {
                         let error = Error::of(ErrorCode::StoreLeaseHeld);
@@ -64,11 +106,12 @@ impl Keeper {
                         told = Some(Instant::now());
                     }
                 }
+                Err(error) if is_final(&error) => return Err(error),
                 Err(error) => tracing::warn!(%error, "the lease could not be asked for"),
             }
             tokio::select! {
                 () = tokio::time::sleep(self.ttl / 3) => {}
-                () = &mut ended => return None,
+                () = &mut ended => return Ok(None),
             }
         }
     }
@@ -79,6 +122,9 @@ impl Keeper {
         if let Some(lease) = self.ask().await? {
             return Ok(Some(lease));
         }
+        // Two first starts at one moment make two sets of keys. The one that
+        // waits finds out as soon as the other has served.
+        self.agree().await?;
         // The time of a reading is from before it when it ends the wait, and
         // from after it when it begins one: the wait is never too short.
         let asked = Instant::now();
@@ -139,17 +185,18 @@ impl Keeper {
     pub(crate) async fn begin(&self, ended: impl Future<Output = ()>) -> Result<Option<Lease>> {
         tokio::pin!(ended);
         let nobody = Notify::new();
+        self.agree().await?;
         let mut taken = self.ask().await?;
         loop {
             let lease = match taken.take() {
                 Some(lease) => lease,
-                None => match self.take(&mut ended).await {
+                None => match self.take(&mut ended).await? {
                     Some(lease) => lease,
                     None => return Ok(None),
                 },
             };
             let ready = tokio::select! {
-                ready = self.store.prepare(self.clock.now()) => ready.map(|()| true),
+                ready = self.prepare() => ready.map(|()| true),
                 () = self.hold(&lease, &nobody) => Err(Error::of(ErrorCode::StoreLeaseHeld)),
                 () = &mut ended => Ok(false),
             };

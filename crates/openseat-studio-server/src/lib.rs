@@ -9,6 +9,7 @@ pub mod agents;
 pub mod api;
 pub mod catalogue;
 pub mod check;
+pub mod health;
 mod keys;
 pub mod lifecycle;
 pub mod listener;
@@ -57,6 +58,11 @@ pub struct App {
     pub lifecycle: Arc<lifecycle::Lifecycle>,
     /// The session hosts.
     pub proxy: Arc<Proxy>,
+    /// What the health listener says.
+    pub health: Arc<health::Health>,
+    /// The lock on the data directory, where this server took it at its
+    /// start.
+    pub(crate) lock: Option<Arc<std::fs::File>>,
     /// The creates with an idempotency key that run now.
     pub running: api::request::Running,
     /// Rung when somebody's rights may have ended, for the answers that go on.
@@ -148,6 +154,8 @@ impl App {
             agents,
             lifecycle,
             proxy,
+            health: Arc::default(),
+            lock: None,
             running: api::request::Running::default(),
             rights: tokio::sync::watch::Sender::new(()),
             stopping: tokio::sync::watch::Sender::new(false),

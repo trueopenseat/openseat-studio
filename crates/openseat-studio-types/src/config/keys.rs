@@ -137,7 +137,7 @@ pub(super) const KEYS: &[Key] = &[
     key("server.host", 1, Host, Required),
     key("server.listen", 1, Listen, Is(r#""0.0.0.0:8490""#)),
     key("server.public_port", 1, Int(1, 65535), Is(r#"8490"#)),
-    key("server.health_listen", 4, Later, Is(r#""127.0.0.1:9180""#)),
+    key("server.health_listen", 1, Listen, Is(r#""127.0.0.1:9180""#)),
     key("server.tls_cert", 1, File, Unset),
     key("server.tls_key_file", 1, File, Unset),
     key("server.trusted_proxies", 1, Addresses, Is(r#"[]"#)),

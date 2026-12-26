@@ -344,7 +344,7 @@ impl PostgresStore {
     /// Begins a change. It takes the lock of [`BEGIN`], so nothing slow
     /// happens before [`finish`]. A transaction that is dropped changes
     /// nothing.
-    pub(crate) async fn begin(&self) -> Result<Tx> {
+    async fn begin_change(&self) -> Result<Tx> {
         let (number, writer) = self.current();
         let begun = writer.begin_with(BEGIN).await;
         if matches!(begun, Err(sqlx::Error::PoolTimedOut)) {

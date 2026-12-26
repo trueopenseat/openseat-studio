@@ -4,6 +4,8 @@
 pub const PRODUCT: &str = "openseat-studio";
 /// The default port of the server.
 pub const DEFAULT_PORT: u16 = 8490;
+/// The default port of the health listener.
+pub const DEFAULT_HEALTH_PORT: u16 = 9180;
 /// The configuration file, unless `--config` or [`CONFIG_ENV`] names another.
 pub const CONFIG_FILE: &str = "/etc/openseat-studio/studio.toml";
 /// The variable that names the configuration file.
@@ -111,12 +113,21 @@ pub fn object_of_unit(unit: &str) -> Option<crate::handle::ObjectName> {
 /// `/run/openseat-studio/s/<handle>-g<generation>`.
 #[must_use]
 pub fn session_runtime_dir(object: &crate::handle::ObjectName) -> std::path::PathBuf {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(root) = TEST_RUNTIME_ROOT.get() {
+        return root.join(object.as_str());
+    }
     std::path::Path::new(SESSION_RUNTIME_ROOT).join(format!(
         "{}-g{}",
         object.handle(),
         object.generation()
     ))
 }
+
+/// Another parent of the runtime directories for the whole process of a test
+/// that has no right on `/run`.
+#[cfg(any(test, feature = "test-support"))]
+pub static TEST_RUNTIME_ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// The `XDG_RUNTIME_DIR` of the sessions of one account, which the helper
 /// makes with the first and removes with the last of them.

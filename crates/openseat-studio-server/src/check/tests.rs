@@ -221,7 +221,7 @@ fn config_in(dir: &Path, content: &str, more: &str) -> Config {
 fn config_text(dir: &Path, server: &str, content: &str, more: &str) -> Config {
     let dir = dir.display();
     let text = format!(
-        "[server]\nhost = \"studio.example.com\"\nlisten = \"127.0.0.1:0\"\n\
+        "[server]\nhost = \"studio.example.com\"\nlisten = \"127.0.0.1:0\"\nhealth_listen = \"127.0.0.1:0\"\n\
          data_dir = \"{dir}/data\"\nkeys_dir = \"{dir}/keys\"\n{server}\n\
          [store]\npath = \"{dir}/data/studio.db\"\n[content]\n{content}\n\
          [session_types]\nenabled = [\"terminal\"]\n[[backends]]\nname = \"local\"\nkind = \"systemd\"\ndefault = true\n\

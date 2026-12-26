@@ -249,6 +249,12 @@ impl Proxy {
         self.core.live.changed(changed);
     }
 
+    /// Closes the open sockets at once, because another server may serve their
+    /// sessions from now on. Later ones are admitted again.
+    pub fn restart_sockets(&self) {
+        self.core.live.restart_sockets();
+    }
+
     /// Admits no new socket, closes the open ones and waits until they are
     /// gone, for a bounded time.
     pub async fn drain(&self) {

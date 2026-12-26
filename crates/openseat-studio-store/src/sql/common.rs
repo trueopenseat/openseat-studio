@@ -7,7 +7,7 @@
 //! statements that differ. A query stands here once, in SQL that means the
 //! same to both, with `$1` for a parameter.
 
-use super::migrations::own_version;
+use super::migrations::{KEY_FINGERPRINT, own_version};
 use super::{Database, Engine, Record, Tx, audit, db};
 use crate::model::{Lease, StoreFacts};
 use crate::repo::{Events, unavailable};
@@ -33,13 +33,26 @@ pub(super) fn maybe_number<T: TryFrom<i64>>(row: &Record, name: &str) -> Result<
 }
 
 impl Engine {
-    /// [`Self::begin`] for a change of the lifecycle or of an agent: a store
-    /// that lost its lease changes nothing and says `store.lease_held`
-    /// (RECN-02 rule 6).
+    /// Begins a change. A store that has had the lease and lost it changes
+    /// nothing any more and says `store.lease_held` (RECN-02 rule 6). One
+    /// that never had it belongs to a command beside the server.
+    pub(crate) async fn begin(&self) -> Result<Tx> {
+        match self.epoch.load(Ordering::SeqCst) {
+            0 => self.begin_change().await,
+            epoch => self.begin_in(epoch).await,
+        }
+    }
+
+    /// [`Self::begin`] for a change of the lifecycle or of an agent, which
+    /// only the holder of the lease makes.
     pub(crate) async fn begin_under_lease(&self) -> Result<Tx> {
-        let mut tx = self.begin().await?;
+        self.begin_in(self.epoch.load(Ordering::SeqCst)).await
+    }
+
+    async fn begin_in(&self, epoch: i64) -> Result<Tx> {
+        let mut tx = self.begin_change().await?;
         let held: Option<i64> = sqlx::query_scalar("SELECT epoch FROM leases WHERE epoch = $1")
-            .bind(self.epoch.load(Ordering::SeqCst))
+            .bind(epoch)
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
@@ -84,6 +97,42 @@ impl Engine {
             self.epoch.store(taken.epoch, Ordering::SeqCst);
         }
         Ok(taken)
+    }
+
+    /// The fingerprint of the keys. None too where the store is of a version
+    /// that has no place for it.
+    pub(super) async fn read_key_fingerprint(&self) -> Result<Option<String>> {
+        let version: Option<i64> = sqlx::query_scalar("SELECT version FROM schema_version")
+            .fetch_optional(&self.readers())
+            .await
+            .map_err(db)?;
+        if version.is_none_or(|version| version < KEY_FINGERPRINT) {
+            return Ok(None);
+        }
+        sqlx::query_scalar("SELECT key_fingerprint FROM meta")
+            .fetch_one(&self.readers())
+            .await
+            .map_err(db)
+    }
+
+    /// Writes another fingerprint in the place of `old`. `false` where that
+    /// is not there any more.
+    pub(super) async fn write_key_fingerprint(
+        &self,
+        old: Option<String>,
+        new: String,
+    ) -> Result<bool> {
+        let mut tx = self.begin_under_lease().await?;
+        let done = sqlx::query(
+            "UPDATE meta SET key_fingerprint = $1 WHERE COALESCE(key_fingerprint, '') = $2",
+        )
+        .bind(new)
+        .bind(old.unwrap_or_default())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(done.rows_affected() == 1)
     }
 
     pub(super) async fn read_facts(&self) -> Result<StoreFacts> {

@@ -58,6 +58,7 @@ export OPENSEAT_TEST_POSTGRES_CA="$dir/ca.pem"
 export OPENSEAT_TEST_POSTGRES_REQUIRED=1
 if [ $# -eq 0 ]; then
     cargo test -p openseat-studio-store
-    set -- cargo test -p openseat-studio-cli --test host -- postgres::
+    cargo test -p openseat-studio-cli --test host -- postgres::
+    set -- cargo test -p openseat-studio-cli --test several
 fi
 "$@"

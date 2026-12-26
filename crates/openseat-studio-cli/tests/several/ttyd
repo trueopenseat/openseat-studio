@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands for ttyd, as the definition of the terminal calls it: -i SOCKET. The
+# test links it into a directory of its own, where `program` is the test.
+SEVERAL_PRODUCT=$2 exec "${0%/*}/program" --exact product --nocapture --test-threads=1

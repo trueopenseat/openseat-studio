@@ -23,6 +23,18 @@ impl Installation for SqliteStore {
         Box::pin(std::future::ready(Ok(())))
     }
 
+    fn key_fingerprint(&self) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(self.read_key_fingerprint())
+    }
+
+    fn replace_key_fingerprint(
+        &self,
+        old: Option<String>,
+        new: String,
+    ) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(self.write_key_fingerprint(old, new))
+    }
+
     fn take_lease(
         &self,
         holder: InstanceId,

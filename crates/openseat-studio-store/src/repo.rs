@@ -40,6 +40,12 @@ repository! {
         /// Brings the schema to the version of this program, before anything
         /// is served. Only the holder of the lease does it (DATA-03).
         fn prepare(now: Timestamp) -> ();
+        /// What tells apart the keys that this store was served with, and
+        /// none before the first server.
+        fn key_fingerprint() -> Option<String>;
+        /// Puts another fingerprint in the place of `old`, for the holder of
+        /// the lease. `false` where that is not there any more.
+        fn replace_key_fingerprint(old: Option<String>, new: String) -> bool;
         /// Takes the lease where nobody holds it. `None` is `store.lease_held`.
         fn take_lease(holder: InstanceId, ttl: std::time::Duration, now: Timestamp) -> Option<Lease>;
         /// Takes the lease from a holder that has stopped without a word,

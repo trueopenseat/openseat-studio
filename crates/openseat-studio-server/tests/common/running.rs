@@ -1,7 +1,7 @@
 //! A session that runs on the whole server. A client that speaks the side of
 //! the agent stands where the program of a session would.
 
-use super::{Person, Reply, Studio, browser};
+use super::{Person, Reply, Studio, browser, exchange};
 use futures_util::{SinkExt, StreamExt};
 use openseat_studio_agent::channel::{
     ChannelStream, Mux, Role, VERSION, WsByteStream, read_body, read_control, websocket_config,
@@ -16,9 +16,10 @@ use openseat_studio_types::handle::Handle;
 use openseat_studio_types::id::SessionId;
 use openseat_studio_types::time::Clock;
 use serde_json::{Value, json};
+use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
-use tokio::net::UnixStream;
+use tokio::net::{TcpStream, UnixStream};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -264,13 +265,18 @@ impl Jar {
 
     /// Goes to an address and follows where it leads.
     pub async fn go(&mut self, studio: &Studio, address: &str) -> (Vec<String>, String) {
+        self.go_by(studio.address, address).await
+    }
+
+    /// The same by way of the server that listens at `server`.
+    pub async fn go_by(&mut self, server: SocketAddr, address: &str) -> (Vec<String>, String) {
         let (mut address, mut way) = (address.to_owned(), Vec::new());
         for _ in 0..10 {
             let rest = address.strip_prefix("https://").unwrap();
             let (host, path) = rest.split_once('/').unwrap();
             way.push(format!("{host}/{}", path.split('?').next().unwrap()));
-            let answer = studio
-                .raw(&format!(
+            let stream = TcpStream::connect(server).await.unwrap();
+            let answer = exchange(stream, &format!(
                     "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\
                      X-Forwarded-Proto: https\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n{}\r\n",
                     self.header(host)

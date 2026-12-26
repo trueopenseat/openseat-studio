@@ -134,8 +134,9 @@ pub struct Lifecycle {
     running: watch::Sender<bool>,
     /// A write found another holder of the lease.
     lost: Notify,
-    /// The lease that the start took, until the run goes on with it.
-    begun: Mutex<Option<(Keeper, Lease)>>,
+    /// How the start asks for the lease, and the one that it took, until the
+    /// run goes on with them.
+    begun: Mutex<Option<(Keeper, Option<Lease>)>>,
     /// Who is told of a session that runs no more.
     left_running: OnceLock<Box<dyn Fn(SessionId) + Send + Sync>>,
     memory: Mutex<Memory>,
@@ -274,9 +275,10 @@ impl Lifecycle {
         }
     }
 
-    /// Goes on with a lease that the start has taken (DATA-03). A store that
-    /// several servers reach needs it before anything reads the store.
-    pub(crate) fn go_on_with(&self, keeper: Keeper, lease: Lease) {
+    /// Goes on as the start has begun, with the lease where it has taken it
+    /// (DATA-03). A store that several servers reach needs it before anything
+    /// reads the store.
+    pub(crate) fn go_on_with(&self, keeper: Keeper, lease: Option<Lease>) {
         *lock(&self.begun) = Some((keeper, lease));
     }
 

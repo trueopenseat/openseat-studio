@@ -1,82 +1,18 @@
 //! The built program with its state in Postgres.
 //!
-//! These need a server, as the tests of the store do:
-//! `OPENSEAT_TEST_POSTGRES_URL` holds the address of an account that may make
-//! databases and roles, and `scripts/postgres-tests.sh` starts one. Without it
-//! each test says that it was skipped, and with
-//! `OPENSEAT_TEST_POSTGRES_REQUIRED` it fails.
+//! These need a server, as the tests of the store do: see `database.rs`.
 
 use super::*;
-use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
-use std::io::Write;
+use database::Database;
 use std::os::unix::fs::PermissionsExt;
+
+#[path = "database.rs"]
+mod database;
 
 /// The shortest life of a lease, so that a crash is noticed soon.
 const SHORT: &str = "[lifecycle]\nlease_ttl = \"6s\"\n";
 
-/// A database with an owner that has no other right, and a password that must
-/// be shown nowhere.
-struct Database {
-    admin: String,
-    name: String,
-    password: String,
-}
-
 impl Database {
-    async fn new() -> Option<Self> {
-        let Ok(admin) = std::env::var("OPENSEAT_TEST_POSTGRES_URL") else {
-            assert!(
-                std::env::var_os("OPENSEAT_TEST_POSTGRES_REQUIRED").is_none(),
-                "OPENSEAT_TEST_POSTGRES_URL has to name a Postgres server"
-            );
-            // Past the capture of the test runner.
-            let test = std::thread::current();
-            let line = format!(
-                "SKIPPED, no Postgres in OPENSEAT_TEST_POSTGRES_URL: {}\n",
-                test.name().unwrap_or("?")
-            );
-            let _ = std::io::stderr().write_all(line.as_bytes());
-            return None;
-        };
-        let made = Self {
-            admin,
-            name: format!("studio_{}", uuid::Uuid::now_v7().simple()),
-            password: format!("marker{}", uuid::Uuid::new_v4().simple()),
-        };
-        let Self { name, password, .. } = &made;
-        made.run(&format!("CREATE ROLE {name} LOGIN PASSWORD '{password}'"))
-            .await;
-        made.run(&format!(
-            "CREATE DATABASE {name} OWNER {name} TEMPLATE template0 ENCODING 'UTF8'"
-        ))
-        .await;
-        Some(made)
-    }
-
-    async fn run(&self, sql: &str) {
-        let mut admin = PgConnection::connect(&self.admin).await.unwrap();
-        admin.execute(AssertSqlSafe(sql.to_owned())).await.unwrap();
-        admin.close().await.unwrap();
-    }
-
-    fn url(&self) -> String {
-        let (base, query) = self.admin.split_once('?').unwrap_or((&self.admin, ""));
-        let host = &base[base.rfind('@').unwrap() + 1..base.rfind('/').unwrap()];
-        let Self { name, password, .. } = self;
-        format!("postgres://{name}:{password}@{host}/{name}?{query}")
-    }
-
-    /// Ends every connection, and takes new ones or not.
-    async fn cut(&self, open: bool) {
-        let name = &self.name;
-        self.run(&format!("ALTER DATABASE {name} ALLOW_CONNECTIONS {open}"))
-            .await;
-        self.run(&format!(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{name}'"
-        ))
-        .await;
-    }
-
     /// A host of a server that keeps its state here.
     fn host(&self, more: &str) -> Host {
         let mut host = Host::new();
@@ -85,27 +21,6 @@ impl Database {
         host.store = format!("kind = \"postgres\"\nurl_file = \"{}\"", file.display());
         host.configure(more);
         host
-    }
-
-    /// Nothing that a program said has the password in it.
-    fn is_not_in(&self, said: &str) {
-        assert!(!said.contains(&self.password), "the password is shown");
-    }
-}
-
-impl Drop for Database {
-    fn drop(&mut self) {
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let runtime = tokio::runtime::Runtime::new().unwrap();
-                runtime.block_on(async {
-                    let name = &self.name;
-                    self.run(&format!("DROP DATABASE {name} WITH (FORCE)"))
-                        .await;
-                    self.run(&format!("DROP ROLE {name}")).await;
-                });
-            });
-        });
     }
 }
 
@@ -193,6 +108,10 @@ async fn at_depl_05_2_of_two_servers_one_serves_and_the_other_takes_over() {
     until("the first word", &two, 10, || told(&two) == 1);
     until("the second word", &two, 12, || told(&two) == 2);
     assert!(listens(&two).is_none(), "a server that waits opens no port");
+    // A probe that asks whether it lives lets it wait (TOPO-02).
+    let health = |host: &Host| (probed(host, "live"), probed(host, "ready"));
+    assert_eq!(health(&two), (Some(200), Some(503)));
+    assert_eq!(health(&one), (Some(200), Some(200)));
     assert!(!two.dir.join("data/agent.sock").exists());
     assert_eq!(name_of(&first, &one, &token).as_deref(), Some("ana"));
 
@@ -221,6 +140,77 @@ async fn at_depl_05_2_of_two_servers_one_serves_and_the_other_takes_over() {
     database.is_not_in(&(log(&one) + &log(&two)));
 }
 
+/// Two first starts at one moment make a set of keys each. One of them serves,
+/// and the other ends as soon as it can know, with a word on what to do.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_first_starts_the_one_with_other_keys_ends() {
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let mut hosts = [database.host(SHORT), database.host(SHORT)];
+    for host in &mut hosts {
+        host.begin();
+    }
+    let began = Instant::now();
+    let loser = loop {
+        assert!(began.elapsed() < Duration::from_secs(20), "both go on");
+        let ended = hosts
+            .iter_mut()
+            .position(|h| h.server.as_mut().unwrap().try_wait().unwrap().is_some());
+        if let Some(ended) = ended {
+            break ended;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let ended = hosts[loser].server.take().unwrap().wait().unwrap();
+    assert_eq!(ended.code(), Some(1));
+    let said = log(&hosts[loser]);
+    assert!(said.contains("config.bad_value"), "{said}");
+    assert!(
+        said.contains("another secret-1.key and signing.key"),
+        "{said}"
+    );
+    let winner = &hosts[1 - loser];
+    until("the other", winner, 10, || {
+        probed(winner, "ready") == Some(200)
+    });
+
+    // `check` says it beside the running server, and a start says it too.
+    let report = hosts[loser].run(&["check", "--json"]);
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    let probe = probe(&report, "CHK-CFG-06");
+    assert_eq!(probe["outcome"], "problem", "{probe}");
+    let output = hosts[loser].run(&["serve"]);
+    assert_eq!(status(&output), 1);
+    // Nothing from which a key could be found is shown or stored.
+    let config = Config::load(&winner.file()).unwrap();
+    let store = AnyStore::open_beside(&config.store).await.unwrap();
+    let stored = store.shared().key_fingerprint().await.unwrap().unwrap();
+    store.close().await;
+    for host in &hosts {
+        for key in ["signing.key", "secret-1.key"] {
+            let key = std::fs::read_to_string(host.dir.join("keys").join(key)).unwrap();
+            for shown in [&stored, &said, &log(host), &report.to_string()] {
+                assert!(!shown.contains(key.trim()), "a key is shown");
+            }
+        }
+    }
+
+    // With the keys of the other it waits as any second server does.
+    for key in ["signing.key", "secret-1.key"] {
+        let key = PathBuf::from("keys").join(key);
+        let text = std::fs::read_to_string(hosts[1 - loser].dir.join(&key)).unwrap();
+        write_secret(&hosts[loser].dir.join(&key), &text);
+    }
+    hosts[loser].begin();
+    let waits = &hosts[loser];
+    until("the wait", waits, 10, || {
+        log(waits).contains("store.lease_held")
+    });
+    assert_eq!(probed(waits, "live"), Some(200));
+    assert_eq!(probed(waits, "ready"), Some(503));
+}
+
 /// A server whose connections end goes on with new ones. While there is no
 /// database it stops serving before its lease ends, and serves again after.
 #[tokio::test(flavor = "multi_thread")]
@@ -242,6 +232,8 @@ async fn a_lost_database_is_found_again() {
 
     database.cut(false).await;
     until("the end of serving", &host, 10, || listens(&host).is_none());
+    assert_eq!(probed(&host, "live"), Some(200));
+    assert_eq!(probed(&host, "ready"), Some(503));
     until("the reason", &host, 15, || {
         log(&host).contains("lost the lease")
     });

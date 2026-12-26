@@ -15,6 +15,7 @@ use openseat_studio_store::model::Page;
 use openseat_studio_types::config::{Config, OidcMode, Tls, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::identity::{LookupAnswer, SignInMethod};
+use openseat_studio_types::launcher::ProbeOutcome;
 use openseat_studio_types::ops;
 use openseat_studio_types::session_type::Signal;
 use openseat_studio_types::time::Timestamp;
@@ -41,9 +42,9 @@ pub(super) async fn probes(
 ) {
     out.push(secrets(config, around.uid));
     out.push(unsafe_settings(config));
-    out.push(listener(config));
+    out.push(health_listener(config, listener(config)));
     out.push(tls(config, around.clock.now()));
-    out.push(directories(config, around));
+    out.push(same_keys(config, around, directories(config, around)).await);
     out.push(store(config, around).await);
     out.push(Probe::ok(
         "CHK-CFG-08",
@@ -181,18 +182,44 @@ const LOOKS: usize = 20;
 /// is looked up and never taken, so a server that starts now is not in its way
 /// (CFG-09).
 fn held_address(data_dir: &Path) -> Option<SocketAddr> {
-    let file = data_dir.join("serve.lock");
-    let inode = std::fs::metadata(&file).ok()?.ino();
+    is_locked(data_dir).then(|| {
+        let file = data_dir.join("serve.lock");
+        std::fs::read_to_string(file).ok()?.trim().parse().ok()
+    })?
+}
+
+fn is_locked(data_dir: &Path) -> bool {
+    let Ok(file) = std::fs::metadata(data_dir.join("serve.lock")) else {
+        return false;
+    };
     // The kernel gives the list page by page, and an entry moves past the
     // border of a page when other programs release their locks between two of
     // them. So one look that finds nothing says little on a busy host.
-    let held = (0..LOOKS).any(|_| {
-        std::fs::read_to_string("/proc/locks").is_ok_and(|locks| holds_lock(&locks, inode))
-    });
-    if !held {
-        return None;
+    (0..LOOKS).any(|_| {
+        std::fs::read_to_string("/proc/locks").is_ok_and(|locks| holds_lock(&locks, file.ino()))
+    })
+}
+
+/// The port of the health listener, where another program has it. It is not
+/// taken for a moment as the other is: a server that starts now needs it.
+fn health_listener(config: &Config, mut probe: Probe) -> Probe {
+    let address = config.server.health_listen;
+    if is_listened(address) == Some(true) && !is_locked(&config.server.data_dir) {
+        let line = format!(
+            "{address}: another program listens there ({})",
+            ErrorCode::ListenerAddressInUse
+        );
+        if probe.outcome == ProbeOutcome::Problem {
+            return probe.and(line);
+        }
+        probe = Probe::problem(
+            "CHK-CFG-04",
+            Area::Listener,
+            line,
+            "stop that program, or give server.health_listen another address",
+        );
     }
-    std::fs::read_to_string(&file).ok()?.trim().parse().ok()
+    probe
 }
 
 /// Whether a line of `/proc/locks` is a lock on the inode. The device in it is
@@ -450,6 +477,30 @@ fn directories(config: &Config, around: &Surroundings) -> Probe {
     );
     probe.lines = wrong;
     probe
+}
+
+/// Adds to what is said of the keys whether they are those of the store.
+async fn same_keys(config: &Config, around: &Surroundings, probe: Probe) -> Probe {
+    let Ok(Some(store)) = &around.store else {
+        return probe;
+    };
+    if probe.outcome != ProbeOutcome::Ok {
+        return probe;
+    }
+    let agreed = match keys::Own::read(config) {
+        Ok(own) => own.agree(&**store).await,
+        Err(error) => Err(error),
+    };
+    match agreed {
+        // The store is told about by a probe of its own.
+        Err(error) if error.code != ErrorCode::StoreUnavailable => Probe::problem(
+            "CHK-CFG-06",
+            Area::Directories,
+            format!("keys: {} ({})", error.message, error.code),
+            "copy the key files of the server that made the store, each with the mode 0600",
+        ),
+        _ => probe,
+    }
 }
 
 /// Whether there is a store, for what is said of the keys. Of a database that

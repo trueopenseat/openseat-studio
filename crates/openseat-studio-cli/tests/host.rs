@@ -46,7 +46,7 @@ impl Host {
         let dir = self.dir.display();
         let store = &self.store;
         let text = format!(
-            "[server]\nhost = \"studio.localhost\"\nlisten = \"127.0.0.1:0\"\ndata_dir = \"{dir}/data\"\n\
+            "[server]\nhost = \"studio.localhost\"\nlisten = \"127.0.0.1:0\"\nhealth_listen = \"127.0.0.1:0\"\ndata_dir = \"{dir}/data\"\n\
              keys_dir = \"{dir}/keys\"\n[store]\n{store}\n\
              [agent]\nunix_socket = \"{dir}/data/agent.sock\"\n\
              [content]\ndomain = \"sessions.example.net\"\n\
@@ -283,6 +283,171 @@ fn a_host_that_is_not_ready_ends_with_1() {
     assert!(!host.dir.join("data").exists(), "check makes nothing");
 }
 
+/// Asks the health listener, whose address is in the log, and gives the whole
+/// answer. None where it is closed.
+fn health(host: &Host, request: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    let log = std::fs::read_to_string(host.dir.join("log")).ok()?;
+    let line = log
+        .lines()
+        .find(|l| l.contains("the health listener answers"))?;
+    // The log has colours where nobody took them away.
+    let at = line.find("127.0.0.1:")?;
+    let address = line[at..].split(|c: char| !c.is_ascii_digit() && !".:".contains(c));
+    let mut stream = std::net::TcpStream::connect(address.into_iter().next()?).ok()?;
+    let request = format!("{request} HTTP/1.1\r\nHost: probe\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).ok()?;
+    Some(answer)
+}
+
+/// What a probe of the kind `live` or `ready` gets.
+fn probed(host: &Host, kind: &str) -> Option<u16> {
+    let answer = health(host, &format!("GET /health/{kind}"))?;
+    answer.split(' ').nth(1)?.parse().ok()
+}
+
+/// AT-ADMN-03-4: the two paths have a listener of their own, which tells
+/// nothing but the status, and the Studio listener has none of them.
+#[test]
+fn at_admn_03_4_the_health_listener_answers_two_questions() {
+    let mut host = Host::new();
+    let studio = host.serve();
+    let end = Instant::now() + Duration::from_secs(5);
+    while probed(&host, "ready") != Some(200) {
+        assert!(Instant::now() < end, "it is not ready");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for (request, status) in [
+        ("GET /health/live", 200),
+        ("HEAD /health/ready", 200),
+        ("GET /health/ready?x=1", 200),
+        ("POST /health/ready", 405),
+        ("GET /health", 404),
+        ("GET /health/live/", 404),
+        ("GET /", 404),
+        ("GET /api/v1/me", 404),
+    ] {
+        let answer = health(&host, request).unwrap();
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{request}: {answer}"
+        );
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        assert_eq!(body, "", "{request}");
+        assert!(!head.to_ascii_lowercase().contains("server:"), "{head}");
+    }
+    for path in ["live", "ready"] {
+        let mut stream = std::net::TcpStream::connect(&studio).unwrap();
+        std::io::Write::write_all(
+            &mut stream,
+            format!(
+                "GET /health/{path} HTTP/1.1\r\nHost: studio.localhost\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let mut answer = String::new();
+        std::io::Read::read_to_string(&mut stream, &mut answer).unwrap();
+        assert!(!answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        assert!(!answer.starts_with("HTTP/1.1 503 "), "{answer}");
+    }
+
+    // Its port is taken for a second server, which says so.
+    let other = Host::new();
+    let log = std::fs::read_to_string(host.dir.join("log")).unwrap();
+    let port = log.split("the health listener answers").nth(1).unwrap();
+    let port = port.split("127.0.0.1:").nth(1).unwrap();
+    let port: String = port.chars().take_while(char::is_ascii_digit).collect();
+    let file = std::fs::read_to_string(other.file()).unwrap();
+    let line = format!("health_listen = \"127.0.0.1:{port}\"");
+    let file = file.replace("health_listen = \"127.0.0.1:0\"", &line);
+    std::fs::write(other.file(), &file).unwrap();
+    let output = other.run(&["serve"]);
+    assert_eq!(status(&output), 1);
+    let said = text(&output.stderr);
+    assert!(said.contains("listener.address_in_use"), "{said}");
+    let report = other.run(&["check", "--json"]);
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    let probe = probe(&report, "CHK-CFG-04");
+    assert_eq!(probe["outcome"], "problem", "{probe}");
+    assert!(
+        probe["message"].as_str().unwrap().contains(&port),
+        "{probe}"
+    );
+
+    // Two on one port are refused before anything listens.
+    let same = file.replace(
+        "listen = \"127.0.0.1:0\"",
+        &format!("listen = \"0.0.0.0:{port}\""),
+    );
+    std::fs::write(other.file(), same).unwrap();
+    let said = text(&other.run(&["serve"]).stderr);
+    assert!(said.contains("server.health_listen"), "{said}");
+}
+
+/// Other keys than those of the store are found with one server too, and an
+/// operator who has lost them for good can say so.
+#[test]
+fn keys_of_another_store_are_refused_until_the_operator_gives_the_old_up() {
+    let mut host = Host::new();
+    host.serve();
+    let stop = |host: &mut Host| {
+        let mut server = host.server.take().unwrap();
+        let pid = rustix::process::Pid::from_child(&server);
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        server.wait().unwrap();
+    };
+    stop(&mut host);
+    let mut another = Host::new();
+    another.serve();
+    stop(&mut another);
+    let key = "keys/signing.key";
+    let old = std::fs::read(host.dir.join(key)).unwrap();
+    let new = std::fs::read(another.dir.join(key)).unwrap();
+    let place = |host: &Host, key_bytes: &[u8]| {
+        std::fs::write(host.dir.join(key), key_bytes).unwrap();
+    };
+
+    place(&host, &new);
+    let output = host.run(&["serve"]);
+    let said = text(&output.stderr);
+    assert_eq!(status(&output), 1, "{said}");
+    assert!(said.contains("config.bad_value"), "{said}");
+    assert!(said.contains("signing.key"), "{said}");
+    for key in [&old, &new] {
+        assert!(!said.contains(text(key).trim()), "a key is shown");
+    }
+    let report = host.run(&["check", "--json"]);
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    let probe = probe(&report, "CHK-CFG-06");
+    assert_eq!(probe["outcome"], "problem", "{probe}");
+    let message = probe["message"].as_str().unwrap();
+    assert!(message.contains("signing.key"), "{probe}");
+
+    // The refusal changed nothing: the old key still fits.
+    place(&host, &old);
+    host.serve();
+    stop(&mut host);
+
+    // Now for good. A wrong word opens nothing.
+    place(&host, &new);
+    let word = said.split("write the word ").nth(1).unwrap();
+    let word = word.split(' ').next().unwrap();
+    let file = host.dir.join("keys/replaced-keys");
+    std::fs::write(&file, "0123456789abcdef\n").unwrap();
+    assert_eq!(status(&host.run(&["serve"])), 1);
+    std::fs::write(&file, format!("{word}\n")).unwrap();
+    host.serve();
+    stop(&mut host);
+    // From here on the new key is the one, and the word fits no more.
+    host.serve();
+    stop(&mut host);
+    place(&host, &old);
+    assert_eq!(status(&host.run(&["serve"])), 1);
+}
+
 /// AT-ADMN-04-4: two of them beside a running server, which goes on.
 #[test]
 fn check_runs_beside_the_server() {
@@ -290,7 +455,7 @@ fn check_runs_beside_the_server() {
     let address = host.serve();
     // The configuration names the address that the server has.
     let file = std::fs::read_to_string(host.file()).unwrap();
-    std::fs::write(host.file(), file.replace("127.0.0.1:0", &address)).unwrap();
+    std::fs::write(host.file(), file.replacen("127.0.0.1:0", &address, 1)).unwrap();
     let start = || {
         host.command(&["check", "--json"])
             .stdout(Stdio::piped())

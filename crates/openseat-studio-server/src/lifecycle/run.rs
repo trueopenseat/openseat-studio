@@ -1,11 +1,11 @@
 //! The lease, and what runs while this instance holds it (RECN-02, RECN-06).
 
-use super::lease::Keeper;
+use super::lease::{Keeper, is_final};
 use super::worker::{Next, Progress};
 use super::{Lifecycle, Memory};
 use futures_util::FutureExt;
 use openseat_studio_store::model::{Lease, Retention};
-use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::error::{Error, Result};
 use openseat_studio_types::id::SessionId;
 use openseat_studio_types::launcher::LauncherEvent;
 use openseat_studio_types::session::SessionState;
@@ -58,7 +58,7 @@ impl Lifecycle {
     async fn waiting(self: &Arc<Self>) -> Result<()> {
         let begun = super::lock(&self.begun).take();
         let (keeper, mut begun) = match begun {
-            Some((keeper, lease)) => (keeper, Some(lease)),
+            Some(begun) => begun,
             None => {
                 let (parts, ttl) = (&self.parts, self.parts.config.lifecycle.lease_ttl.std());
                 let keeper = Keeper::new(parts.store.clone(), parts.clock.clone(), ttl);
@@ -73,7 +73,7 @@ impl Lifecycle {
             };
             let lease = match still {
                 Some(lease) => lease,
-                None => match keeper.take(self.ended()).await {
+                None => match keeper.take(self.ended()).await? {
                     Some(lease) => lease,
                     None => return Ok(()),
                 },
@@ -81,7 +81,7 @@ impl Lifecycle {
             let run = async {
                 // Another instance may have brought the store to another
                 // version since this one had it.
-                self.parts.store.prepare(self.now()).await?;
+                keeper.prepare().await?;
                 self.begin_run().await?;
                 self.clone().drive().await;
                 Ok(())
@@ -107,14 +107,7 @@ impl Lifecycle {
             match end {
                 End::Asked => return Ok(()),
                 End::Lost => {}
-                End::Failed(error)
-                    if matches!(
-                        error.code,
-                        ErrorCode::StoreSchemaNewer | ErrorCode::StoreMigrationFailed
-                    ) =>
-                {
-                    return Err(error);
-                }
+                End::Failed(error) if is_final(&error) => return Err(error),
                 End::Failed(error) => {
                     tracing::error!(%error, "the sessions could not be read");
                     tokio::select! {

@@ -35,7 +35,15 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0003_sharing.sql"),
         min_binary_version: None,
     },
+    Migration {
+        version: KEY_FINGERPRINT,
+        sql: include_str!("../../migrations/0004_key_fingerprint.sql"),
+        min_binary_version: None,
+    },
 ];
+
+/// The step that gave `meta` the fingerprint of the keys.
+pub(super) const KEY_FINGERPRINT: i64 = 4;
 
 /// The version of this program.
 pub(super) const PROGRAM: &str = env!("CARGO_PKG_VERSION");

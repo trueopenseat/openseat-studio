@@ -227,7 +227,7 @@ impl SqliteStore {
 
     /// Begins a change. It takes the one writer, so nothing slow happens
     /// before [`finish`]. A transaction that is dropped changes nothing.
-    pub(crate) async fn begin(&self) -> Result<Tx> {
+    async fn begin_change(&self) -> Result<Tx> {
         self.writer.begin_with("BEGIN IMMEDIATE").await.map_err(db)
     }
 

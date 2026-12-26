@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    # Once a week, with every version of Postgres.
+    - cron: "17 3 * * 1"
 
 permissions:
   contents: read
@@ -70,14 +73,18 @@ jobs:
           OPENSEAT_SKIP_BROWSER_TESTS: "1"
         run: cargo test --workspace --locked
 
-  # The store on every version of Postgres that is supported. Without a
-  # server these tests are skipped, so here a missing one is a failure.
+  # The store and several servers on it, on the oldest and the newest version
+  # of Postgres that is supported, and on every one once a week and by hand.
+  # Without a server these tests are skipped, so here a missing one is a
+  # failure.
   postgres:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        version: ["15", "16", "17", "18", "19"]
+        version: >-
+          ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && '["15", "16", "17", "18", "19"]' || '["15", "19"]') }}
     services:
       postgres:
         image: postgres:${{ matrix.version }}
@@ -100,10 +107,12 @@ jobs:
           cargo test -p openseat-studio-store --locked
           sudo apt-get update -q && sudo apt-get install -y -q libpam0g-dev
           cargo test -p openseat-studio-cli --locked --test host -- postgres::
+          cargo test -p openseat-studio-cli --locked --test several
       # The images have no TLS. This starts a server of the distribution that
       # has it, the same way as at home.
       - name: The store over TLS
-        if: matrix.version == '16'
+        # Once in each run, beside a version that every run has.
+        if: matrix.version == '15'
         run: |
           sudo apt-get install -y -q postgresql-16
           scripts/postgres-tests.sh

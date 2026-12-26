@@ -13,6 +13,8 @@
 # The name of the Studio in DNS, in lower case.
 #host = "studio.example.com"
 #listen = "0.0.0.0:8490"
+# Where a monitor asks GET /health/live and GET /health/ready over plain HTTP.
+#health_listen = "127.0.0.1:9180"
 # The port in the address bar. For addresses without a port set this and the
 # port of `listen` to 443, or this alone behind a reverse proxy on 443.
 #public_port = 8490

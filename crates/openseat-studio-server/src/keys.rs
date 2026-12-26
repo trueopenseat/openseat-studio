@@ -10,14 +10,176 @@
 //! base64, `signing.key` and `secret-<n>.key`. Its messages tell what the
 //! operator of a Hub has to do, so only the cause is taken from them.
 
+use base64::Engine;
+use hmac::{Hmac, Mac};
 use openseat_secrets::Keys;
+use openseat_studio_store::Store;
 use openseat_studio_types::config::{Config, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
-use std::io::ErrorKind;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 const KEY: &str = "server.keys_dir";
 const SIGNING: &str = "signing.key";
+
+/// The file in which an operator says that keys are lost for good.
+const REPLACED: &str = "replaced-keys";
+
+/// What tells the keys of this server from others (TOPO-02).
+///
+/// A store keeps one line: for each key file a code that is made with the key
+/// itself and with nothing secret beside it. Whoever reads the line can say
+/// whether a key that they have is the one, and learns nothing of a key that
+/// they do not have.
+pub struct Own {
+    dir: PathBuf,
+    /// The code of each key file, by the name of the file.
+    codes: BTreeMap<String, String>,
+}
+
+impl Own {
+    /// Reads the keys once more. They have to be there.
+    pub fn read(config: &Config) -> Result<Self> {
+        let dir = &config.server.keys_dir;
+        let mut codes = BTreeMap::new();
+        for file in key_files(dir)? {
+            let wrong = || {
+                let what = format!("{}: it does not hold a key.", file.display());
+                refused(ErrorCode::ConfigBadValue, what)
+            };
+            let text = openseat_secrets::read_private_file(&file, MOST_BYTES)
+                .map_err(|e| unusable(dir, &e))?
+                .ok_or_else(wrong)?;
+            let key = base64::engine::general_purpose::STANDARD
+                .decode(text.trim_ascii())
+                .map(zeroize::Zeroizing::new)
+                .map_err(|_| wrong())?;
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            codes.insert(name.clone().into_owned(), code(&key, &name));
+        }
+        Ok(Self {
+            dir: dir.clone(),
+            codes,
+        })
+    }
+
+    fn line(&self) -> String {
+        serde_json::json!(self.codes).to_string()
+    }
+
+    /// Refuses other keys than those that the store was served with. More
+    /// sealing keys than those are no others: they read everything.
+    pub async fn agree(&self, store: &dyn Store) -> Result<()> {
+        match store.key_fingerprint().await? {
+            Some(line) => self.judge(&line),
+            None => Ok(()),
+        }
+    }
+
+    /// Writes down that the store is served with these keys from now on.
+    /// Only the holder of the lease does it.
+    pub async fn record(&self, store: &dyn Store) -> Result<()> {
+        let old = store.key_fingerprint().await?;
+        if let Some(line) = &old {
+            self.judge(line)?;
+        }
+        let own = self.line();
+        if old.as_ref() == Some(&own) {
+            return Ok(());
+        }
+        if old.is_some() {
+            tracing::warn!("the store is served with other keys from now on");
+        }
+        if store.replace_key_fingerprint(old, own).await? {
+            Ok(())
+        } else {
+            // Nobody but the holder of the lease writes it.
+            Err(Error::of(ErrorCode::StoreLeaseHeld))
+        }
+    }
+
+    fn judge(&self, line: &str) -> Result<()> {
+        let theirs: BTreeMap<String, String> = serde_json::from_str(line).map_err(|_| {
+            Error::new(
+                ErrorCode::StoreUnavailable,
+                "The store holds a fingerprint of its keys that cannot be read.",
+            )
+        })?;
+        let mut missing = Vec::new();
+        let mut other = Vec::new();
+        for (name, code) in &theirs {
+            match self.codes.get(name) {
+                None => missing.push(name.as_str()),
+                Some(own) if own != code => other.push(name.as_str()),
+                Some(_) => {}
+            }
+        }
+        let known = short(line);
+        if (missing.is_empty() && other.is_empty()) || self.replaces(&known) {
+            return Ok(());
+        }
+        let dir = self.dir.display();
+        let (code, what) = if other.is_empty() {
+            (
+                ErrorCode::ConfigSecretFileMissing,
+                format!(
+                    "{dir} has no {}, with which this store was served.",
+                    missing.join(" and ")
+                ),
+            )
+        } else {
+            (
+                ErrorCode::ConfigBadValue,
+                format!(
+                    "This store was served with another {} than {dir} has.",
+                    other.join(" and ")
+                ),
+            )
+        };
+        Err(refused(
+            code,
+            format!(
+                "{what} Copy the key files of the server that made the store. If those keys are \
+                 lost for good, write the word {known} into the file {REPLACED} beside the new \
+                 ones: what the lost keys sealed is lost then, and what they signed is void."
+            ),
+        ))
+    }
+
+    /// Whether the operator has given up the keys of this fingerprint. The
+    /// word fits these alone, so the file may stay.
+    fn replaces(&self, known: &str) -> bool {
+        let mut text = String::new();
+        std::fs::File::open(self.dir.join(REPLACED))
+            .and_then(|file| file.take(MOST_BYTES).read_to_string(&mut text))
+            .is_ok_and(|_| text.split_whitespace().any(|word| word == known))
+    }
+}
+
+/// More than a file with a key or a word has.
+const MOST_BYTES: u64 = 4096;
+
+/// The code of one key. The name is in it, so that two files with one key do
+/// not show it.
+fn code(key: &[u8], name: &str) -> String {
+    // It takes a key of any length.
+    #[allow(clippy::expect_used)]
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("a key of any length");
+    mac.update(b"openseat-studio key fingerprint 1\0");
+    mac.update(name.as_bytes());
+    hex(&mac.finalize().into_bytes())
+}
+
+/// A word for a whole fingerprint that a person can copy.
+fn short(line: &str) -> String {
+    hex(&Sha256::digest(line)[..8])
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
 
 /// The keys of this installation, made if this is its first start. The
 /// directory has to be there. `store` says whether there is a store already.
@@ -327,5 +489,59 @@ mod tests {
             assert!(seen.iter().all(|s| *s == seen[0]));
             assert_eq!(place.files().len(), 2, "no other file stays");
         }
+    }
+
+    fn own(place: &Place) -> Own {
+        Own::read(&place.config()).unwrap()
+    }
+
+    /// The line tells the keys apart and has nothing of them in it.
+    #[test]
+    fn a_fingerprint_fits_its_keys_alone() {
+        let (place, other) = (Place::new(), Place::new());
+        place.open().unwrap();
+        other.open().unwrap();
+        let line = own(&place).line();
+        assert_eq!(line, own(&place).line());
+        own(&place).judge(&line).unwrap();
+        for key in place.files().values() {
+            let key = String::from_utf8_lossy(key);
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(key.trim())
+                .unwrap();
+            assert!(!line.contains(key.trim()));
+            // A plain digest would tell the key to who can guess at it.
+            for told in [hex(&bytes), hex(&Sha256::digest(&bytes))] {
+                assert!(!line.contains(&told));
+            }
+        }
+        let error = own(&other).judge(&line).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ConfigBadValue);
+        assert!(error.message.contains("secret-1.key and signing.key"));
+        let broken = own(&place).judge("no line").unwrap_err();
+        assert_eq!(broken.code, ErrorCode::StoreUnavailable);
+    }
+
+    /// One more sealing key is no other set of keys, and one less is.
+    #[test]
+    fn every_sealing_key_of_the_store_has_to_be_there() {
+        let place = Place::new();
+        place.open().unwrap();
+        let before = own(&place).line();
+        std::fs::copy(place.key("signing.key"), place.key("secret-2.key")).unwrap();
+        mode(&place.key("secret-2.key"), 0o600);
+        own(&place).judge(&before).unwrap();
+        let after = own(&place).line();
+        let codes: BTreeMap<String, String> = serde_json::from_str(&after).unwrap();
+        // One key under two names does not show.
+        assert_ne!(codes["signing.key"], codes["secret-2.key"]);
+        std::fs::remove_file(place.key("secret-2.key")).unwrap();
+        let error = own(&place).judge(&after).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ConfigSecretFileMissing);
+        assert!(error.message.contains("secret-2.key"), "{}", error.message);
+        std::fs::write(place.key(REPLACED), short(&before)).unwrap();
+        own(&place).judge(&after).unwrap_err();
+        std::fs::write(place.key(REPLACED), short(&after)).unwrap();
+        own(&place).judge(&after).unwrap();
     }
 }

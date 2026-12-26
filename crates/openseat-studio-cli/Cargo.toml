@@ -45,6 +45,10 @@ rustix = { workspace = true, features = ["thread"], optional = true }
 name = "ssh"
 required-features = ["server"]
 
+[[test]]
+name = "several"
+required-features = ["server"]
+
 [dev-dependencies]
 base64.workspace = true
 uuid.workspace = true

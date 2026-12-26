@@ -1,16 +1,19 @@
 //! `openseat-studio serve`: the start-up order, the listeners and the end.
 
+use crate::health::{self, Health};
 use crate::lifecycle::Keeper;
 use crate::listener::{self, Site};
 use crate::{App, keys, lifecycle};
 use openseat_studio_auth::Methods;
 use openseat_studio_auth::identity::{Accounts, ChildLookup};
 use openseat_studio_launch::Backends;
-use openseat_studio_store::{Address, AnyStore, PostgresStore, SqliteStore};
+use openseat_studio_store::{Address, AnyStore, PostgresStore, SqliteStore, Store};
 use openseat_studio_types::config::{Config, Log, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::id::InstallationId;
 use openseat_studio_types::names::HELPER_SOCKET;
 use openseat_studio_types::time::{Clock, SystemClock};
+use std::fs::TryLockError;
 use std::net::SocketAddr;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
@@ -40,11 +43,39 @@ pub async fn run(file: &Path) -> Result<(), Vec<Error>> {
     }
     // Asked for first, so that a stop during the start is heard.
     let stop = stop_requested().map_err(|e| vec![e])?;
+    run_with(config, stop, join).await
+}
+
+/// [`run`] for a test that has backends of its own.
+///
+/// The health listener opens before the store is read (OPS-05), so that a
+/// server that waits for another one is seen to live.
+pub async fn run_with(
+    config: Config,
+    stop: impl Future<Output = ()>,
+    join: impl FnOnce(Parts) -> Result<App>,
+) -> Result<(), Vec<Error>> {
     tokio::pin!(stop);
-    let Some((app, store)) = assemble(config, &mut stop).await? else {
+    look_at_files(&config)?;
+    let one = |e| vec![e];
+    let lock = lock(&config.server.data_dir).map_err(one)?;
+    let address = config.server.health_listen;
+    let probes = TcpListener::bind(address)
+        .await
+        .map_err(|e| one(refused("server.health_listen", address, &e)))?;
+    let address = probes.local_addr().unwrap_or(address);
+    tracing::info!(%address, "the health listener answers");
+    let health = Arc::new(Health::default());
+    // It ends with this value, however this function is left.
+    let mut aside = JoinSet::new();
+    aside.spawn(health::serve(probes, health.clone()));
+
+    let Some((mut app, store)) = assemble(config, &mut stop, join).await? else {
         tracing::info!("the server has stopped");
         return Ok(());
     };
+    app.health = health;
+    app.lock = Some(Arc::new(lock));
     let ended = drive(app, stop, None).await;
     store.close().await;
     ended.map_err(|e| vec![e])
@@ -100,13 +131,42 @@ fn more_files() {
     }
 }
 
-/// Checks what the configuration names on this host, opens the store and
-/// joins the parts. Nothing runs yet. It gives none where `stop` completes
-/// while this server waits for another one (RECN-02).
-async fn assemble(
-    config: Config,
-    stop: impl Future<Output = ()>,
-) -> Result<Option<(App, AnyStore)>, Vec<Error>> {
+/// What the store gives to the rest of the server.
+pub struct Parts {
+    /// The configuration.
+    pub config: Arc<Config>,
+    /// The store.
+    pub store: Arc<dyn Store>,
+    /// The clock.
+    pub clock: Arc<dyn Clock>,
+    /// The id of the installation.
+    pub installation: InstallationId,
+}
+
+fn join(parts: Parts) -> Result<App> {
+    let Parts {
+        config,
+        store,
+        clock,
+        installation,
+    } = parts;
+    let program = std::env::current_exe().map_err(|e| {
+        Error::new(
+            ErrorCode::InternalUnexpected,
+            format!("The path of this program is not known: {e}."),
+        )
+    })?;
+    let lookup = Arc::new(ChildLookup {
+        program,
+        timeout: config.identity.lookup_timeout.std(),
+    });
+    let accounts = Accounts::new(config.clone(), store.clone(), clock.clone(), lookup);
+    let backends = Backends::from_config(&config, installation, HELPER_SOCKET.into());
+    Ok(App::new(config, store, clock, accounts, backends))
+}
+
+/// Checks what the configuration names on this host.
+fn look_at_files(config: &Config) -> Result<(), Vec<Error>> {
     let mut wrong = Vec::new();
     for (key, dir) in [
         ("server.data_dir", &config.server.data_dir),
@@ -120,12 +180,18 @@ async fn assemble(
         wrong.extend(check_secret_file(key, file, uid).err());
     }
     if wrong.is_empty() {
-        wrong.extend(listener::tls_config(&config).err());
+        wrong.extend(listener::tls_config(config).err());
     }
-    if !wrong.is_empty() {
-        return Err(wrong);
-    }
+    if wrong.is_empty() { Ok(()) } else { Err(wrong) }
+}
 
+/// Opens the store and joins the parts. Nothing runs yet. It gives none where
+/// `stop` completes while this server waits for another one (RECN-02).
+async fn assemble(
+    config: Config,
+    stop: impl Future<Output = ()>,
+    join: impl FnOnce(Parts) -> Result<App>,
+) -> Result<Option<(App, AnyStore)>, Vec<Error>> {
     let one = |e| vec![e];
     // The keys are made before the store, which stands for them once it is
     // there. A place that cannot be looked at may have a store.
@@ -138,9 +204,12 @@ async fn assemble(
         None => config.store.path.try_exists().unwrap_or(true),
     };
     let keys = keys::open(&config, made).map_err(one)?;
+    let own = keys::Own::read(&config).map_err(one)?;
     let methods = Methods::open(&config, keys.sealer()).map_err(one)?;
     let config = Arc::new(config);
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let ttl = config.lifecycle.lease_ttl.std();
+    let keeper = |store: &AnyStore| Keeper::new(store.shared(), clock.clone(), ttl).with_keys(own);
     let (store, begun) = match database {
         None => {
             let store = SqliteStore::open(
@@ -148,14 +217,15 @@ async fn assemble(
                 config.store.busy_timeout.std(),
                 clock.now(),
             );
-            (AnyStore::Sqlite(store.await.map_err(one)?), None)
+            let store = AnyStore::Sqlite(store.await.map_err(one)?);
+            let keeper = keeper(&store);
+            (store, (keeper, None))
         }
         Some(database) => {
             let store = AnyStore::Postgres(Box::new(database));
-            let ttl = config.lifecycle.lease_ttl.std();
-            let keeper = Keeper::new(store.shared(), clock.clone(), ttl);
+            let keeper = keeper(&store);
             match keeper.begin(stop).await {
-                Ok(Some(lease)) => (store, Some((keeper, lease))),
+                Ok(Some(lease)) => (store, (keeper, Some(lease))),
                 Ok(None) => {
                     store.close().await;
                     return Ok(None);
@@ -169,23 +239,16 @@ async fn assemble(
     };
     let shared = store.shared();
     let installation = shared.installation_id().await.map_err(one)?;
-    let program = std::env::current_exe().map_err(|e| {
-        one(Error::new(
-            ErrorCode::InternalUnexpected,
-            format!("The path of this program is not known: {e}."),
-        ))
-    })?;
-    let lookup = Arc::new(ChildLookup {
-        program,
-        timeout: config.identity.lookup_timeout.std(),
-    });
-    let accounts = Accounts::new(config.clone(), shared.clone(), clock.clone(), lookup);
-    let backends = Backends::from_config(&config, installation, HELPER_SOCKET.into());
-    let mut app = App::new(config, shared, clock, accounts, backends);
+    let mut app = join(Parts {
+        config,
+        store: shared,
+        clock: clock.clone(),
+        installation,
+    })
+    .map_err(one)?;
     app.auth = app.auth.with_methods(methods);
-    if let Some((keeper, lease)) = begun {
-        app.lifecycle.go_on_with(keeper, lease);
-    }
+    let (keeper, lease) = begun;
+    app.lifecycle.go_on_with(keeper, lease);
     Ok(Some((app, store)))
 }
 
@@ -264,13 +327,16 @@ pub async fn drive(
             Err(error) => break Err(error),
         }
     };
+    // What was counted since the last time would be lost with the process.
+    // Only the holder of the lease writes, so this comes before its end.
+    if let Err(e) = app.auth.write_summaries().await {
+        tracing::error!("the summaries of refusals are not written: {e}");
+    }
     // Steps that began get a while to end, and the lease is released, so that
     // the next start does not wait for it to expire.
     app.lifecycle.shut_down().await;
-    // What was counted since the last time would be lost with the process.
-    let summed = app.auth.write_summaries().await;
     tracing::info!("the server has stopped");
-    result.and(summed)
+    result
 }
 
 /// How serving ended.
@@ -292,11 +358,9 @@ async fn serve(
     let address = app.config.server.listen;
     let socket = TcpListener::bind(address)
         .await
-        .map_err(|e| refused(address, &e))?;
+        .map_err(|e| refused("server.listen", address, &e))?;
     let address = socket.local_addr().unwrap_or(address);
-    // `check` reads the address of a running server from it. The lock ends with
-    // the process, so a file that stayed behind says nothing.
-    let _held = hold(&app.config.server.data_dir, address);
+    let _shown = Shown::new(app, address);
     let (closing, closed) = watch::channel(false);
     let site = Arc::new(Site::new(app.clone()));
     // Both run as part of this function. When it ends, their connections and
@@ -308,14 +372,24 @@ async fn serve(
     if let Some(listening) = listening.take() {
         let _ = listening.send(address);
     }
+    // The listeners are open, so a probe may send work from here on.
+    let serving = app.health.serving(app.store.clone());
     tokio::select! {
         // The agent socket is there before the first request is read.
         biased;
         ended = &mut agents => return Err(ended.err().unwrap_or_else(|| ended_early(None))),
-        () = until(active, false) => return Ok(End::Lost),
+        () = until(active, false) => {
+            drop(serving);
+            // The sockets are tasks of their own, and would hear of the end
+            // of their agent only with their next ping.
+            app.proxy.restart_sockets();
+            return Ok(End::Lost);
+        }
         () = stop => {}
         () = &mut accepting => return Err(ended_early(None)),
     }
+    // First of all, so that nothing is sent here any more (TOPO-04).
+    drop(serving);
     tracing::info!("the server was asked to stop");
     // No new connection, and the sockets of the sessions are closed; requests
     // that are open may end, but for the answers without an end, which are
@@ -356,7 +430,7 @@ fn ended_early(ended: Option<std::result::Result<Result<()>, tokio::task::JoinEr
     }
 }
 
-fn refused(address: SocketAddr, cause: &std::io::Error) -> Error {
+fn refused(key: &str, address: SocketAddr, cause: &std::io::Error) -> Error {
     let code = match cause.kind() {
         std::io::ErrorKind::AddrInUse => ErrorCode::ListenerAddressInUse,
         _ => ErrorCode::ConfigBadValue,
@@ -365,26 +439,68 @@ fn refused(address: SocketAddr, cause: &std::io::Error) -> Error {
         code,
         format!("The server cannot listen on {address}: {cause}."),
     )
-    .with("key", "server.listen")
+    .with("key", key)
 }
 
-/// Writes the address into `serve.lock` and keeps the file locked.
-fn hold(dir: &Path, address: SocketAddr) -> Option<std::fs::File> {
-    use std::io::Write;
+/// Takes the lock on the data directory, which one server uses (DL-058).
+fn lock(dir: &Path) -> Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let held = || {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(dir.join("serve.lock"))?;
-        file.try_lock()?;
-        file.set_len(0)?;
-        writeln!(file, "{address}")?;
-        Ok::<_, std::io::Error>(file)
+    let unusable = |e: std::io::Error| {
+        Error::new(
+            ErrorCode::ConfigBadValue,
+            format!("serve.lock in {} cannot be used: {e}.", dir.display()),
+        )
+        .with("key", "server.data_dir")
     };
-    held()
-        .inspect_err(|e| tracing::warn!("serve.lock cannot be written: {e}"))
-        .ok()
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(dir.join("serve.lock"))
+        .map_err(unusable)?;
+    match file.try_lock() {
+        Ok(()) => {
+            // The address of the server before this one.
+            file.set_len(0).map_err(unusable)?;
+            Ok(file)
+        }
+        Err(TryLockError::WouldBlock) => Err(Error::of(ErrorCode::ServerAlreadyRunning)),
+        Err(TryLockError::Error(e)) => Err(unusable(e)),
+    }
+}
+
+/// The address in the lock file, from which `check` learns where a running
+/// server listens. The lock ends with the process, so a file that stayed
+/// behind says nothing.
+struct Shown(Option<Arc<std::fs::File>>);
+
+impl Shown {
+    fn new(app: &App, address: SocketAddr) -> Self {
+        // Without a lock of the start this is the server of a test.
+        let file = app
+            .lock
+            .clone()
+            .or_else(|| lock(&app.config.server.data_dir).ok().map(Arc::new));
+        let shown = Self(file);
+        shown.write(&format!("{address}\n"));
+        shown
+    }
+
+    fn write(&self, text: &str) {
+        use std::os::unix::fs::FileExt;
+        if let Some(file) = &self.0
+            && let Err(e) = file
+                .set_len(0)
+                .and_then(|()| file.write_all_at(text.as_bytes(), 0))
+        {
+            tracing::warn!("serve.lock cannot be written: {e}");
+        }
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        self.write("");
+    }
 }

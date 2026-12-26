@@ -2228,6 +2228,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-util",
+ "hmac 0.12.1",
  "http",
  "http-body-util",
  "hyper",
@@ -2257,6 +2258,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

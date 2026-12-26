@@ -374,7 +374,13 @@ impl Core {
             }
             // Another audience can admit where the first has ended, and then
             // the end is another one.
-            match self.stands(&grant).await {
+            let judged = tokio::select! {
+                judged = self.stands(&grant) => judged,
+                // The store may not answer for long, which is why the server
+                // closes its sockets.
+                () = place.restarted() => return End::Restart,
+            };
+            match judged {
                 Some(end) => grant.expires_at = end,
                 None => return End::Revoked,
             }

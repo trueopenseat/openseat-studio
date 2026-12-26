@@ -87,6 +87,8 @@ pub struct Ssh {
 pub struct Server {
     pub host: String,
     pub listen: SocketAddr,
+    /// Where a probe asks whether the server lives and is ready.
+    pub health_listen: SocketAddr,
     pub public_port: u16,
     pub tls: Option<Tls>,
     pub trusted_proxies: Vec<IpAddr>,
@@ -507,9 +509,21 @@ fn tls(d: &mut Document<'_>, section: &str) -> Option<Tls> {
 
 fn server(d: &mut Document<'_>) -> Server {
     let any = SocketAddr::from(([0, 0, 0, 0], names::DEFAULT_PORT));
+    let listen = d.parsed("server.listen").unwrap_or(any);
+    let probes = SocketAddr::from(([127, 0, 0, 1], names::DEFAULT_HEALTH_PORT));
+    let health_listen = d.parsed("server.health_listen").unwrap_or(probes);
+    // With port 0 the kernel gives each its own.
+    if listen.port() == health_listen.port() && listen.port() != 0 {
+        d.refuse(
+            ErrorCode::ConfigBadValue,
+            "server.health_listen",
+            "needs another port than server.listen",
+        );
+    }
     Server {
         host: d.text("server.host"),
-        listen: d.parsed("server.listen").unwrap_or(any),
+        listen,
+        health_listen,
         public_port: u16::try_from(d.number("server.public_port")).unwrap_or(names::DEFAULT_PORT),
         tls: tls(d, "server"),
         trusted_proxies: d

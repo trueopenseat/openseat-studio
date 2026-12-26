@@ -121,9 +121,13 @@ impl Live {
 
     /// Admits no socket from now on and tells the open ones to close.
     pub(crate) fn begin_drain(&self) {
-        let mut inner = self.inner();
-        inner.draining = true;
-        for entry in inner.entries.values().filter(|e| e.socket) {
+        self.inner().draining = true;
+        self.restart_sockets();
+    }
+
+    /// Tells the open sockets to close, for a client that comes again.
+    pub(crate) fn restart_sockets(&self) {
+        for entry in self.inner().entries.values().filter(|e| e.socket) {
             entry.bell.restart.store(true, Ordering::SeqCst);
             entry.bell.ring.notify_one();
         }
@@ -147,6 +151,32 @@ impl Place {
     pub(crate) async fn rung(&self) -> bool {
         self.bell.ring.notified().await;
         self.bell.restart.load(Ordering::SeqCst)
+    }
+
+    /// Waits until the connection must close because the Studio stops. Any
+    /// other ring is left for [`Self::rung`].
+    pub(crate) async fn restarted(&self) {
+        let mut other = Kept {
+            bell: &self.bell,
+            rung: false,
+        };
+        while !self.rung().await {
+            other.rung = true;
+        }
+    }
+}
+
+/// A ring that was heard and not acted on. It rings again at the end.
+struct Kept<'a> {
+    bell: &'a Bell,
+    rung: bool,
+}
+
+impl Drop for Kept<'_> {
+    fn drop(&mut self) {
+        if self.rung {
+            self.bell.ring.notify_one();
+        }
     }
 }
 
@@ -187,6 +217,30 @@ mod tests {
             assert_eq!(place.rung().now_or_never(), None);
         }
         assert_eq!(elsewhere.rung().now_or_never(), None);
+    }
+
+    #[tokio::test]
+    async fn a_ring_during_a_judgement_is_kept_for_the_next() {
+        let live = Arc::new(Live::default());
+        let mine = parties();
+        let place = live.enter(mine, true).unwrap();
+        live.changed(Changed::Session(mine.session));
+        assert_eq!(place.restarted().now_or_never(), None);
+        assert_eq!(place.rung().now_or_never(), Some(false));
+        assert_eq!(place.rung().now_or_never(), None);
+        live.restart_sockets();
+        assert_eq!(place.restarted().now_or_never(), Some(()));
+    }
+
+    #[tokio::test]
+    async fn a_restart_closes_the_sockets_and_admits_others() {
+        let live = Arc::new(Live::default());
+        let socket = live.enter(parties(), true).unwrap();
+        live.restart_sockets();
+        assert_eq!(socket.rung().now_or_never(), Some(true));
+        assert!(!live.is_draining());
+        let next = live.enter(parties(), true).unwrap();
+        assert_eq!(next.rung().now_or_never(), None);
     }
 
     #[tokio::test]

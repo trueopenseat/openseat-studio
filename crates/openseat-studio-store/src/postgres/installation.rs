@@ -64,6 +64,24 @@ impl Installation for PostgresStore {
         })
     }
 
+    fn key_fingerprint(&self) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async move {
+            if self.found().await?.schema {
+                self.read_key_fingerprint().await
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
+    fn replace_key_fingerprint(
+        &self,
+        old: Option<String>,
+        new: String,
+    ) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(self.write_key_fingerprint(old, new))
+    }
+
     /// It waits for the change that is under way, so a holder that has lost
     /// the lease has changed nothing after this.
     fn take_lease(
@@ -88,7 +106,7 @@ impl Installation for PostgresStore {
                 }
                 return self.make(holder, ttl, now).await;
             }
-            let mut tx = self.begin().await?;
+            let mut tx = self.begin_change().await?;
             let row = sqlx::query(TAKE)
                 .bind(holder.to_string())
                 .bind(millis(ttl))
@@ -108,7 +126,7 @@ impl Installation for PostgresStore {
         _now: Timestamp,
     ) -> BoxFuture<'_, Result<Option<Lease>>> {
         Box::pin(self.lease_step(async move {
-            let mut tx = self.begin().await?;
+            let mut tx = self.begin_change().await?;
             let row = sqlx::query(TAKE_STILL)
                 .bind(holder.to_string())
                 .bind(millis(ttl))
@@ -172,7 +190,7 @@ impl PostgresStore {
         ttl: Duration,
         now: Timestamp,
     ) -> Result<Option<Lease>> {
-        let mut tx = self.begin().await?;
+        let mut tx = self.begin_change().await?;
         tx.execute("SET LOCAL statement_timeout TO 0")
             .await
             .map_err(db)?;
