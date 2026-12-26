@@ -256,7 +256,7 @@ fi
 if [ -z "$from" ]; then
     step "the ports"
     since=$(date '+%F %T')
-    if ! python3 -I "$here/ports.py" $tls/ca.pem; then
+    if ! KIND=$kind python3 -I "$here/ports.py" $tls/ca.pem; then
         journalctl -u $service -u 'openseat-studio-s-*' --since "$since" -o cat -n 80 >&2
         fail "the ports"
     fi
