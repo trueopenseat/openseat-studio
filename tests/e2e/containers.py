@@ -307,7 +307,8 @@ def ranges():
         (ben.replace(BEN.pw_name, ANA.pw_name), BEN.pw_name),
         (f"{ANA.pw_name}:0:65536", "uid 0"),
         (f"{ANA.pw_name}:{ANA.pw_uid}:65536", str(ANA.pw_uid)),
-        (f"{ANA.pw_name}:{65534 - 100}:65536", "65534"),
+        # Two entries, for some hosts have somebody's range from 65536 on.
+        (f"{ANA.pw_name}:{65534 - 100}:101\n{ANA.pw_name}:900000000:65536", "65534"),
     ):
         with with_line("uid", line):
             Session(ANA).refused("identity.subid_missing", '"uid"', word)
