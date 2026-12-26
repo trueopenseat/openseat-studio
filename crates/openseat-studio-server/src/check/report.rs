@@ -28,6 +28,7 @@ pub enum Area {
     Host,
     Backends,
     Content,
+    Sharing,
     SessionTypes,
     Operations,
 }
@@ -47,6 +48,7 @@ impl Area {
             Self::Host => "host",
             Self::Backends => "backends",
             Self::Content => "content",
+            Self::Sharing => "sharing",
             Self::SessionTypes => "session types",
             Self::Operations => "operations",
         }

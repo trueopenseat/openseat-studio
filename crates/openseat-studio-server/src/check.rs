@@ -12,6 +12,7 @@ mod pam;
 mod report;
 mod runtime;
 mod settings;
+mod shares;
 
 pub use host::WrongPeer;
 pub use report::Report;
@@ -210,6 +211,7 @@ fn unusable(options: &Options, errors: &[Error]) -> Report {
     probe.lines = lines;
     let mut probes = vec![probe];
     probes.extend(settings::sign_in_problems(errors));
+    probes.extend(shares::problems(errors));
     Report {
         probes,
         external_not_run: Vec::new(),
@@ -229,6 +231,7 @@ async fn examine(config: &Arc<Config>, around: &Surroundings, external: bool) ->
     host::probes(config, around, &mut probes).await;
     let backends = backends::probes(config, around, external, &mut probes).await;
     content::probes(config, around, external, &mut probes).await;
+    shares::probes(config, around, &mut probes).await;
     let mut external_not_run = Vec::new();
     if !external {
         external_not_run.extend(["CHK-LIFE-03", "CHK-LIFE-04"]);

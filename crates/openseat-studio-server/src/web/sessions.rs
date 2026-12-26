@@ -387,9 +387,16 @@ fn detail_body(d: &Detail<'_>) -> Html {
         handle = fact("Name", code(s.handle.as_str())),
     );
     let name = name_of(s, &title);
+    let ports = (s.state == SessionState::Running).then(|| {
+        html!(
+            r#"<a class="btn" href="/sessions/{id}/ports">Ports</a>"#,
+            id = s.id.to_string()
+        )
+    });
     let actions = own.then(|| {
         html!(
-            r#"<div class="actions">{a}</div>"#,
+            r#"<div class="actions">{ports}{a}</div>"#,
+            ports = ports,
             a = actions(s, &name, d.csrf)
         )
     });

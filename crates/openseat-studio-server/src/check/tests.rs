@@ -7,6 +7,7 @@ use openseat_studio_launch::fake::FakeHost;
 use openseat_studio_launch::{Established, ProbeOutcome, ProbeReason, ProbeResult, Protection};
 use openseat_studio_store::repo::Sessions;
 use openseat_studio_types::helper::{HostFacts, Operation, Pong, Request, encode_reply};
+use openseat_studio_types::id::{SessionId, UserId};
 use openseat_studio_types::identity::{LookupAnswer, Resolution};
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::time::FakeClock;
@@ -1340,4 +1341,143 @@ async fn the_pam_service_file_is_looked_at() {
         .report(OPEN_CONTENT, &more.replace(", \"pam\"", ""))
         .await;
     assert_eq!(report.outcome("CHK-SIGN-10"), Ok);
+}
+
+/// AT-PORT-06-6: how far sharing goes is told in words, and a problem of the
+/// file has its probe.
+#[tokio::test]
+async fn at_port_06_6_the_ceiling_is_told_as_it_stands() {
+    let host = Host::new().await;
+    for (more, line) in [
+        ("", "default owner, 0 group ceilings, public links off"),
+        (
+            "default_ceiling = \"off\"\ngroup_ceilings = [\"lab=off\"]",
+            "off for everybody, sharing is switched off",
+        ),
+        (
+            "group_ceilings = [\"dev=public_link\", \"lab=off\"]",
+            "default owner, 2 group ceilings, public links for dev, sharing off for lab",
+        ),
+        (
+            "default_ceiling = \"public_link\"",
+            "default public_link, 0 group ceilings, public links for everybody",
+        ),
+    ] {
+        let report = host
+            .report(OPEN_CONTENT, &format!("[sharing]\n{more}"))
+            .await;
+        let told = report.message("CHK-SHAR-01");
+        assert!(told.contains(line), "{told}");
+        assert_eq!(
+            report.message("CHK-SHAR-02"),
+            "public links: default expiry 24h, maximum 7d, rate 600 per link and 300 per source each minute"
+        );
+        // Before the first start there is no store and no grant.
+        let probe = report.probe("CHK-SHAR-06");
+        assert_eq!(probe.outcome, ProbeOutcome::NotAttempted);
+        assert!(!probe.counts_as_problem());
+    }
+    let long = "[sharing]\npublic_link_max_expiry = \"31d\"";
+    let report = host.report(OPEN_CONTENT, long).await;
+    assert_eq!(report.outcome("CHK-SHAR-02"), ProbeOutcome::Warning);
+    assert!(report.message("CHK-SHAR-02").contains("maximum 31d"));
+
+    let file = host.dir.join("studio.toml");
+    std::fs::write(
+        &file,
+        "[sharing]\ngroup_ceilings = [\"dev=named\", \"dev=off\"]\npublic_link_default_expiry = \"8d\"\n",
+    )
+    .unwrap();
+    let report = run(Options {
+        config: file,
+        probe_external: false,
+        wrong_peer: None,
+    })
+    .await;
+    for (id, part) in [("CHK-SHAR-01", "\"dev\" twice"), ("CHK-SHAR-02", "above")] {
+        assert_eq!(report.outcome(id), ProbeOutcome::Problem);
+        let told = report.message(id);
+        assert!(
+            told.contains(part) && told.contains("config.bad_value"),
+            "{told}"
+        );
+    }
+}
+
+/// AT-PORT-06-6: a share above a ceiling that came down is named, and a store
+/// that cannot be read is no pass.
+#[tokio::test]
+async fn at_port_06_6_the_standing_shares_are_held_against_the_ceiling() {
+    let mut host = Host::new().await;
+    let config = host.config(OPEN_CONTENT, "");
+    crate::keys::open(&config).unwrap();
+    let now = host.around.clock.now();
+    let wait = std::time::Duration::from_secs(1);
+    let store = SqliteStore::open(&config.store.path, wait, now).await;
+    let store = store.unwrap();
+    host.around.store = Ok(Some(Arc::new(store.clone())));
+    let (user, session) = (UserId::new(), SessionId::new());
+    let spec = json!({
+        "owner": user, "session_type": "terminal",
+        "environment": {"kind": "preset", "name": "host-python"}, "resource_profile": "small",
+        "backend": "local", "identity_source": "host", "home": {"kind": "user"},
+    });
+    let (at, soon) = (now.millis(), now.millis() + 5000);
+    let grant = |port: u16, audience: &str, end: String| {
+        format!(
+            "INSERT INTO port_grants (id, session_id, generation, port, audience, principals,
+                 expires_at, state, created_at, credential_hash)
+             VALUES ('{}', '{session}', 1, {port}, '{audience}', '[]', {end}, 'live', {at}, {});",
+            openseat_studio_types::id::PortGrantId::new(),
+            if audience == "public_link" {
+                format!("'{}'", "0".repeat(64))
+            } else {
+                "NULL".to_owned()
+            },
+        )
+    };
+    let sql = format!(
+        "INSERT INTO users (id, name, external_groups, created_at, row_version)
+         VALUES ('{user}', 'ana', '[\"dev\"]', {at}, 1);
+         INSERT INTO sessions (id, owner_id, spec, backend, handle, state, state_reason,
+             generation, intent, intent_attempts, created_at, state_changed_at, row_version)
+         VALUES ('{session}', '{user}', '{spec}', 'local', 'abcdefgh234567ab', 'running',
+             '{{\"code\":\"ready\",\"detail\":\"\"}}', 1, 'none', 0, {at}, {at}, 1); {} {} {}",
+        grant(8080, "signed_in", "NULL".to_owned()),
+        grant(9090, "signed_in", soon.to_string()),
+        grant(9091, "public_link", soon.to_string()),
+    );
+    store.seed(Box::leak(sql.into())).await.unwrap();
+    let all = "[sharing]\ndefault_ceiling = \"public_link\"";
+    let report = host.report(OPEN_CONTENT, all).await;
+    assert_eq!(
+        report.outcome("CHK-SHAR-06"),
+        ProbeOutcome::Ok,
+        "{}",
+        report.message("CHK-SHAR-06")
+    );
+    assert_eq!(
+        report.message("CHK-SHAR-06"),
+        "sharing grants: 3 live, all within the ceiling"
+    );
+    // The group of the owner counts.
+    let less = format!("{all}\ngroup_ceilings = [\"dev=named\"]");
+    let report = host.report(OPEN_CONTENT, &less).await;
+    assert_eq!(report.outcome("CHK-SHAR-06"), ProbeOutcome::Warning);
+    let told = report.message("CHK-SHAR-06");
+    let place = format!("port 8080 of the session {session} is above the ceiling named");
+    assert!(told.contains(&place), "{told}");
+    host.around.clock = Arc::new(FakeClock::at(now.plus(Duration::from_secs(9))));
+    let report = host.report(OPEN_CONTENT, all).await;
+    let told = report.message("CHK-SHAR-06");
+    assert!(told.contains("1 live, 1 of no use"), "{told}");
+    let place = format!("the public link to port 9091 of the session {session} has expired");
+    assert!(told.contains(&place), "{told}");
+
+    store.close().await;
+    host.around.store = Err(Error::of(ErrorCode::StoreUnavailable));
+    let report = host.report(OPEN_CONTENT, all).await;
+    let probe = report.probe("CHK-SHAR-06");
+    assert_eq!(probe.outcome, ProbeOutcome::NotAttempted);
+    assert!(probe.counts_as_problem(), "never a pass");
 }

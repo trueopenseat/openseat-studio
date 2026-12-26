@@ -16,7 +16,8 @@ use openseat_studio_agent::channel::{
 use openseat_studio_auth::{By, NewUser};
 use openseat_studio_store::model::Page;
 use openseat_studio_types::agent::{
-    ActivityReport, AgentFrame, Hello, ReadyReport, Seq, ServerFrame, StreamOpen, StreamResult,
+    ActivityReport, AgentFrame, Hello, ListenerRole, PortListener, PortsReport, ReadyReport, Seq,
+    ServerFrame, StreamOpen, StreamResult, StreamTarget,
 };
 use openseat_studio_types::audit::AuditEvent;
 use openseat_studio_types::config::Config;
@@ -251,6 +252,57 @@ async fn at_intf_01_the_account_and_a_long_list() {
     assert_eq!((status, &me["name"]), (200, &json!("ana")));
     let (status, answer) = poll(&studio, &refused).await;
     assert_eq!((status, &answer["error"]), (400, &json!("access_denied")));
+    studio.stop().await;
+}
+
+/// AT-INTF-02-1 to -4, AT-PORT-03-1, AT-PORT-05-2 and AT-PORT-05-4 in a
+/// browser: the page of the ports, a share with a person, a public link and
+/// its visitor, and the end of both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn at_intf_02_ports_are_shared_and_visited() {
+    if skipped() {
+        return;
+    }
+    let studio = studio(|config| {
+        config.sharing.default_ceiling = openseat_studio_types::sharing::Ceiling::PublicLink;
+    })
+    .await;
+    studio.person("ana", false).await;
+    studio.person("bob", false).await;
+    studio.person("adm", true).await;
+    studio.account("ana", Some(uid()));
+    let input = json!({"name": "ana", "password": "a good password"});
+    // An hour passes once the link is over, and with it the other share.
+    let time = async {
+        while studio.events(&["port.unshared"]).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        studio.time.advance(Duration::from_secs(3600));
+        std::future::pending::<Infallible>().await
+    };
+    let beside = async {
+        tokio::select! {
+            never = agents(&studio, stand_in) => never,
+            never = time => never,
+        }
+    };
+    browse(&studio, "ports.cjs", input, beside).await;
+    let events = studio.events(&["port.shared", "port.unshared"]).await;
+    let told: Vec<_> = events
+        .iter()
+        .map(|e| (e.kind.as_str(), e.reason.as_deref()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("port.shared", Some("sharing.principal_unknown")),
+            ("port.shared", None),
+            ("port.shared", None),
+            ("port.unshared", None),
+            ("port.unshared", Some("sharing.grant_expired")),
+        ]
+    );
+    assert_eq!(studio.events(&["public_link.exchanged"]).await.len(), 1);
     studio.stop().await;
 }
 
@@ -578,9 +630,7 @@ async fn an_agent() {
             Ok(ServerFrame::HeartbeatAck(_)) | Ok(ServerFrame::RotateCredential(_)) => {}
             Ok(ServerFrame::Stop(_) | ServerFrame::Close(_)) | Err(_) => return,
         }
-        let beat = AgentFrame::Heartbeat(Seq { seq: seq + 1 });
         if seq > 0 {
-            seq += 1;
             tokio::time::sleep(Duration::from_secs(1)).await;
             // It rests.
             seq += 1;
@@ -597,7 +647,17 @@ async fn an_agent() {
             if write_control(&mut control, &rests).await.is_err() {
                 return;
             }
+            seq += 1;
+            let ports = AgentFrame::Ports(PortsReport {
+                seq,
+                listeners: listeners(),
+            });
+            if write_control(&mut control, &ports).await.is_err() {
+                return;
+            }
             // The session may have ended in this second.
+            seq += 1;
+            let beat = AgentFrame::Heartbeat(Seq { seq });
             if write_control(&mut control, &beat).await.is_err() {
                 return;
             }
@@ -605,11 +665,30 @@ async fn an_agent() {
     }
 }
 
-/// A product with one page, which says what it was asked for.
+/// What listens in the session of the stand-in.
+fn listeners() -> Vec<PortListener> {
+    let program = |port| PortListener::Tcp {
+        address: "127.0.0.1".parse().unwrap(),
+        port,
+        role: ListenerRole::Program,
+    };
+    let product = PortListener::Unix {
+        path: "/run/session/product.sock".into(),
+        role: ListenerRole::Product,
+    };
+    vec![program(8080), program(9090), product]
+}
+
+/// A product with one page, which says what it was asked for. A program on a
+/// port has the same page under another name.
 async fn product(mut inbound: Inbound) {
     while let Some(mut stream) = inbound.recv().await {
         tokio::spawn(async move {
-            StreamOpen::decode(&read_body(&mut stream).await.unwrap()).unwrap();
+            let open = StreamOpen::decode(&read_body(&mut stream).await.unwrap()).unwrap();
+            let name = match open.target {
+                StreamTarget::Tcp { port, .. } => format!("The program on {port}"),
+                _ => "The product".to_owned(),
+            };
             let ok = StreamResult::OPEN.encode(VERSION).unwrap();
             write_all(&mut stream, &ok).await.unwrap();
             let mut asked = Vec::new();
@@ -623,7 +702,7 @@ async fn product(mut inbound: Inbound) {
             let path = asked.split(' ').nth(1).unwrap().replace('&', "&amp;");
             let page = format!(
                 "<!doctype html><title>Product</title><link rel=icon href=data:,>\
-                 <h1>The product</h1><p id=path>{path}</p>"
+                 <h1>{name}</h1><p id=path>{path}</p>"
             );
             let answer = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\

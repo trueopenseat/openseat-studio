@@ -194,7 +194,7 @@ fn create_form(me: &Me, csrf: &str, default: Duration, max: Duration) -> Html {
     ))
 }
 
-fn life_in_words(life: Duration) -> String {
+pub fn life_in_words(life: Duration) -> String {
     const HOUR: u64 = 3_600_000;
     let millis = life.millis();
     let (count, unit) = if millis.is_multiple_of(24 * HOUR) {

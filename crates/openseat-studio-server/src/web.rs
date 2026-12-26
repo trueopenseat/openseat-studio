@@ -11,6 +11,7 @@ mod html;
 mod launch;
 mod open;
 mod page;
+mod ports;
 mod provider;
 mod proxied;
 mod refusals;
@@ -60,6 +61,7 @@ pub fn site(app: App, api: Router) -> Router {
         .route("/", get(sessions::home))
         .route("/launch", get(launch::launch))
         .route("/sessions/{id}", get(sessions::detail))
+        .route("/sessions/{id}/ports", get(ports::ports))
         .route("/open", get(open::open))
         .route("/tokens", get(tokens::tokens))
         .route("/errors/{code}", get(refusals::explained))

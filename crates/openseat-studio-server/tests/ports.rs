@@ -123,6 +123,33 @@ impl World {
         self.jar(who).go(&self.studio, url).await
     }
 
+    /// A page of the session, for its owner.
+    async fn page(&self, rest: &str) -> String {
+        let (id, cookie) = (self.session.id, &self.ana.cookie);
+        let get = format!(
+            "GET /sessions/{id}{rest} HTTP/1.1\r\nHost: studio.example.org\r\nConnection: close\r\n\
+             X-Forwarded-Proto: https\r\nAccept: text/html\r\nCookie: {cookie}\r\n\r\n"
+        );
+        self.studio.raw(&get).await
+    }
+
+    /// The form of the page.
+    async fn send(&self, port: u16, csrf: &str, members: &str) -> String {
+        let (path, cookie) = (
+            self.session.path(&format!("/ports/{port}/grants")),
+            &self.ana.cookie,
+        );
+        let form = format!("_csrf={csrf}&{members}");
+        let post = format!(
+            "POST {path} HTTP/1.1\r\nHost: studio.example.org\r\nConnection: close\r\n\
+             X-Forwarded-Proto: https\r\nOrigin: https://studio.example.org\r\nAccept: text/html\r\n\
+             Cookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\n\
+             Content-Length: {}\r\n\r\n{form}",
+            form.len()
+        );
+        self.studio.raw(&post).await
+    }
+
     async fn groups(&self, who: &Person, groups: &[&str]) {
         let sql = format!(
             "UPDATE users SET external_groups = '{}' WHERE id = '{}'",
@@ -802,5 +829,74 @@ async fn a_share_has_a_shape() {
     ] {
         w.refused(8080, body, 400, "request.invalid").await;
     }
+    w.studio.stop().await;
+}
+
+/// AT-INTF-02-2: what the API refuses, the form of the page is refused too,
+/// by the same code. The page offers no audience above the ceiling.
+#[tokio::test]
+async fn at_intf_02_2_the_page_has_no_rule_of_its_own() {
+    let w = World::with(|config| {
+        config.sharing.default_ceiling = Ceiling::Named;
+        config.sharing.max_grants_per_session = 1;
+    })
+    .await;
+    let page = w.page("/ports?share=8080").await;
+    assert!(page.starts_with("HTTP/1.1 200 "), "{page}");
+    assert!(page.contains("People and groups"), "{page}");
+    for wider in ["Public link", "Everybody here", "public_link", "signed_in"] {
+        assert!(!page.contains(wider), "{wider}");
+    }
+    let csrf = page.split("name=\"_csrf\" value=\"").nth(1).unwrap();
+    let csrf = csrf.split('"').next().unwrap().to_owned();
+    let refused = async |port: u16, members: &str, status: &str, code: &str| {
+        let answer = w.send(port, &csrf, members).await;
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{answer}"
+        );
+        assert!(
+            answer.contains(&format!("/errors/{code}")),
+            "{code}: {answer}"
+        );
+    };
+    let bob = "audience=named&principals=bob%0D%0A";
+    let link = "audience=public_link&expires_in=1h";
+    let nobody = "audience=named&principals=nobody-here";
+    refused(7001, bob, "422", "sharing.not_shareable").await;
+    refused(8080, link, "403", "sharing.audience_not_allowed").await;
+    refused(8080, nobody, "422", "sharing.principal_unknown").await;
+    assert!(w.grants().await.is_empty());
+    let answer = w.send(9090, &csrf, bob).await;
+    assert!(answer.starts_with("HTTP/1.1 303 "), "{answer}");
+    let to = format!("location: /sessions/{}/ports\r\n", w.session.id);
+    assert!(answer.contains(&to), "{answer}");
+    refused(8080, bob, "429", "sharing.grant_limit_reached").await;
+    assert_eq!(w.grants().await.len(), 1);
+    // A form that no page of this sign-in made.
+    let answer = w.send(8080, "0", bob).await;
+    assert!(answer.contains("request.csrf_refused"), "{answer}");
+    // An address that was typed is judged as well.
+    let page = w.page("/ports?share=8080&audience=public_link").await;
+    assert!(page.contains("sharing.audience_not_allowed"), "{page}");
+    w.studio.stop().await;
+
+    let w = World::with(|config| config.content.level = Level::Path).await;
+    let page = w.page("/ports").await;
+    assert!(page.contains("/errors/proxy.ladder_refused"), "{page}");
+    assert!(!page.contains("?share="), "{page}");
+    w.studio.stop().await;
+}
+
+/// The page of a session that has no list says why, and has no form.
+#[tokio::test]
+async fn the_page_of_a_session_that_rests_says_so() {
+    let w = World::new().await;
+    let stop = w.session.path("/stop");
+    w.studio.ask(browser(&w.ana, "POST", &stop)).await;
+    let page = w.page("/ports").await;
+    assert!(page.starts_with("HTTP/1.1 200 "), "{page}");
+    assert!(page.contains("No list of ports now"), "{page}");
+    assert!(!page.contains("?share="), "{page}");
     w.studio.stop().await;
 }

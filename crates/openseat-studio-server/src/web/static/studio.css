@@ -79,11 +79,16 @@ button svg, .btn svg { width: 16px; height: 16px; }
 .btn.wide, button.wide { width: 100%; min-height: 42px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0 0; }
 form.act { display: inline-flex; }
-input, select { font: inherit; color: var(--os-app-ink); }
+input, select, textarea { font: inherit; color: var(--os-app-ink); }
 input:not([type="checkbox"]):not([type="radio"]), select {
   display: block; width: min(100%, 26rem); background: var(--os-app-card); border: 1px solid var(--os-app-edge); border-radius: 9px;
   min-height: 40px; padding: 0 12px; font-size: 16px;
 }
+textarea {
+  display: block; width: min(100%, 26rem); background: var(--os-app-card); border: 1px solid var(--os-app-edge); border-radius: 9px;
+  padding: 9px 12px; font-size: 16px; resize: vertical;
+}
+textarea:focus { border-color: var(--os-accent); }
 .one input:not([type="checkbox"]):not([type="radio"]) { width: 100%; }
 input:not([type="checkbox"]):not([type="radio"]):focus, select:focus { border-color: var(--os-accent); }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--os-accent); width: 17px; height: 17px; margin: 2px 0 0; flex: none; }
@@ -126,6 +131,14 @@ legend { font-weight: 620; padding: 0; margin-bottom: 8px; }
 .row .acts :is(button, .btn) { min-height: 34px; padding: 0 11px; font-size: 14px; }
 .li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 12px 18px; border-top: 1px solid var(--os-app-line); }
 .li > .x { flex: 1 1 14rem; }
+.ports > ul > .li:first-child { border-top: 0; }
+.ports h2 { font-size: 16px; overflow-wrap: anywhere; }
+.li .acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.shares { flex: 1 0 100%; margin: 6px 0 0; padding: 0 0 0 14px; border-left: 2px solid var(--os-app-line2); }
+.shares li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 6px 0; }
+.shares .x { flex: 1 1 14rem; }
+.seg + .panel { margin-top: 14px; max-width: 46rem; }
+.seg + .panel p { margin: 0 0 10px; }
 .presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); gap: 16px; }
 .preset { padding: 18px; margin: 0 !important; display: flex; flex-direction: column; gap: 12px; }
 .preset .actions { margin-top: auto; }

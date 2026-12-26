@@ -213,6 +213,20 @@
 #max_message = "4MiB"
 #log_ring_bytes = "4MiB"
 
+# Who may open a port of a session beside its owner. The owner shares it, up
+# to this ceiling: "off", "owner", "named" (people and groups), "signed_in" or
+# "public_link" (anyone with the link, without an account).
+#[sharing]
+#default_ceiling = "owner"
+# The ceiling of the members of a group. The lowest of the groups of a person
+# counts.
+#group_ceilings = ["data-science=named"]
+#max_grants_per_session = 64
+#public_link_default_expiry = "24h"
+#public_link_max_expiry = "7d"
+#public_link_requests_per_minute_per_link = 600
+#public_link_requests_per_minute_per_source = 300
+
 #[store]
 #kind = "sqlite"
 #path = "/var/lib/openseat-studio/studio.db"

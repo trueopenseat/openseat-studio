@@ -6,7 +6,7 @@
 
 use super::html::decode_pairs;
 use super::visit::{Page, Visit, clear_cookie, read, see_other};
-use super::{Site, open, page, tokens};
+use super::{Site, open, page, ports, tokens};
 use crate::api::request::read_body;
 use axum::body::Body;
 use axum::extract::Request;
@@ -22,7 +22,7 @@ use tower::ServiceExt;
 /// The largest form.
 pub const MAX_FORM: usize = 64 * 1024;
 /// The members that are a list in the body of their operation.
-const LISTS: [&str; 1] = ["scopes"];
+const LISTS: [&str; 2] = ["scopes", "principals"];
 /// The members that are a yes or a no.
 const FLAGS: [&str; 1] = ["administrator"];
 
@@ -170,12 +170,14 @@ fn json(members: Vec<(String, String)>) -> Result<Map<String, Value>> {
                 .ok_or_else(refused)?,
         };
         if LISTS.contains(&name.as_str()) {
+            // A field of several lines has one entry on each.
+            let lines = value.lines().map(str::trim).filter(|line| !line.is_empty());
             place
                 .entry(name)
                 .or_insert_with(|| Value::Array(Vec::new()))
                 .as_array_mut()
                 .ok_or_else(refused)?
-                .push(Value::String(value));
+                .extend(lines.map(|line| Value::String(line.to_owned())));
             continue;
         }
         let value = match (FLAGS.contains(&name.as_str()), value.as_str()) {
@@ -238,6 +240,20 @@ async fn answered(visit: &Visit, asked: &Asked, answer: Response) -> Page {
         } else {
             "/"
         }),
+        "port.share" => {
+            let id = visit.uri.path().split('/').nth(4).unwrap_or_default();
+            return ports::shared(visit, id, read(answer).await?).await;
+        }
+        // The path names the share and not its session, so the way back is
+        // the page that it was ended on.
+        "port.unshare" => {
+            let page = from.split('?').next().unwrap_or_default();
+            let mut parts = page.split('/').skip(1);
+            match (parts.next(), parts.next(), parts.next(), parts.next()) {
+                (Some("sessions"), Some(id), Some("ports"), None) => see_other(&shares_of(id)),
+                _ => see_other("/"),
+            }
+        }
         "token.create" => return tokens::created(visit, read(answer).await?).await,
         "token.revoke" | "password.change" if !of_administrator => see_other("/tokens"),
         "sign_in_session.end" => match visit.me().await {
@@ -265,6 +281,11 @@ async fn answered(visit: &Visit, asked: &Asked, answer: Response) -> Page {
         _ if of_administrator => see_other(&from),
         _ => see_other("/"),
     })
+}
+
+/// The page of the ports of a session.
+pub fn shares_of(id: &str) -> String {
+    format!("/sessions/{id}/ports")
 }
 
 fn detail(of_administrator: bool, id: &str) -> String {
@@ -297,6 +318,11 @@ mod tests {
         assert_eq!(
             Value::Object(json(pairs("administrator=true")).unwrap()),
             json!({"administrator": true})
+        );
+        let share = "audience=named&principals=bob%0D%0A%0D%0A+group%3Alab+%0D%0A&expires_in=";
+        assert_eq!(
+            Value::Object(json(pairs(share)).unwrap()),
+            json!({"audience": "named", "principals": ["bob", "group:lab"]})
         );
         assert!(json(pairs("label=a&label=b")).is_err());
         assert!(json(pairs("a=1&a.b=2")).is_err());
