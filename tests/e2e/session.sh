@@ -280,6 +280,15 @@ as $account openseat-studio storage cleanup --dismiss "$gone" --backend host --c
 [ -d /home/studio-ben ] || fail "the home is gone"
 
 step "nothing is left"
+# A helper that is killed leaves the units of its questions to Podman, and the
+# next one takes them away after ten minutes. Those of the helper that runs
+# now are its own fault, so they stay in the list. The name has the time.
+since=$(date -d "$(systemctl show -P ExecMainStartTimestamp openseat-studio-helper.service)" +%s%3N)
+for unit in $(systemctl list-units --all --plain --no-legend 'openseat-studio-q-*' | cut -d' ' -f1); do
+    made=${unit#openseat-studio-q-}
+    made=${made:0:8}${made:9:4}
+    [ $((16#$made)) -ge "$since" ] || systemctl stop "$unit"
+done
 is "the units" "" "$(systemctl list-units --all --plain --no-legend 'openseat-studio-[scqj]-*')"
 is "the directories" "" "$(ls /run/openseat-studio/s /run/openseat-studio/canary | grep -v : | xargs)"
 is "failed units" "" "$(systemctl list-units --failed --plain --no-legend 'openseat-studio*')"
