@@ -17,6 +17,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -1338,14 +1339,26 @@ def broken_pull():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     address = f"127.0.0.1:{server.server_port}"
     registries = pathlib.Path("/etc/containers/registries.conf")
-    size = lambda: sum(f.stat().st_size for f in data.rglob("*") if f.is_file() and not f.is_symlink())
+
+    def size():
+        found = 0
+        for file in data.rglob("*"):
+            # Another program clears away here.
+            with contextlib.suppress(FileNotFoundError):
+                seen = file.lstat()
+                found += seen.st_size if stat.S_ISREG(seen.st_mode) else 0
+        return found
+
     with changed(registries, registries.read_text() + f'[[registry]]\nlocation = "{address}"\ninsecure = true\n'):
         before = size()
         for _ in range(2):
             members = {"container_mode": "rootless", "user_name": ANA.pw_name, "image": f"{address}/slow:1"}
             answer = ask("pull_image", members)
             check(f"a pull began: {answer}", answer.get("state") == "pulling")
-            jobs = run("systemctl", "list-units", "--plain", "--no-legend", f"openseat-studio-j-pull-{ANA.pw_uid}-*").split()
+            # One that failed stays, of an earlier run too.
+            jobs = run("systemctl", "list-units", "--plain", "--no-legend", "--state=activating,active",
+                       f"openseat-studio-j-pull-{ANA.pw_uid}-*").split()
+            check("a job runs", jobs)
             group = pathlib.Path("/sys/fs/cgroup" + run("systemctl", "show", "-P", "ControlGroup", jobs[0]))
             most = (group / "cgroup.max.descendants").read_text().strip()
             check(f"the groups below it have a limit: {most}", most == "1000")
