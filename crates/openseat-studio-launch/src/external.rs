@@ -372,6 +372,7 @@ impl Launcher for ExternalLauncher {
             objects: Vec::new(),
             complete: true,
             foreign: 0,
+            incomplete_for: Vec::new(),
         };
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_PAGES {

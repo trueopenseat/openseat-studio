@@ -403,6 +403,7 @@ impl Host {
             objects: Vec::new(),
             complete: true,
             foreign: 0,
+            incomplete_for: Vec::new(),
         };
         for name in self.bus.names(SESSIONS).await.map_err(unavailable)? {
             let unit = match self.bus.unit(&name).await {

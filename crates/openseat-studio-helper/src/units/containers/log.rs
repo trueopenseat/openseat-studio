@@ -76,15 +76,20 @@ fn lines(text: &[u8], stream: LogStream, cut: bool) -> Vec<(String, LogLine)> {
 
 /// One page of the log in the order of time. A place in the page goes on
 /// after its last line.
+///
+/// Where an output was cut, the page ends with the last whole line of it:
+/// what the other one says after that comes later.
 fn page(answer: &Output, tail: Option<u32>, from: Option<Place>) -> Lines {
     let mut all = lines(&answer.text, LogStream::Stdout, answer.cut);
-    // What the other output says after the end of a cut one comes later.
-    let end = answer
-        .cut
-        .then(|| all.last().map(|l| l.0.clone()))
-        .flatten();
-    let other = lines(&answer.words, LogStream::Stderr, false).into_iter();
-    all.extend(other.filter(|l| end.as_ref().is_none_or(|end| l.0 <= *end)));
+    let other = lines(&answer.words, LogStream::Stderr, answer.words_cut);
+    let ends = [(&all, answer.cut), (&other, answer.words_cut)].map(|(lines, cut)| {
+        let last = lines.last().filter(|_| cut);
+        last.map(|l| l.0.clone())
+    });
+    all.extend(other);
+    for end in ends.into_iter().flatten() {
+        all.retain(|l| l.0 <= end);
+    }
     all.sort_by(|a, b| a.0.cmp(&b.0));
     if let Some(from) = &from {
         let before = all.iter().take_while(|l| l.0 < from.at).count();
@@ -134,7 +139,8 @@ impl Engine {
             None => None,
         };
         let limit = Instant::now() + Duration::from_secs(9);
-        let Some((who, record)) = self.record_of(object, limit).await? else {
+        let call = Call::reading(limit);
+        let Some((who, id, _place)) = self.container_of(object, call).await? else {
             return Ok(Lines {
                 lines: Vec::new(),
                 cursor: cursor.map(str::to_owned),
@@ -150,10 +156,10 @@ impl Engine {
         if let Some(tail) = query.tail {
             args.push(format!("--tail={tail}"));
         }
-        args.push(record.id);
-        let ask = self.ask(Call::reading(limit));
+        args.push(id);
+        let ask = self.ask(call).with_both_outputs();
         let answer = ask.podman(&who, &args).await?;
-        if answer.status != Some(0) && !answer.cut {
+        if answer.status != Some(0) && !answer.cut && !answer.words_cut {
             return Err(ask.refused("logs", &answer));
         }
         Ok(page(&answer, query.tail, from))
@@ -170,6 +176,7 @@ mod tests {
             text: text.into(),
             words: words.into(),
             cut,
+            words_cut: false,
         }
     }
 
@@ -219,5 +226,32 @@ mod tests {
             assert_eq!(Place::parse(bad), None, "{bad}");
         }
         assert!(Place::parse("2026-01-02T03:04:05Z/1").is_some());
+    }
+
+    /// The other output is as long as it likes, and is cut like the first.
+    #[test]
+    fn a_page_ends_where_either_output_was_cut() {
+        let out = format!("{} a\n{} c\n", at(1), at(4));
+        let err = format!("{} b\n{} half", at(2), at(3));
+        let cut = Output {
+            words_cut: true,
+            ..output(&out, &err, false)
+        };
+        let one = page(&cut, None, None);
+        assert_eq!(texts(&one), ["a", "b"]);
+        // The next question begins at the last line that was given.
+        let place = Place::parse(one.cursor.as_deref().unwrap());
+        let rest = format!("{} b\n{} half and more\n", at(2), at(3));
+        let two = page(
+            &output(&format!("{} c\n", at(4)), &rest, false),
+            None,
+            place,
+        );
+        assert_eq!(texts(&two), ["half and more", "c"]);
+        let both = Output {
+            words_cut: true,
+            ..output(&format!("{} a\n{} x", at(1), at(9)), &err, true)
+        };
+        assert_eq!(texts(&page(&both, None, None)), ["a"]);
     }
 }

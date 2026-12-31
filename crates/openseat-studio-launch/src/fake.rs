@@ -65,6 +65,8 @@ struct State {
     events: Vec<LauncherEvent>,
     failures: BTreeMap<&'static str, (ErrorCode, Option<u32>)>,
     incomplete: Option<(Timestamp, Timestamp, ListingMode)>,
+    /// The accounts for which no listing is complete.
+    silent: Vec<String>,
     records: Vec<Record>,
     probe: Option<Probe>,
     results: Vec<ProbeResult>,
@@ -100,6 +102,7 @@ impl FakeHost {
             events: Vec::new(),
             failures: BTreeMap::new(),
             incomplete: None,
+            silent: Vec::new(),
             records: Vec::new(),
             probe: None,
             results: Vec::new(),
@@ -217,7 +220,14 @@ impl FakeHost {
 
     /// Lets listings work again.
     pub fn complete_listing(&self) {
-        self.state().incomplete = None;
+        let mut state = self.state();
+        state.incomplete = None;
+        state.silent.clear();
+    }
+
+    /// Lets every listing be incomplete for this account alone.
+    pub fn incomplete_for(&self, account: &str) {
+        self.state().silent.push(account.to_owned());
     }
 
     /// Lets the next calls of an operation fail, or every call.
@@ -626,8 +636,12 @@ impl Launcher for FakeLauncher {
                 });
                 Ok(Listing {
                     objects: objects.collect(),
-                    complete: broken.is_none(),
+                    complete: broken.is_none() && s.silent.is_empty(),
                     foreign: u32::try_from(foreign).unwrap_or(u32::MAX),
+                    incomplete_for: match broken {
+                        None => s.silent.clone(),
+                        Some(_) => Vec::new(),
+                    },
                 })
             },
         )
