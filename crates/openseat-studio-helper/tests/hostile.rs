@@ -103,7 +103,7 @@ impl Units for Machine {
         let object = ObjectRef {
             backend: spec.backend.clone(),
             name: spec.object.clone(),
-            nonce: format!("n{}", self.nonces.fetch_add(1, Ordering::SeqCst)),
+            nonce: format!("{:064x}", self.nonces.fetch_add(1, Ordering::SeqCst)),
         };
         let mut units = self.units.lock().unwrap();
         units.insert(spec.object.clone(), (object.clone(), spec));
