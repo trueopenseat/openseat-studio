@@ -808,8 +808,14 @@ def hostile_holder():
                    "mount", "--bind", str(evil), agent))
     left = runtime(ANA) / "left"
     left.touch()
+    # The earlier account has a session still, of which root knows whose it is.
+    one = Session(ANA).start()
+    check("it is in the namespace of the holder", held(ANA) == first)
     try:
         with new_account(ANA, "studio-suite-new") as other:
+            Session(other).refused("launcher.start_failed", "earlier account")
+            answer = ask("delete_container", {**one._object(), "generation": 1})
+            check(f"her session is removed: {answer}", not code_of(answer) and one.status()["status"] == {"variant": "Absent"})
             answer = bring(other, IMAGE)
             check(f"the image of the new account: {answer}", answer.get("state") == "present")
             Session(other).start().end()
@@ -820,6 +826,8 @@ def hostile_holder():
         mark.unlink(missing_ok=True)
         evil.unlink()
     Session(ANA).start().end()
+    # Nobody could ask the Podman of an account that was gone.
+    podman(ANA, "rm", "--force", one.nonce)
     held(ANA)
 
     # The groups that a person makes below a unit are those that PID 1 walks
