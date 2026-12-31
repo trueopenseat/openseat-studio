@@ -12,7 +12,7 @@ use super::super::host::{
 };
 use super::super::template::{self, Limits, SECOND, strings};
 use super::ask::{Asking, Output};
-use super::engine::ready;
+use super::engine::{is_over, ready};
 use super::{command, storage};
 use crate::Turns;
 use openseat_studio_types::error::{Error, Result};
@@ -250,6 +250,12 @@ fn is_built_for(unit: &Unit, who: &PosixIdentity) -> bool {
 fn is_of_another(unit: &Unit, who: &PosixIdentity) -> bool {
     let mut names = unit.texts("Environment").into_iter();
     names.find_map(|e| e.strip_prefix("USER=")) != Some(&who.name)
+}
+
+/// Whether a unit of Podman is of this number and not over. One that systemd
+/// calls failed can have processes, which are in the namespace still.
+fn uses_podman(unit: &Unit, uid: u32) -> bool {
+    unit.text("User") == uid.to_string() && !is_over(unit)
 }
 
 /// The process that Podman would join. The person can write what it says, so
@@ -503,9 +509,7 @@ impl Asking<'_> {
         for pattern in patterns {
             for name in self.host.bus.names(pattern).await.map_err(failed)? {
                 let unit = self.host.bus.unit(&name).await.map_err(failed)?;
-                if unit.is_some_and(|u| {
-                    u.text("User") == who.uid.to_string() && u.phase() != Phase::Ended
-                }) {
+                if unit.is_some_and(|u| uses_podman(&u, who.uid)) {
                     return Ok(true);
                 }
             }
@@ -612,6 +616,29 @@ mod tests {
         assert_eq!(unit.number("MemoryMax"), Some(16 << 20));
         assert_eq!(unit.number("MemorySwapMax"), Some(0));
         assert_eq!(unit.number("CPUQuotaPerSecUSec"), Some(10_000));
+    }
+
+    /// What is left of a unit is in the old namespace still. A holder of a
+    /// new account would join it, and a migration would end it.
+    #[test]
+    fn a_unit_is_in_use_until_its_last_process_is_gone() {
+        let Some(group) = crate::units::host::tests::a_group_with_a_process() else {
+            return;
+        };
+        let of = |state: &str, group: &str| {
+            crate::units::bus::tests::unit(&[
+                ("ActiveState", state.to_owned().into()),
+                ("ControlGroup", group.to_owned().into()),
+                ("User", "1000".into()),
+            ])
+        };
+        assert!(uses_podman(&of("active", ""), 1000));
+        assert!(!uses_podman(&of("active", ""), 1001));
+        assert!(uses_podman(&of("failed", &group), 1000));
+        assert!(!uses_podman(
+            &of("failed", "/no-such.slice/a.service"),
+            1000
+        ));
     }
 
     #[test]

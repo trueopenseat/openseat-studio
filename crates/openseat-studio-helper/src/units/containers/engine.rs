@@ -126,7 +126,7 @@ fn is_populated(unit: &Unit) -> bool {
 }
 
 /// Whether a unit ended and nothing of it is left.
-fn is_over(unit: &Unit) -> bool {
+pub fn is_over(unit: &Unit) -> bool {
     unit.phase() == Phase::Ended && !is_populated(unit)
 }
 

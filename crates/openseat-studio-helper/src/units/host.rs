@@ -707,7 +707,7 @@ fn micros(span: Duration) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::super::template::tests::spec;
     use super::*;
     use std::os::unix::fs::MetadataExt;
@@ -780,26 +780,30 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// X-01: a unit read `failed` while its process waited in the kernel. The
-    /// group of this test process stands for that of such a unit.
-    #[test]
-    fn a_unit_has_not_ended_while_a_process_is_left() {
-        use super::super::bus::tests::unit;
-        let populated = |path: &Path| !processes(path).is_empty();
+    /// A control group of this host with a process, as systemd names it.
+    pub fn a_group_with_a_process() -> Option<String> {
         let mut groups = vec![PathBuf::from(GROUPS)];
-        let found = loop {
-            let Some(group) = groups.pop() else {
-                // Without the unified groups there is nothing to look at.
-                eprintln!("no control group with a process here");
-                return;
-            };
-            if group != Path::new(GROUPS) && populated(&group) {
-                break group;
+        while let Some(group) = groups.pop() {
+            if group != Path::new(GROUPS) && !processes(&group).is_empty() {
+                let name = group.to_str()?.strip_prefix(GROUPS)?;
+                return Some(name.to_owned());
             }
             let below = std::fs::read_dir(&group).into_iter().flatten().flatten();
             groups.extend(below.map(|e| e.path()).filter(|p| p.is_dir()));
+        }
+        // Without the unified groups there is nothing to look at.
+        eprintln!("no control group with a process here");
+        None
+    }
+
+    /// X-01: a unit read `failed` while its process waited in the kernel. The
+    /// group of another process stands for that of such a unit.
+    #[test]
+    fn a_unit_has_not_ended_while_a_process_is_left() {
+        use super::super::bus::tests::unit;
+        let Some(group) = a_group_with_a_process() else {
+            return;
         };
-        let group = found.to_str().unwrap().strip_prefix(GROUPS).unwrap();
         let failed = |group: &str| {
             unit(&[
                 ("ActiveState", "failed".into()),
@@ -808,8 +812,8 @@ mod tests {
             ])
         };
         let since = Timestamp::from_millis(5000);
-        assert_eq!(status_of(&failed(group)), ObjectStatus::Running { since });
-        assert!(!ended(&failed(group)));
+        assert_eq!(status_of(&failed(&group)), ObjectStatus::Running { since });
+        assert!(!ended(&failed(&group)));
         for empty in ["", "/no-such.slice/a.service"] {
             assert!(ended(&failed(empty)));
             let status = status_of(&failed(empty));
