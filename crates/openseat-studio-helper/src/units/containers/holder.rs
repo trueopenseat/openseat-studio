@@ -6,8 +6,10 @@
 //! Everything about these is here: how Podman is told of them, how the unit
 //! is made, and what is done when the process was lost.
 
-use super::super::bus::{Phase, Property, Refusal};
-use super::super::host::{POLL, blocking, ensure_user_dir};
+use super::super::bus::{Phase, Property, Refusal, Unit};
+use super::super::host::{
+    POLL, RUN_ROOT, blocking, clear_aside, ensure_user_dir, group_of, processes, set_aside,
+};
 use super::super::template::{self, Limits, SECOND, strings};
 use super::ask::{Asking, Output};
 use super::engine::ready;
@@ -17,8 +19,8 @@ use openseat_studio_types::error::{Error, Result};
 use openseat_studio_types::helper::Resources;
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::names;
-use openseat_studio_types::units::Size;
-use std::collections::HashMap;
+use openseat_studio_types::units::{Cpu, Size};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -34,6 +36,8 @@ const PID_FILE: &str = "libpod/tmp/pause.pid";
 const REST: Duration = Duration::from_secs(300);
 /// The most starts of the unit in one request.
 const STARTS: usize = 2;
+/// How long the first command of Podman may take to leave its unit.
+const ALONE: Duration = Duration::from_secs(2);
 /// How long a repair waits for a question of another request to end.
 const QUESTIONS: Duration = Duration::from_secs(5);
 
@@ -150,9 +154,12 @@ fn is_lost(status: Option<i32>, said: &str) -> bool {
 }
 
 /// The unit. The first command of Podman makes the process and ends, and
-/// systemd follows the process by its file. Every command of the person
-/// joins the namespaces of this unit, the one of the mounts too, so no
-/// option may stand here that changes them or takes a privilege away.
+/// systemd finds the process by itself, for it is the only one left. It is
+/// not told the file with the number, `PIDFile=`: PID 1 would open that file
+/// itself, and a pipe of the person in its place would hold it for ever.
+/// Every command of the person joins the namespaces of this unit, the one of
+/// the mounts too, so no option may stand here that changes them or takes a
+/// privilege away.
 fn unit(who: &PosixIdentity) -> Vec<Property> {
     let file = pid_file(who.uid);
     // One of an earlier process would lead Podman into another unit.
@@ -162,7 +169,7 @@ fn unit(who: &PosixIdentity) -> Vec<Property> {
         cpu: None,
         memory: Some(Size::mib(256)),
         // Podman starts threads by the processors of the host, and crashes
-        // where it may not.
+        // where it may not. At rest there is a limit.
         processes: None,
     };
     let mut properties: Vec<Property> = vec![
@@ -176,7 +183,6 @@ fn unit(who: &PosixIdentity) -> Vec<Property> {
         ("Environment", strings(command::environment(who))),
         ("WorkingDirectory", "/".into()),
         ("Type", "forking".into()),
-        ("PIDFile", file.into()),
         ("ExecStartPre", template::command(&forget)),
         ("ExecStart", template::command(&command::asked(who, &first))),
         ("TimeoutStartUSec", (30 * SECOND).into()),
@@ -191,6 +197,59 @@ fn unit(who: &PosixIdentity) -> Vec<Property> {
     let limits = Limits::from(&limits).properties();
     properties.extend(limits.into_iter().map(|(_, name, n)| (name, n.into())));
     properties
+}
+
+/// The limits of the unit once the process is there. The person owns that
+/// process and can have it run a program of theirs, which no session and no
+/// stop of one would end. So it has room for itself alone. Before that they
+/// would be too small: the first command has a thread for each processor.
+fn resting() -> Resources {
+    Resources {
+        cpu: Cpu::parse("0.01"),
+        memory: Some(Size::mib(16)),
+        processes: Some(1),
+    }
+}
+
+fn at_rest() -> Vec<Property> {
+    let limits = Limits::from(&resting()).properties();
+    limits
+        .into_iter()
+        .map(|(_, name, n)| (name, n.into()))
+        .collect()
+}
+
+fn is_at_rest(unit: &Unit) -> bool {
+    template::check_limits(unit, &resting()).is_ok()
+}
+
+/// Whether root made the unit for this account as it is now. A number can go
+/// to another account while the unit lives, and what the earlier one mounted
+/// in its namespace would be there for every command of the next. A unit of
+/// an older helper is another one too.
+fn is_built_for(unit: &Unit, who: &PosixIdentity) -> bool {
+    let groups: BTreeSet<String> = who.groups.iter().map(u32::to_string).collect();
+    let environment = command::environment(who);
+    unit.text("User") == who.uid.to_string()
+        && unit.text("Group") == who.gid.to_string()
+        && unit
+            .texts("SupplementaryGroups")
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            == groups.iter().map(String::as_str).collect()
+        && unit
+            .texts("Environment")
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            == environment.iter().map(String::as_str).collect()
+        && unit.program() == command::PODMAN
+        && unit.text("PIDFile").is_empty()
+}
+
+/// Whether the unit was made for an earlier account with the same number.
+fn is_of_another(unit: &Unit, who: &PosixIdentity) -> bool {
+    let mut names = unit.texts("Environment").into_iter();
+    names.find_map(|e| e.strip_prefix("USER=")) != Some(&who.name)
 }
 
 /// The process that Podman would join. The person can write what it says, so
@@ -229,13 +288,25 @@ impl Asking<'_> {
 
     async fn is_held(&self, who: &PosixIdentity) -> Result<bool> {
         let unit = self.host.bus.unit(&unit_name(who.uid)).await;
-        let unit = unit.map_err(|e| e.into_error(self.call.code))?;
-        let live = unit.filter(|u| u.phase() == Phase::Live);
-        let Some(main) = live.and_then(|u| u.main_pid()) else {
+        match unit.map_err(|e| e.into_error(self.call.code))? {
+            Some(unit) => self.stands(who, &unit).await,
+            None => Ok(false),
+        }
+    }
+
+    /// Whether a unit is the holder of this account, with nothing in it but
+    /// the process that Podman would join. All of it but the file with the
+    /// number is what root made or the kernel says.
+    async fn stands(&self, who: &PosixIdentity, unit: &Unit) -> Result<bool> {
+        if unit.phase() != Phase::Live || !is_built_for(unit, who) || !is_at_rest(unit) {
             return Ok(false);
-        };
-        let dir = runtime_dir(who.uid);
-        blocking(move || Ok(named(&dir) == Some(main))).await
+        }
+        let (dir, group) = (runtime_dir(who.uid), group_of(unit));
+        blocking(move || {
+            let inside = group.as_deref().map(processes).unwrap_or_default();
+            Ok(matches!(inside[..], [one] if named(&dir) == Some(one)))
+        })
+        .await
     }
 
     /// Why the unit of a person does not run. One that nobody needed yet is
@@ -285,6 +356,7 @@ impl Asking<'_> {
     /// Starts the unit, also where sessions run: they go on. The caller has
     /// the turn of the person.
     async fn hold_anew(&self, who: &PosixIdentity) -> Result<()> {
+        self.part_from_another(who).await?;
         let (dir, owner) = (runtime_dir(who.uid), who.clone());
         blocking(move || ensure_user_dir(&dir, &owner))
             .await
@@ -313,6 +385,30 @@ impl Asking<'_> {
         }
     }
 
+    /// Ends the unit of an earlier account with the same number, and takes
+    /// its directory away. While something of that account runs nothing is
+    /// made: Podman would join its namespace again, by its containers.
+    async fn part_from_another(&self, who: &PosixIdentity) -> Result<()> {
+        let name = unit_name(who.uid);
+        let unit = self.host.bus.unit(&name).await;
+        let unit = unit.map_err(|e| e.into_error(self.call.code))?;
+        if !unit.is_some_and(|u| is_of_another(&u, who)) {
+            return Ok(());
+        }
+        if self.is_busy(who).await? {
+            let why = "containers of an earlier account with the same number still run";
+            return Err(self.lost(who, why.into()));
+        }
+        tracing::warn!(uid = who.uid, "the holder of an earlier account is ended");
+        self.host.discard(&name, self.call.deadline).await;
+        let dir = runtime_dir(who.uid);
+        blocking(move || set_aside(&dir))
+            .await
+            .map_err(|e| self.lost(who, e.message))?;
+        clear_aside(RUN_ROOT.into(), &self.host.removing).await;
+        Ok(())
+    }
+
     /// Starts the unit once. The answer is what a unit that failed said. It
     /// stays, so that an administrator finds it.
     async fn start_holder(&self, who: &PosixIdentity) -> Result<Option<String>> {
@@ -335,12 +431,27 @@ impl Asking<'_> {
                 Err(e) => return Err(failed(e)),
             }
         }
+        let mut limited: Option<Instant> = None;
         loop {
             let Some(unit) = self.host.bus.unit(&name).await.map_err(failed)? else {
                 return Ok(Some("the unit is gone".into()));
             };
             match unit.phase() {
-                Phase::Live => return Ok(None),
+                Phase::Live => match limited {
+                    None => {
+                        match self.host.bus.set(&name, &at_rest()).await {
+                            Ok(()) | Err(Refusal::NoUnit) => {}
+                            Err(e) => return Err(failed(e)),
+                        }
+                        limited = Some(Instant::now());
+                        continue;
+                    }
+                    Some(_) if self.stands(who, &unit).await? => return Ok(None),
+                    Some(at) if at.elapsed() >= ALONE => {
+                        return Ok(Some("its process is not alone in the unit".into()));
+                    }
+                    Some(_) => {}
+                },
                 Phase::Ended => {
                     let said = self.host.last_words(&name, &unit).await.join("\n");
                     tracing::error!(uid = who.uid, said, "a user namespace is not held");
@@ -410,11 +521,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_unit_takes_nothing_away_and_follows_the_process() {
+    fn the_unit_takes_nothing_away_while_podman_starts() {
         let who = spec().identity;
         let unit = read(&unit(&who));
         assert_eq!(unit.text("Type"), "forking");
-        assert_eq!(unit.text("PIDFile"), pid_file(1000));
         assert_eq!(unit.text("User"), "1000");
         assert_eq!(unit.text("Slice"), names::SESSION_SLICE);
         assert_eq!(unit.number("MemorySwapMax"), Some(0));
@@ -438,6 +548,70 @@ mod tests {
             let open = unit.number(name) == Some(u64::MAX);
             assert!(open || !unit.0.contains_key(name), "{name}");
         }
+    }
+
+    /// PID 1 opens the file of `PIDFile=` itself, at the start and whenever
+    /// the main process ends. A pipe of the person in its place would hold
+    /// the whole host.
+    #[test]
+    fn systemd_is_given_no_file_of_the_person_to_open() {
+        let who = spec().identity;
+        let theirs = runtime_dir(who.uid).to_string_lossy().into_owned();
+        for (name, value) in unit(&who) {
+            // The words of a program that runs as the person, and what it
+            // finds in its environment.
+            if !matches!(name, "ExecStartPre" | "ExecStart" | "Environment") {
+                assert!(!format!("{value:?}").contains(&theirs), "{name}");
+            }
+        }
+    }
+
+    /// A unit that is not the one of this account now holds the namespaces of
+    /// somebody else, or was made by an older helper.
+    #[test]
+    fn only_the_unit_of_the_account_as_it_is_now_is_trusted() {
+        let who = spec().identity;
+        let of = |who: &PosixIdentity| read(&unit(who));
+        assert!(is_built_for(&of(&who), &who));
+        // The order of the groups says nothing.
+        let mut same = who.clone();
+        same.groups.reverse();
+        assert!(is_built_for(&of(&same), &who));
+        for change in [
+            |w: &mut PosixIdentity| w.name = "ben".into(),
+            |w: &mut PosixIdentity| w.gid += 1,
+            |w: &mut PosixIdentity| w.groups.push(7),
+            |w: &mut PosixIdentity| w.uid += 1,
+        ] {
+            let mut other = who.clone();
+            change(&mut other);
+            assert!(!is_built_for(&of(&other), &who), "{other:?}");
+        }
+        let mut old = unit(&who);
+        old.push(("PIDFile", "/run/a".into()));
+        assert!(!is_built_for(&read(&old), &who));
+        let mut other = who.clone();
+        other.name = "ben".into();
+        assert!(is_of_another(&of(&other), &who));
+        other.name = who.name.clone();
+        other.groups.push(7);
+        assert!(!is_of_another(&of(&other), &who));
+    }
+
+    /// What a person puts into the unit has room for nothing: one process of
+    /// one thread, a hundredth of a processor and a little memory.
+    #[test]
+    fn the_unit_at_rest_is_worth_nothing_to_stay_in() {
+        let who = spec().identity;
+        let mut properties = unit(&who);
+        assert!(!is_at_rest(&read(&properties)));
+        properties.extend(at_rest());
+        let unit = read(&properties);
+        assert!(is_at_rest(&unit));
+        assert_eq!(unit.number("TasksMax"), Some(1));
+        assert_eq!(unit.number("MemoryMax"), Some(16 << 20));
+        assert_eq!(unit.number("MemorySwapMax"), Some(0));
+        assert_eq!(unit.number("CPUQuotaPerSecUSec"), Some(10_000));
     }
 
     #[test]

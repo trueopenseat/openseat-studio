@@ -144,6 +144,14 @@ impl Bus {
             .map(drop)
     }
 
+    /// Changes properties of a unit for as long as it is there.
+    pub async fn set(&self, unit: &str, properties: &[Property]) -> Answer<()> {
+        const RUNTIME: bool = true;
+        self.call("SetUnitProperties", &(unit, RUNTIME, properties))
+            .await
+            .map(drop)
+    }
+
     /// Queues the stop of a unit.
     pub async fn stop(&self, unit: &str) -> Answer<()> {
         self.call("StopUnit", &(unit, "replace")).await.map(drop)
