@@ -935,6 +935,10 @@ def one_person_alone():
             check(f"nor by itself: {answer}", answer["status"]["variant"] == "Unknown")
             answer = ask("delete_container", {**ended._object(), "generation": 1})
             check(f"its removal fails: {answer}", code_of(answer) == "launcher.stop_failed")
+            # The helper knows whose it is after it began again.
+            run("systemctl", "restart", "openseat-studio-helper.service")
+            answer = ended.status()
+            check(f"nor after a restart: {answer}", answer["status"]["variant"] == "Unknown")
     ended.end()
     one.end()
     one = Session(ANA).start()
@@ -1085,10 +1089,13 @@ def large_labels():
     two.request["image"] = image
     began = threading.Thread(target=two.try_start)
     began.start()
-    while not (two.shown("ControlGroup") and list_processes(two.group())) and began.is_alive():
-        time.sleep(0.05)
+    while began.is_alive():
+        if any(two.name in f.read_text() for f in (storage / "overlay-containers").glob("*containers.json")):
+            break
+        time.sleep(0.02)
     run("systemctl", "kill", "--signal=KILL", two.unit, status=None)
     began.join()
+    print("   the start", "went well" if two.nonce else "failed with a container", flush=True)
     if not two.nonce:
         left = podman(ANA, "ps", "-a", "--format", "{{.Names}}").split()
         check(f"no container is left: {left}", f"openseat-studio-{two.name}" not in left)
