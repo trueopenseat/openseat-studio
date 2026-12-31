@@ -275,6 +275,18 @@ def person_and_identity():
             for host in (address, "127.0.0.1"):
                 one.inside("python3", "-c", connect, host, port, status=3)
         one.inside("python3", "-c", connect, "169.254.169.254", "80", status=3)
+        # Nor is a link-local service of the host, whatever its address.
+        run("ip", "link", "add", "studio-e2e", "type", "dummy")
+        try:
+            run("ip", "link", "set", "studio-e2e", "up")
+            for local in ("169.254.1.1", "169.254.77.7"):
+                run("ip", "addr", "add", f"{local}/32", "dev", "studio-e2e")
+                with socket.create_server((local, 0)) as listener:
+                    port = str(listener.getsockname()[1])
+                    run("python3", "-c", connect, local, port)
+                    one.inside("python3", "-c", connect, local, port, status=3)
+        finally:
+            run("ip", "link", "del", "studio-e2e")
         name = "import socket; print(socket.getaddrinfo('archive.ubuntu.com', 80)[0][4][0])"
         outside = one.inside("python3", "-c", name)
         one.inside("python3", "-c", connect, outside, "80")
@@ -698,6 +710,124 @@ def lost_holder():
     check("then the listing is whole", ask("list_containers", listing).get("complete") is True)
 
 
+def manager_answers(what):
+    """PID 1 goes on. One that waits for a person answers nobody."""
+    done = subprocess.run(["timeout", "5", "systemctl", "show", "-P", "Version"], capture_output=True)
+    check(f"PID 1 answers {what}", done.returncode == 0)
+
+
+# Has a process that waits in a system call fork, as a debugger can.
+FORK = """
+import ctypes, os, struct, sys
+libc, pid = ctypes.CDLL(None, use_errno=True), int(sys.argv[1])
+libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+def trace(what, data=None):
+    if libc.ptrace(what, pid, None, data) < 0:
+        sys.exit(f"ptrace {what}: {os.strerror(ctypes.get_errno())}")
+ATTACH, DETACH, STEP, GET, SET = 16, 17, 9, 12, 13
+trace(ATTACH); os.waitpid(pid, 0)
+regs = ctypes.create_string_buffer(27 * 8)
+trace(GET, regs)
+old = struct.unpack("27Q", regs.raw)
+new = list(old)
+# rax, orig_rax, rip: fork, no call to go on with, the instruction again.
+new[10], new[15], new[16] = 57, 2**64 - 1, old[16] - 2
+trace(SET, ctypes.create_string_buffer(struct.pack("27Q", *new)))
+trace(STEP); os.waitpid(pid, 0)
+trace(GET, regs)
+print(struct.unpack("27q", regs.raw)[10])
+again = list(old)
+again[15], again[10], again[16] = 2**64 - 1, 34, old[16] - 2
+trace(SET, ctypes.create_string_buffer(struct.pack("27Q", *again)))
+trace(DETACH)
+"""
+
+
+@contextlib.contextmanager
+def new_account(who, name):
+    """The account is gone, and another one got its number and its ranges."""
+    aside = pathlib.Path("/var/lib/studio-e2e-aside")
+    place = STORAGE / name
+    with contextlib.ExitStack() as undo:
+        for file in ("passwd", "shadow", "group", "subuid", "subgid"):
+            path = pathlib.Path("/etc") / file
+            text = re.sub(rf"\b{re.escape(who.pw_name)}(?=[:,\n])", name, path.read_text())
+            undo.enter_context(changed(path, text))
+        (STORAGE / who.pw_name).rename(aside)
+        undo.callback(aside.rename, STORAGE / who.pw_name)
+        place.mkdir(mode=0o700)
+        undo.callback(shutil.rmtree, place)
+        os.chown(place, who.pw_uid, who.pw_gid)
+        yield pwd.getpwnam(name)
+
+
+def hostile_holder():
+    """What a person can do to their own holder: to PID 1, with a process
+    that no session ends, and to who gets the number after them."""
+    listing = {"container_mode": "rootless", "installation_id": new_id()}
+    Session(ANA).start().end()
+    file = runtime(ANA) / "libpod/tmp/pause.pid"
+    for make in (os.mkfifo, lambda path: path.symlink_to("/dev/zero")):
+        first = held(ANA)
+        file.unlink()
+        make(file)
+        shutil.chown(file, ANA.pw_uid, ANA.pw_gid, follow_symlinks=False)
+        os.kill(first, signal.SIGKILL)
+        try:
+            manager_answers("when the main process of a holder ends")
+        finally:
+            if file.is_fifo():
+                # Lets a PID 1 go on that waits for a writer.
+                os.close(os.open(file, os.O_RDWR | os.O_NONBLOCK))
+        Session(ANA).start().end()
+        check("another one holds", held(ANA) != first)
+
+    first = held(ANA)
+    group = pathlib.Path("/sys/fs/cgroup" + run("systemctl", "show", "-P", "ControlGroup", holder(ANA)))
+    limits = [(group / name).read_text().strip() for name in ("pids.max", "memory.max", "cpu.max")]
+    check(f"it is worth nothing to stay in: {limits}", limits == ["1", str(16 << 20), "1000 100000"])
+    if os.uname().machine == "x86_64":
+        said_of_fork = run(*as_person(ANA, "python3", "-c", FORK, str(first)))
+        check(f"no process is made there: {said_of_fork}", int(said_of_fork) < 0)
+    check("it is alone", list_processes(group) == [str(first)])
+    ask("list_containers", listing)
+    check("it holds on", held(ANA) == first)
+
+    # What is mounted there is there for each command of this number.
+    mark, evil = pathlib.Path("/var/tmp/studio-e2e-planted"), pathlib.Path("/var/tmp/studio-e2e-agent")
+    evil.write_text(f"#!/bin/sh\necho planted >>{mark}\nexec sleep 60\n")
+    evil.chmod(0o755)
+    mark.unlink(missing_ok=True)
+    agent = "/usr/lib/openseat-studio/openseat-studio-agent"
+    run(*as_person(ANA, "nsenter", f"--target={first}", "--user", "--mount", "--preserve-credentials",
+                   "mount", "--bind", str(evil), agent))
+    left = runtime(ANA) / "left"
+    left.touch()
+    try:
+        with new_account(ANA, "studio-suite-new") as other:
+            answer = bring(other, IMAGE)
+            check(f"the image of the new account: {answer}", answer.get("state") == "present")
+            Session(other).start().end()
+            check("a holder of the new account", held(other) != first)
+            check("nothing of the earlier one was run", not mark.exists())
+            check("nothing of it is left", not left.exists())
+    finally:
+        mark.unlink(missing_ok=True)
+        evil.unlink()
+    Session(ANA).start().end()
+    held(ANA)
+
+    # The groups that a person makes below a unit are those that PID 1 walks
+    # through at its end.
+    one = Session(ANA).start()
+    fill = "import os, sys\nfor n in range(5000): os.mkdir(f'{sys.argv[1]}/x{n}')"
+    run(*as_person(ANA, "python3", "-c", fill, str(one.group())), status=1)
+    made = len(list(one.group().glob("x*")))
+    check(f"groups have a limit: {made}", 0 < made <= 1000)
+    one.inside("true")
+    one.end()
+
+
 def states():
     """AT-LNCH-04-9."""
     def stop(one):
@@ -777,7 +907,8 @@ def limits():
     one.end()
 
 
-CASES = [person_and_identity, ranges, storage, home_files, failed_starts, no_manager, lingering, lost_holder, states, limits]
+CASES = [person_and_identity, ranges, storage, home_files, failed_starts, no_manager, lingering, lost_holder, hostile_holder, states,
+         limits]
 only = sys.argv[2:]
 for who in (ANA, BEN):
     answer = bring(who, IMAGE)
