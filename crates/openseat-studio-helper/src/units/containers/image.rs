@@ -1,7 +1,7 @@
 //! Bringing an image into the storage of a person (CNTR-01, HLPR-05).
 
 use super::super::bus::{Phase, Property, Refusal};
-use super::super::host::group_of;
+use super::super::host::{POLL, group_of};
 use super::super::template::{self, strings};
 use super::ask::Call;
 use super::engine::{Engine, ready};
@@ -118,15 +118,20 @@ impl Engine {
             Err(e) => return Err(unavailable(e)),
         }
         tracing::info!(%image, uid = who.uid, "an image is brought");
-        let begun = Instant::now();
-        // A job that has ended needs no limit, and the next request says why
-        // it did.
-        if let Ok(unit) = self.host.executed(&job, begun + MOMENT).await
-            && let Some(group) = group_of(&unit)
-        {
-            command::bound_groups(&group)?;
+        let answer_at = Instant::now() + MOMENT;
+        // It clears away what an earlier one left before Podman runs, which
+        // can take longer than this answer. Its group is there from the
+        // start. A job that has ended needs no limit, and the next request
+        // says why it did.
+        while Instant::now() < answer_at {
+            let unit = self.host.bus.unit(&job).await.map_err(unavailable)?;
+            if let Some(group) = unit.as_ref().and_then(group_of) {
+                command::bound_groups(&group)?;
+                break;
+            }
+            tokio::time::sleep(POLL).await;
         }
-        tokio::time::sleep(MOMENT.saturating_sub(begun.elapsed())).await;
+        tokio::time::sleep_until(answer_at.into()).await;
         Ok(answer(ImageState::Pulling))
     }
 }
