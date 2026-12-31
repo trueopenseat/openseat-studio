@@ -29,7 +29,7 @@ work of both. Give each its own name and port:
 
     export TESTHOST_NAME=mine TESTHOST_SSH_PORT=2240
 
-The image is the minimal cloud image `release-20261203`, checked against a
+The image is the minimal cloud image `release-20261211`, checked against a
 SHA-256 in `lib.sh`. It has systemd 255.4-1ubuntu8.19 and kernel
 6.8.0-155-generic. The machine reaches the network through QEMU's own NAT.
 
