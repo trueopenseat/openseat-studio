@@ -94,10 +94,17 @@ pub async fn dry_run(
             ..BackendRun::default()
         };
         match ask(launcher.list(ListScope::Studio)).await {
-            Ok(listing) if listing.complete => {
+            Ok(listing) if listing.complete || !listing.incomplete_for.is_empty() => {
+                run.listing_complete = listing.complete;
+                if !listing.complete {
+                    run.note = Some(format!(
+                        "The listing is not complete for {}, so nothing is known about what is \
+                         missing of theirs.",
+                        listing.incomplete_for.join(", ")
+                    ));
+                }
                 let picture = Picture::read(store, name, listing).await?;
                 let (found, foreign) = picture.classify(installation);
-                run.listing_complete = true;
                 run.counts = count(&found, foreign);
                 run.findings = found
                     .iter()

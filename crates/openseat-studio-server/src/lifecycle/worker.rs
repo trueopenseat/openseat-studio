@@ -821,7 +821,8 @@ impl Lifecycle {
                 session_id: session.id,
             };
             let listing = ask(launcher.list(scope)).await.map_err(Halt::Backend)?;
-            if !listing.complete {
+            let account = row.identity.as_ref().map(|i| i.name.as_str());
+            if !listing.is_complete_for(account) {
                 return Err(unsure("which objects exist"));
             }
             let named = |o: &&ListedObject| o.reference.name == row.object_name;
