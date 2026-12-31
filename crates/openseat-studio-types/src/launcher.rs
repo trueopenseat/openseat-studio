@@ -656,6 +656,20 @@ pub struct Listing {
     pub complete: bool,
     /// How many objects belong to another installation.
     pub foreign: u32,
+    /// The accounts for which alone the listing is not complete, by name.
+    /// Empty beside `complete: false` it is not complete for anybody.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incomplete_for: Vec<String>,
+}
+
+impl Listing {
+    /// Whether an object of this account that is not in the list is absent.
+    #[must_use]
+    pub fn is_complete_for(&self, account: Option<&str>) -> bool {
+        self.complete
+            || !self.incomplete_for.is_empty()
+                && account.is_some_and(|a| !self.incomplete_for.iter().any(|n| n == a))
+    }
 }
 
 /// What `list` looks for.

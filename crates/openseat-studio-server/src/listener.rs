@@ -91,6 +91,12 @@ struct Place {
     address: Option<IpAddr>,
 }
 
+/// How many files the process may have open.
+pub(crate) fn most_files() -> usize {
+    let files = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+    files.map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX))
+}
+
 impl Places {
     /// `each` for one address, and `all` together, once for the addresses
     /// near this server and once for all others.
@@ -104,11 +110,9 @@ impl Places {
     }
 
     /// By the file descriptors that the process may open. Half of them stay
-    /// for everything else, WebSockets included.
+    /// for everything else, WebSockets and the agents included.
     fn of_process() -> Self {
-        let files = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
-        let files = files.map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
-        let all = (files / 4).min(MOST_CONNECTIONS);
+        let all = (most_files() / 4).min(MOST_CONNECTIONS);
         Self::new((all / 8).max(1), all)
     }
 

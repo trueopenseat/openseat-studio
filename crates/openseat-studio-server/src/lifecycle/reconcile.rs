@@ -2,7 +2,9 @@
 //! the store wants, and moves the one toward the other.
 //!
 //! Only a complete listing says that something is gone. An error, a partial
-//! listing and an unknown status change nothing but one signal. And a pass
+//! listing and an unknown status change nothing but one signal. A listing
+//! can say for which accounts alone it is not complete: then nothing changes
+//! for these, and the others do not wait for them. And a pass
 //! touches only objects that carry the mark of this installation; it writes
 //! what it is about to do before it does it.
 
@@ -94,12 +96,17 @@ impl Found {
 /// generation and then become an orphan, which is another finding.
 pub(super) type FindingId = (String, String);
 
-/// The backend, the object and the session of the key of an orphan.
-fn orphan_of(key: &str) -> Option<(&str, ObjectName, &str)> {
+/// The object and the session of the key of an orphan.
+fn orphan_of(key: &str) -> Option<(ObjectRef, &str)> {
     let mut parts = key.rsplitn(3, '/');
-    let (session, _nonce, rest) = (parts.next()?, parts.next()?, parts.next()?);
+    let (session, nonce, rest) = (parts.next()?, parts.next()?, parts.next()?);
     let (backend, name) = rest.rsplit_once('/')?;
-    Some((backend, ObjectName::parse(name).ok()?, session))
+    let object = ObjectRef {
+        backend: backend.to_owned(),
+        name: ObjectName::parse(name).ok()?,
+        nonce: nonce.to_owned(),
+    };
+    Some((object, session))
 }
 
 /// What a backend has and what the store wants of it, read in this order: a
@@ -113,6 +120,9 @@ pub(super) struct Picture {
     /// The sessions of which the store has a row that cannot be read. What
     /// they want is not known, so a pass leaves them and their objects alone.
     unreadable: HashSet<String>,
+    /// The sessions about whose person the listing does not know everything.
+    /// What is not in it can be there, so nothing of them ends or goes.
+    unsure: HashSet<SessionId>,
 }
 
 impl Picture {
@@ -129,11 +139,22 @@ impl Picture {
         let mut records = every_session(store, &RECORDS, Some(backend)).await?;
         let live = store.live_objects(backend.to_owned()).await?;
         records.retain(|s| !live.unreadable.contains(&s.id.to_string()));
+        // One without an account can be of anybody.
+        let sure = |row: &SessionObject| {
+            listing.is_complete_for(row.identity.as_ref().map(|i| i.name.as_str()))
+        };
+        let of_rows = live.rows.iter().filter(|(_, row)| !sure(row));
+        let mut unsure: HashSet<SessionId> = of_rows.map(|(s, _)| s.id).collect();
+        if !listing.complete {
+            let known: HashSet<SessionId> = live.rows.iter().map(|(s, _)| s.id).collect();
+            unsure.extend(records.iter().map(|s| s.id).filter(|s| !known.contains(s)));
+        }
         Ok(Self {
             listing,
             records,
             rows: live.rows,
             unreadable: live.unreadable,
+            unsure,
         })
     }
 
@@ -187,7 +208,8 @@ impl Picture {
         }
         for record in &self.records {
             let objects = of_record.remove(&record.id).unwrap_or_default();
-            if record.intent == openseat_studio_types::session::Intent::None {
+            let unsure = self.unsure.contains(&record.id);
+            if record.intent == openseat_studio_types::session::Intent::None && !unsure {
                 for (object, row) in &objects {
                     if row.generation < record.generation {
                         found.push(Found {
@@ -217,6 +239,9 @@ impl Picture {
                 // A failed session keeps its object until its person decides.
                 _ => continue,
             };
+            if unsure && matches!(class, Class::MarkLost | Class::AdoptThenFail) {
+                continue;
+            }
             let object = current.or(objects.first().filter(|_| class == Class::ContinueIntent));
             found.push(Found {
                 class,
@@ -236,7 +261,7 @@ impl Picture {
             let settled = matches!(
                 session.state,
                 SessionState::Running | SessionState::Failed | SessionState::Lost
-            );
+            ) && !self.unsure.contains(&session.id);
             let listed = self
                 .listing
                 .objects
@@ -244,6 +269,14 @@ impl Picture {
                 .any(|o| o.reference.name == row.object_name);
             (settled && row.generation < session.generation && !listed).then_some(row)
         })
+    }
+
+    /// Whether a finding is of a session that the listing is unsure about.
+    /// Its key names the session.
+    fn is_unsure(&self, key: &str) -> bool {
+        let mut parts = key.split('/');
+        !self.unsure.is_empty()
+            && parts.any(|p| SessionId::parse(p).is_ok_and(|id| self.unsure.contains(&id)))
     }
 }
 
@@ -296,10 +329,10 @@ impl Lifecycle {
             .chain(&seen)
             .filter(|f| f.class == Class::Orphan.as_str())
             .filter_map(|finding| {
-                let (backend, object, session) = orphan_of(&finding.key)?;
+                let (object, session) = orphan_of(&finding.key)?;
                 Some(Orphan {
-                    backend: backend.to_owned(),
-                    object: object.to_string(),
+                    backend: object.backend,
+                    object: object.name.to_string(),
                     session_id: SessionId::parse(session).ok(),
                     first_seen_at: finding.first_seen_at,
                     removable_at: config
@@ -351,6 +384,15 @@ impl Lifecycle {
         };
         let listing = match listing {
             Ok(listing) if listing.complete => listing,
+            Ok(listing) if !listing.incomplete_for.is_empty() => {
+                let accounts = listing.incomplete_for.join(", ");
+                tracing::warn!(
+                    backend,
+                    accounts,
+                    "the containers of some accounts are not known"
+                );
+                listing
+            }
             other => {
                 let cause = other.err().map_or("the listing is not complete", |e| {
                     tracing::debug!(%e, backend, "a listing failed");
@@ -361,13 +403,14 @@ impl Lifecycle {
                 return Ok(false);
             }
         };
+        let complete = listing.complete;
         let picture = Picture::read(&*self.parts.store, backend, listing).await?;
         let (found, foreign) = picture.classify(self.installation().await?);
         self.note_backend(backend, true);
         self.memory().foreign.insert(backend.to_owned(), foreign);
         if self.parts.config.lifecycle.reconcile_dry_run {
-            self.only_tell(backend, &found, foreign);
-            return Ok(true);
+            self.only_tell(backend, &picture, &found, foreign);
+            return Ok(complete);
         }
 
         let prefix = format!("{backend}/");
@@ -381,7 +424,12 @@ impl Lifecycle {
             held: HashSet::new(),
             now: self.now(),
         };
-        let first = self.memory().listed.insert(backend.to_owned());
+        // Who is missing from this pass is taken over by a later one.
+        let first = if complete {
+            self.memory().listed.insert(backend.to_owned())
+        } else {
+            !self.memory().listed.contains(backend)
+        };
         for one in &found {
             let acted = match one.class {
                 Class::ResumeIntent | Class::ContinueIntent | Class::Complete => {
@@ -407,14 +455,14 @@ impl Lifecycle {
         for row in picture.vanished() {
             self.note_removed(row).await?;
         }
-        self.end_findings(findings, backend).await?;
+        self.end_findings(findings, &picture).await?;
         tracing::debug!(
             backend,
             found = found.len(),
             foreign,
             "a reconcile pass ended"
         );
-        Ok(true)
+        Ok(complete)
     }
 
     /// The first complete pass of a run takes over what ran before it.
@@ -661,15 +709,26 @@ impl Lifecycle {
     /// Ends the findings whose condition no longer holds. An orphan that was
     /// being removed and is gone was removed, by a run that did not get to
     /// say so.
-    async fn end_findings(&self, findings: Findings, backend: &str) -> Result<()> {
+    async fn end_findings(&self, findings: Findings, picture: &Picture) -> Result<()> {
         let mut gone = Vec::new();
         let mut events = Vec::new();
         for (id, finding) in findings.before {
-            if findings.held.contains(&id) {
+            if findings.held.contains(&id) || picture.is_unsure(&id.0) {
+                continue;
+            }
+            let orphan = orphan_of(&id.0).filter(|_| id.1 == Class::Orphan.as_str());
+            // Whose an orphan is nobody knows, so it is asked for by itself
+            // where the listing does not have everything.
+            if let Some((object, _)) = orphan.as_ref().filter(|_| !picture.listing.complete)
+                && !matches!(
+                    self.status_at(object.clone()).await,
+                    Ok(ObjectStatus::Absent)
+                )
+            {
                 continue;
             }
             if finding.removing_since.is_some()
-                && let Some((_, name, session)) = orphan_of(&id.0)
+                && let Some((object, session)) = orphan
             {
                 let event = NewAuditEvent::new(
                     AuditKind::SessionOrphanRemoved,
@@ -679,8 +738,8 @@ impl Lifecycle {
                 events.push(
                     event
                         .about(session)
-                        .with("object", name.as_str())
-                        .with("backend", backend),
+                        .with("object", object.name.as_str())
+                        .with("backend", object.backend),
                 );
             }
             gone.push(id);
@@ -698,7 +757,7 @@ impl Lifecycle {
 
     /// The pass of the mode `dry_run`: it writes to the log what it would do,
     /// and keeps the time of each finding in memory.
-    fn only_tell(&self, backend: &str, found: &[Found], foreign: u32) {
+    fn only_tell(&self, backend: &str, picture: &Picture, found: &[Found], foreign: u32) {
         let now = self.now();
         let mut memory = self.memory();
         let mut findings = Findings {
@@ -727,7 +786,7 @@ impl Lifecycle {
             findings
                 .before
                 .into_iter()
-                .filter(|((key, _), _)| !key.starts_with(&prefix)),
+                .filter(|((key, _), _)| !key.starts_with(&prefix) || picture.is_unsure(key)),
         );
         memory.seen = seen;
         tracing::info!(backend, found = found.len(), foreign, "a dry pass ended");

@@ -1,5 +1,6 @@
 //! Who may connect as the agent of a session (AGNT-02).
 
+use super::handshakes::Source;
 use super::{Claim, Shared, lock};
 use openseat_studio_store::model::AgentCredential;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
@@ -25,6 +26,8 @@ pub(super) struct Admitted {
 pub(super) struct Peer {
     /// The account at the other end of the socket.
     pub(super) uid: u32,
+    /// What its refusals count for.
+    pub(super) source: Source,
     pub(super) request_id: RequestId,
 }
 
@@ -135,7 +138,7 @@ pub(super) async fn refuse(
         .because(code)
         .from_request(peer.request_id, None)
         .with("refusal", code.as_str().trim_start_matches("agent."));
-    let events = lock(&shared.refusals).note(peer.uid, event, now);
+    let events = lock(&shared.refusals).note(peer.source, event, now);
     record(shared, events, now).await;
     tracing::info!(session = %row.session_id, uid = peer.uid, %code, "an agent was refused");
     Error::of(code)

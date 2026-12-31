@@ -34,7 +34,7 @@ pub(super) fn probes(backend: &Backend, facts: &HostFacts) -> Vec<Probe> {
         ranges(facts, people),
         storage(facts, people),
         holders(people),
-        same_mode(facts, mode),
+        same_mode(facts, people, mode),
     ]
     .map(|probe| probe.about(&backend.name))
     .into()
@@ -275,7 +275,9 @@ fn storage(facts: &HostFacts, people: Option<&[Containing]>) -> Probe {
                 format!("host container storage of {}: {fault}", person.name),
                 format!(
                     "make each named directory on a local file system, for its account alone: \
-                     install -d -m 0700 -o <name> -g <group> {root}/<name>"
+                     install -d -m 0700 -o <name> -g <group> {root}/<name>; to limit its size \
+                     give it a file system or a project quota, because a quota for the account \
+                     does not count its subordinate ids"
                 ),
             );
         } else if !person.tried {
@@ -323,20 +325,45 @@ fn holders(people: Option<&[Containing]>) -> Probe {
     found.probe("host podman holder: runs".into())
 }
 
-fn same_mode(facts: &HostFacts, wanted: ContainerMode) -> Probe {
+/// Podman itself is asked, as each account of the canary.
+fn same_mode(facts: &HostFacts, people: Option<&[Containing]>, wanted: ContainerMode) -> Probe {
     const ID: &str = "CHK-HOST-11";
     let Some(mode) = known(facts, fact::CONTAINER_MODE).and_then(Value::as_str) else {
         return not_known(ID, "the mode of the containers");
     };
+    let asked: Vec<&Containing> = people.into_iter().flatten().filter(|p| p.canary).collect();
+    if asked.is_empty() {
+        return no_people(ID);
+    }
     let mut found = Findings::new(ID);
     if mode != wanted.as_str() {
         found.wrong(
-            ErrorCode::ConfigBadValue,
+            ErrorCode::LauncherUnavailable,
             format!(
-                "host container mode: {mode}, and {} is configured",
+                "host container mode: the helper has {mode}, and the server {}",
                 wanted.as_str()
             ),
-            "set backends[].container_mode to the mode of the host",
+            "install the package openseat-studio again, and restart openseat-studio-helper.socket",
+        );
+    }
+    for person in asked.iter().filter(|p| p.rootless == Some(false)) {
+        let who = &person.name;
+        found.wrong(
+            ErrorCode::LauncherUnavailable,
+            format!("host container mode of {who}: its Podman does not run rootless"),
+            format!("run podman info as {who}, and correct what makes Podman run there as root"),
+        );
+    }
+    let silent = asked.iter().find(|p| p.rootless.is_none());
+    if let (true, Some(person)) = (found.wrong.is_empty(), silent) {
+        return Probe::not_run(
+            ID,
+            Area::Host,
+            format!(
+                "host container mode of {}: its Podman gave no answer",
+                person.name
+            ),
+            "repair what the other lines about this backend name, and run the command again",
         );
     }
     found.probe(format!("host container mode: {mode}, as configured"))
@@ -357,6 +384,7 @@ mod tests {
             storage: format!("{}/{name}", names::CONTAINER_STORAGE_ROOT),
             filesystem: Some("ext4".into()),
             tried: true,
+            rootless: Some(true),
             ..Containing::default()
         }
     }
@@ -467,6 +495,7 @@ mod tests {
                 of(|p| p.holder_fault = Some("the unit failed".into())),
             ),
             (5, fact::CONTAINER_MODE, json!("other")),
+            (5, fact::CONTAINER_PEOPLE, of(|p| p.rootless = Some(false))),
         ];
         for (probe, name, value) in cases {
             let mut facts = good();
@@ -474,6 +503,52 @@ mod tests {
             let mut expected = [ProbeOutcome::Ok; 6];
             expected[probe] = ProbeOutcome::Problem;
             assert_eq!(outcomes(&facts), expected, "{name} {value}");
+        }
+    }
+
+    /// CHK-HOST-11: what Podman itself says counts, and the fix can be
+    /// followed: the key of the mode has one value.
+    #[test]
+    fn the_mode_is_what_the_podman_of_each_canary_account_says() {
+        let of = |people: Value| {
+            let mut facts = good();
+            facts.facts.insert(fact::CONTAINER_PEOPLE.into(), people);
+            let probe = probes(&backend(), &facts).pop().unwrap();
+            assert_eq!(probe.id, "CHK-HOST-11");
+            let fix = probe.fix.clone().unwrap_or_default();
+            assert!(!fix.contains("container_mode"), "{fix}");
+            (probe.outcome, probe.lines.join("\n"), fix)
+        };
+        let mut root = person("ben");
+        root.rootless = Some(false);
+        let mut silent = person("ben");
+        silent.rootless = None;
+        let mut other = root.clone();
+        other.canary = false;
+
+        let (outcome, lines, fix) = of(json!([person("ana"), root]));
+        assert_eq!(outcome, ProbeOutcome::Problem);
+        assert!(
+            lines.contains("launcher.unavailable") && lines.contains("ben"),
+            "{lines}"
+        );
+        assert!(
+            fix.contains("podman info") && fix.contains("ben") && !fix.contains("ana"),
+            "{fix}"
+        );
+
+        let (outcome, lines, _) = of(json!([person("ana"), silent]));
+        assert_eq!(outcome, ProbeOutcome::NotAttempted);
+        assert!(lines.contains("ben"), "{lines}");
+
+        // Without canary accounts nobody was asked, and nothing is known.
+        for people in [Value::Null, json!([]), json!([other])] {
+            let (outcome, _, fix) = of(people);
+            assert_eq!(outcome, ProbeOutcome::NotAttempted);
+            assert!(
+                fix.contains("canary_user_a") && fix.contains("canary_user_b"),
+                "{fix}"
+            );
         }
     }
 
@@ -487,7 +562,7 @@ mod tests {
         failed.holder_fault = Some("the unit failed".into());
         for (probe, name, value) in [
             (2, fact::SUBID_SOURCE, json!("sss")),
-            (4, fact::CONTAINER_PEOPLE, json!([failed])),
+            (4, fact::CONTAINER_PEOPLE, json!([person("a"), failed])),
             (3, fact::STORAGE_CONFIG, more),
             (3, fact::CONTAINER_PEOPLE, json!([other])),
         ] {

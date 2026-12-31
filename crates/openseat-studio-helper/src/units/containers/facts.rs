@@ -83,7 +83,11 @@ impl Engine {
                 .inspect_err(|e| tracing::error!(error = %e, "the storages cannot be listed"))
                 .ok())
         });
-        let Some(owners) = owners.await? else {
+        let Some(storage::People {
+            known: owners,
+            faults,
+        }) = owners.await?
+        else {
             return Ok(None);
         };
         if owners.len() > MOST {
@@ -134,6 +138,21 @@ impl Engine {
             });
         }
         let mut people = Vec::new();
+        for (name, fault) in faults {
+            // The canary is looked at in any case.
+            if canary.iter().any(|c| c.name == name) {
+                continue;
+            }
+            let account = self.accounts.lookup(&name, limit).await;
+            let account = account.ok().flatten().map(|a| a.identity);
+            people.push(Containing {
+                storage: fault.path,
+                uid: account.map_or(0, |a| a.uid),
+                name,
+                refused: Some(format!("its storage {}", fault.why)),
+                ..Containing::default()
+            });
+        }
         while let Some(found) = asked.join_next().await {
             people.push(found.map_err(|_| Error::of(ErrorCode::InternalUnexpected))?);
         }
@@ -220,8 +239,14 @@ impl Engine {
             found.holder_fault = Some(words(error));
             return;
         }
-        let answer = async { judge(&ask.info(who).await?, who, ranges) };
-        found.podman_fault = answer.await.err().map(words);
+        let answer = match ask.info(who).await {
+            Ok(info) => {
+                found.rootless = Some(info.host.security.rootless);
+                judge(&info, who, ranges).await
+            }
+            Err(error) => Err(error),
+        };
+        found.podman_fault = answer.err().map(words);
     }
 }
 

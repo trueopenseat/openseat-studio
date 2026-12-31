@@ -845,6 +845,9 @@ pub struct Containing {
     /// What is wrong with its Podman, which only an account of the canary is
     /// asked.
     pub podman_fault: Option<String>,
+    /// Whether its Podman says that it runs rootless. Null where it was not
+    /// asked or gave no answer.
+    pub rootless: Option<bool>,
 }
 
 /// What the canary showed about one backend of this host (HOST-05). The

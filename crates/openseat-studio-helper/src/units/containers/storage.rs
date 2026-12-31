@@ -1,14 +1,15 @@
 //! The container storage of a person (CNTR-03). The operator makes it, and
 //! the helper only looks.
 
-use super::super::remove::open_from_parent;
+use super::super::remove::{open_from_parent, step};
 use super::ranges::{Range, Ranges};
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::names;
-use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+use rustix::fs::{CWD, Dir, Mode, OFlags, ResolveFlags, openat, openat2};
 use rustix::io::Errno;
 use std::io::Read;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -61,20 +62,6 @@ pub fn read_theirs(dir: &Path, file: &str, most: u64) -> std::io::Result<String>
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
-/// Whether a storage can hold a container, by the lists that Podman keeps in
-/// it. In doubt it can. It spares a question to Podman for everybody who has
-/// a storage and no session.
-pub fn may_have_containers(dir: &Path) -> bool {
-    ["containers.json", "volatile-containers.json"]
-        .iter()
-        .any(
-            |list| match read_theirs(dir, &format!("overlay-containers/{list}"), 16) {
-                Ok(text) => !matches!(text.trim(), "" | "[]" | "null"),
-                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-            },
-        )
-}
-
 /// What is wrong with a storage, in words that name it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fault {
@@ -91,6 +78,63 @@ impl Fault {
     }
 }
 
+const LOOK: OFlags = OFlags::PATH
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// The kind of the mount that an open file is on, by the table of the
+/// kernel. The file system itself is not asked.
+fn mount_of(open: &OwnedFd) -> std::io::Result<String> {
+    let about = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", open.as_raw_fd()))?;
+    let id = about.lines().find_map(|l| l.strip_prefix("mnt_id:"));
+    let table = std::fs::read("/proc/self/mountinfo")?;
+    id.and_then(|id| kind_in(&String::from_utf8_lossy(&table), id.trim()))
+        .ok_or_else(|| std::io::Error::other("its mount is not known"))
+}
+
+fn kind_in(table: &str, id: &str) -> Option<String> {
+    let line = table.lines().find(|l| l.split(' ').next() == Some(id))?;
+    // A name has no blank in the table, so this is the mark.
+    let kind = line.split(' ').skip_while(|field| *field != "-").nth(1)?;
+    Some(kind.to_owned())
+}
+
+/// Opens the storage of a person. A disk of its own can be mounted there by
+/// the operator. What a person mounts is a file system that they serve,
+/// which may never answer: it is known by the table of the kernel, and is
+/// asked nothing.
+fn open(dir: &Path) -> std::io::Result<OwnedFd> {
+    let open = match open_from_parent(dir, LOOK) {
+        Err(Errno::XDEV) => openat(CWD, dir, LOOK, Mode::empty())?,
+        open => return Ok(open?),
+    };
+    if mount_of(&open)?.starts_with("fuse") {
+        return Err(std::io::Error::other(SERVED));
+    }
+    Ok(open)
+}
+
+/// Why the storage of somebody who mounted something there is not opened.
+const SERVED: &str = "is on a file system that containers cannot use (FUSE)";
+
+fn not_opened(dir: &Path, error: &std::io::Error) -> Fault {
+    let why = match error.kind() {
+        std::io::ErrorKind::NotFound => "is not there".into(),
+        std::io::ErrorKind::Other => error.to_string(),
+        _ => format!("cannot be looked at: {error}"),
+    };
+    Fault {
+        path: dir.display().to_string(),
+        why,
+    }
+}
+
+/// Whether there is no storage of the name at all.
+pub fn is_missing(dir: &Path) -> bool {
+    matches!(open(dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// Whether the kind of a file system was tried, or is refused by name.
 pub fn judge_kind(magic: i64) -> Result<bool, &'static str> {
     // The number is an int of the C library, so a large one can be negative.
@@ -103,7 +147,11 @@ pub fn judge_kind(magic: i64) -> Result<bool, &'static str> {
 
 /// The kind of the file system of a directory, by its name or its number.
 pub fn kind_of(dir: &Path) -> Option<String> {
-    let about = rustix::fs::statfs(dir).ok()?;
+    let open = match open(dir) {
+        Err(e) if e.to_string() == SERVED => return Some("FUSE".into()),
+        open => open.ok()?,
+    };
+    let about = rustix::fs::fstatfs(&open).ok()?;
     #[allow(clippy::unnecessary_cast, reason = "its width differs by processor")]
     let magic = about.f_type as i64 & 0xFFFF_FFFF;
     let refused = REFUSED.iter().find(|(number, _)| *number == magic);
@@ -123,16 +171,7 @@ pub fn check(dir: &Path, who: &PosixIdentity) -> Result<bool, Fault> {
         why,
     };
     let system = |e: rustix::io::Errno| fault(format!("cannot be looked at: {e}"));
-    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW;
-    let open = match open_from_parent(dir, flags) {
-        Ok(open) => open,
-        // Its own disk can be mounted there.
-        Err(rustix::io::Errno::XDEV) => std::fs::File::open(dir)
-            .map(Into::into)
-            .map_err(|e| fault(format!("cannot be looked at: {e}")))?,
-        Err(rustix::io::Errno::NOENT) => return Err(fault("is not there".into())),
-        Err(e) => return Err(system(e)),
-    };
+    let open = open(dir).map_err(|e| not_opened(dir, &e))?;
     let found = rustix::fs::fstat(&open).map_err(system)?;
     if found.st_uid != who.uid || found.st_mode & 0o7777 != 0o700 {
         return Err(fault(format!(
@@ -179,58 +218,106 @@ pub fn check_way(dir: &Path, who: &PosixIdentity) -> Result<(), Fault> {
     Ok(())
 }
 
-/// The persons who have a storage here: the name and the owner. What is no
-/// directory of a person is not one of them.
-pub fn people(root: &Path) -> std::io::Result<Vec<(String, u32, u32)>> {
+/// The persons who have a storage here: the name, the uid and the gid of each.
+#[derive(Debug, Default)]
+pub struct People {
+    pub known: Vec<(String, u32, u32)>,
+    /// The ones whose storage cannot be looked at. That one of them has
+    /// something mounted there says nothing about the others.
+    pub faults: Vec<(String, Fault)>,
+}
+
+/// Looks at every storage. What is no directory of a person is not one.
+pub fn people(root: &Path) -> std::io::Result<People> {
+    let mut people = People::default();
     let entries = match std::fs::read_dir(root) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(people),
         entries => entries?,
     };
-    let mut people = Vec::new();
     for entry in entries {
-        let entry = entry?;
-        let found = entry.metadata()?;
-        if let Ok(name) = entry.file_name().into_string()
-            && found.is_dir()
-            && found.uid() != 0
-        {
-            people.push((name, found.uid(), found.gid()));
+        let Ok(name) = entry?.file_name().into_string() else {
+            continue;
+        };
+        let dir = root.join(&name);
+        let found = open(&dir).and_then(|open| Ok(rustix::fs::fstat(&open)?));
+        match found {
+            Ok(found) if found.st_uid == 0 => {}
+            Ok(found) => people.known.push((name, found.st_uid, found.st_gid)),
+            Err(e) if is_no_directory(&e) => {}
+            Err(e) => people.faults.push((name, not_opened(&dir, &e))),
         }
     }
     Ok(people)
 }
 
-/// Whether the layers belong to the person and to their ranges. After a
-/// change of the ranges the layers have the old owners, and what the image
-/// holds then belongs to nobody in the container.
-pub fn check_owners(layers: &Path, who: &PosixIdentity, ranges: &Ranges) -> Result<(), Fault> {
+fn is_no_directory(error: &std::io::Error) -> bool {
+    [Errno::NOTDIR, Errno::LOOP, Errno::NOENT]
+        .iter()
+        .any(|e| error.raw_os_error() == Some(e.raw_os_error()))
+}
+
+/// Whether the layers in a storage belong to the person and to their ranges.
+/// After a change of the ranges the layers have the old owners, and what the
+/// image holds then belongs to nobody in the container.
+///
+/// The person can put a link or a mount at every place in it. Neither is
+/// followed, and nothing is told of what is behind one.
+pub fn check_owners(dir: &Path, who: &PosixIdentity, ranges: &Ranges) -> Result<(), Fault> {
     let known = |id: u32, own: u32, ranges: &[Range]| id == own || ranges.iter().any(|r| r.has(id));
-    let Ok(entries) = std::fs::read_dir(layers) else {
-        // There is none before the first image.
-        return Ok(());
+    let fault = |path: &Path, why: String| Fault {
+        path: path.display().to_string(),
+        why,
     };
-    let layers_of = entries.flatten().filter(|e| e.file_name() != "l");
-    for entry in layers_of.take(LAYERS) {
+    let bent = |path: &Path| fault(path, "is a link or a mount, and not a directory".into());
+    let layers = dir.join("overlay");
+    let storage = match open(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        open => open.map_err(|e| not_opened(dir, &e))?,
+    };
+    // A step follows no link in any case. Without `NOFOLLOW` it also says
+    // that there is one.
+    let look = LOOK.difference(OFlags::NOFOLLOW);
+    let read = OFlags::RDONLY | OFlags::DIRECTORY;
+    let open = match step(&storage, "overlay", read) {
+        Ok(open) => open,
+        // There is none before the first image.
+        Err(Errno::NOENT) => return Ok(()),
+        Err(Errno::LOOP | Errno::XDEV | Errno::NOTDIR) => return Err(bent(&layers)),
+        Err(e) => return Err(not_opened(&layers, &e.into())),
+    };
+    let entries = Dir::read_from(&open).map_err(|e| not_opened(&layers, &e.into()))?;
+    let names = entries.flatten().map(|e| e.file_name().to_owned());
+    let layers_of = names.filter(|n| !matches!(n.to_bytes(), b"." | b".." | b"l"));
+    for name in layers_of.take(LAYERS) {
+        let path = layers.join(name.to_string_lossy().as_ref());
+        let layer = match step(&open, name.as_c_str(), look) {
+            Ok(layer) => layer,
+            Err(Errno::LOOP | Errno::XDEV) => return Err(bent(&path)),
+            // A file of Podman, or a layer that was removed just now.
+            Err(_) => continue,
+        };
         // The directory of a layer is the person's; the root of its files is
         // of the mapping under which it was made.
-        for dir in [entry.path(), entry.path().join("diff")] {
-            let Ok(found) = std::fs::symlink_metadata(&dir) else {
+        let files = match step(&layer, "diff", look) {
+            Err(Errno::LOOP | Errno::XDEV) => return Err(bent(&path.join("diff"))),
+            files => files.ok(),
+        };
+        for (open, path) in [(Some(layer), path.clone()), (files, path.join("diff"))] {
+            let Some(Ok(found)) = open.map(rustix::fs::fstat) else {
                 continue;
             };
-            if !known(found.uid(), who.uid, &ranges.uids)
-                || !known(found.gid(), who.gid, &ranges.gids)
+            if !known(found.st_uid, who.uid, &ranges.uids)
+                || !known(found.st_gid, who.gid, &ranges.gids)
             {
-                return Err(Fault {
-                    path: dir.display().to_string(),
-                    why: format!(
+                return Err(fault(
+                    &path,
+                    format!(
                         "belongs to {}:{}, which is outside the subordinate ids of {}; after a \
                          change of the ids the storage has to be emptied with `podman system \
                          reset` or its owners changed",
-                        found.uid(),
-                        found.gid(),
-                        who.name
+                        found.st_uid, found.st_gid, who.name
                     ),
-                });
+                ));
             }
         }
     }
@@ -255,27 +342,6 @@ mod tests {
     }
 
     /// AT-LNCH-04-4: a storage on a file server is refused by its name.
-    /// In doubt Podman is asked.
-    #[test]
-    fn a_storage_without_a_container_is_known_by_its_lists() {
-        let root = std::env::temp_dir().join(format!("studio-lists-{}", std::process::id()));
-        let lists = root.join("overlay-containers");
-        std::fs::create_dir_all(&lists).unwrap();
-        assert!(!may_have_containers(&root));
-        std::fs::write(lists.join("volatile-containers.json"), "[]").unwrap();
-        std::fs::write(lists.join("containers.json"), "[]\n").unwrap();
-        assert!(!may_have_containers(&root));
-        for text in ["[{\"id\": \"aa\"}]", "?"] {
-            std::fs::write(lists.join("volatile-containers.json"), text).unwrap();
-            assert!(may_have_containers(&root), "{text}");
-        }
-        std::fs::remove_file(lists.join("volatile-containers.json")).unwrap();
-        std::fs::remove_file(lists.join("containers.json")).unwrap();
-        std::os::unix::fs::symlink("/etc/passwd", lists.join("containers.json")).unwrap();
-        assert!(may_have_containers(&root));
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
     #[test]
     fn at_lnch_04_4_a_file_system_is_refused_by_name() {
         for (magic, name) in [(0x6969, "NFS"), (0x6573_5546, "FUSE"), (0xFF53_4D42, "SMB")] {
@@ -319,17 +385,19 @@ mod tests {
     #[test]
     fn layers_of_an_old_range_are_found() {
         let (root, mut who) = world("layers");
-        std::fs::create_dir_all(root.join("ana/x/diff")).unwrap();
+        std::fs::create_dir_all(root.join("ana/overlay/x/diff")).unwrap();
         let ranges = |first| Ranges {
             uids: vec![Range { first, count: 10 }],
             gids: vec![Range { first, count: 10 }],
         };
-        let layers = root.join("ana");
-        assert_eq!(check_owners(&layers, &who, &ranges(500_000)), Ok(()));
+        let storage = root.join("ana");
+        assert_eq!(check_owners(&storage, &who, &ranges(500_000)), Ok(()));
         assert_eq!(check_owners(&root.join("none"), &who, &ranges(1)), Ok(()));
+        std::fs::create_dir(root.join("empty")).unwrap();
+        assert_eq!(check_owners(&root.join("empty"), &who, &ranges(1)), Ok(()));
         let own = who.uid;
         who.uid += 20;
-        assert!(check_owners(&layers, &who, &ranges(500_000)).is_err());
+        assert!(check_owners(&storage, &who, &ranges(500_000)).is_err());
         who.gid += 20;
         let both = Ranges {
             uids: vec![Range {
@@ -341,7 +409,59 @@ mod tests {
                 count: 1,
             }],
         };
-        assert_eq!(check_owners(&layers, &who, &both), Ok(()));
+        assert_eq!(check_owners(&storage, &who, &both), Ok(()));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Behind a link of the person there can be a directory of somebody
+    /// else, whose names and owners are nobody's business.
+    #[test]
+    fn a_link_in_a_storage_is_not_followed() {
+        let (root, mut who) = world("links");
+        let theirs = root.join("theirs/secret-name/diff");
+        std::fs::create_dir_all(theirs).unwrap();
+        let ranges = Ranges {
+            uids: Vec::new(),
+            gids: Vec::new(),
+        };
+        // Everything of the test is of another account than this one.
+        who.uid += 20;
+        let storage = root.join("ana");
+        let link = |to: &str, at: &str| std::os::unix::fs::symlink(root.join(to), root.join(at));
+        link("theirs", "ana/overlay").unwrap();
+        let why = check_owners(&storage, &who, &ranges).unwrap_err();
+        assert!(why.why.contains("link") && !why.path.contains("secret"));
+        std::fs::remove_file(root.join("ana/overlay")).unwrap();
+        std::fs::create_dir(root.join("ana/overlay")).unwrap();
+        link("theirs/secret-name", "ana/overlay/x").unwrap();
+        let why = check_owners(&storage, &who, &ranges).unwrap_err();
+        assert!(why.why.contains("link"), "{why:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn one_storage_says_nothing_about_the_others() {
+        let (root, who) = world("people");
+        std::fs::write(root.join("file"), "").unwrap();
+        std::os::unix::fs::symlink("/", root.join("link")).unwrap();
+        let people = people(&root).unwrap();
+        // For root the directories of the test are nobody's storage.
+        let known = [("ana".to_owned(), who.uid, who.gid)];
+        assert_eq!(people.known, known[usize::from(who.uid == 0)..]);
+        assert!(people.faults.is_empty(), "{people:?}");
+        assert!(super::people(&root.join("none")).unwrap().known.is_empty());
+        assert!(is_missing(&root.join("ben")) && !is_missing(&root.join("ana")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_mount_is_known_by_the_table_of_the_kernel() {
+        let table = "36 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
+                     40 36 0:50 / /srv/a\\040b rw,nosuid shared:7 - fuse.sshfs x rw\n";
+        assert_eq!(kind_in(table, "36").as_deref(), Some("ext4"));
+        assert_eq!(kind_in(table, "40").as_deref(), Some("fuse.sshfs"));
+        assert_eq!(kind_in(table, "4"), None);
+        let here = OwnedFd::from(std::fs::File::open("/").unwrap());
+        assert!(!mount_of(&here).unwrap().is_empty());
     }
 }

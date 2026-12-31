@@ -590,6 +590,31 @@ pub fn prepare_home(owner: &PosixIdentity, policy: &Policy) -> Result<HomePrepar
     })
 }
 
+/// Refuses what is not the directory of the account: a link would lead out,
+/// and what another account owns is not the home of this one.
+///
+/// Root in a container can give the home to a subordinate id of its person.
+/// That it is one is not guessed here. Who reads the log is told what to do.
+fn is_home_of(owner: &PosixIdentity, name: &OsStr, stat: &Stat) -> Step<()> {
+    if !is_dir(stat) {
+        return Err(refused(name, "is not a directory"));
+    }
+    if stat.st_uid != owner.uid {
+        let why = format!(
+            "belongs to the uid {} and not to {}, the uid of the account. If it is one of the \
+             subordinate ids of the account in /etc/subuid, a session gave the home away: run \
+             `chown {}:{} {}` as root and remove it again",
+            stat.st_uid,
+            owner.uid,
+            owner.uid,
+            owner.gid,
+            owner.home.display()
+        );
+        return Err(refused(name, &why));
+    }
+    Ok(())
+}
+
 /// Removes the home of a deleted user below one of the roots. It stops at
 /// the limit, and a second call goes on from there.
 pub fn remove_home(
@@ -612,11 +637,7 @@ pub fn remove_home(
             fault => fault,
         })?;
         if let Some(stat) = there {
-            // A link would lead out, and what another account owns is not
-            // the home of this one.
-            if !is_dir(&stat) || stat.st_uid != owner.uid {
-                return Err(refused(name, "is not a directory of the account"));
-            }
+            is_home_of(owner, name, &stat)?;
             // Said before anything goes. Unlike in a runtime directory it
             // can be the operator's mount, with data that others need.
             if is_mounted(&parent, name)? {
@@ -889,6 +910,35 @@ mod tests {
         ] {
             assert_eq!(place(bad), None, "{bad}");
         }
+    }
+
+    /// Root in a container can give the home of its person to a subordinate
+    /// id. The administrator has to learn how the home can go all the same.
+    #[test]
+    fn a_home_of_another_uid_is_refused_with_what_to_do() {
+        let dir = std::env::temp_dir();
+        let stat = |path: &str| rustix::fs::lstat(path).unwrap();
+        let mut owner = at("/home/ada");
+        let refusal =
+            |owner: &PosixIdentity, stat: &Stat| match is_home_of(owner, OsStr::new("ada"), stat) {
+                Err(Fault::Refused(why)) => why,
+                other => panic!("{other:?}"),
+            };
+        let theirs = stat(dir.to_str().unwrap());
+        owner.uid = theirs.st_uid;
+        is_home_of(&owner, OsStr::new("ada"), &theirs).unwrap();
+        owner.uid = theirs.st_uid + 1;
+        let why = refusal(&owner, &theirs);
+        for word in [
+            &*format!("belongs to the uid {}", theirs.st_uid),
+            "/etc/subuid",
+            &*format!("`chown {}:1000 /home/ada`", owner.uid),
+        ] {
+            assert!(why.contains(word), "{why}");
+        }
+        let link = stat("/proc/self");
+        owner.uid = link.st_uid;
+        assert!(refusal(&owner, &link).contains("not a directory"));
     }
 
     #[test]

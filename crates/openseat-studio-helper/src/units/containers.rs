@@ -13,6 +13,8 @@ mod facts;
 mod holder;
 mod image;
 mod log;
+mod owners;
+mod places;
 mod ranges;
 mod storage;
 

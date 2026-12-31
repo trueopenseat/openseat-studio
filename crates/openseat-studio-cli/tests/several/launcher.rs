@@ -245,6 +245,7 @@ impl Launcher for Shared {
             objects,
             complete: true,
             foreign: 0,
+            incomplete_for: Vec::new(),
         })
     }
 

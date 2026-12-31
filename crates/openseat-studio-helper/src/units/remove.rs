@@ -28,7 +28,11 @@ const DIRECTORY: OFlags = OFlags::RDONLY
 /// Opens an entry of a directory, and never what is mounted on it or what a
 /// link names. A mount is refused before its file system is asked anything:
 /// one that a person serves may never answer.
-fn step(of: &OwnedFd, name: impl rustix::path::Arg, flags: OFlags) -> rustix::io::Result<OwnedFd> {
+pub fn step(
+    of: &OwnedFd,
+    name: impl rustix::path::Arg,
+    flags: OFlags,
+) -> rustix::io::Result<OwnedFd> {
     let resolve = ResolveFlags::NO_XDEV
         | ResolveFlags::BENEATH
         | ResolveFlags::NO_SYMLINKS

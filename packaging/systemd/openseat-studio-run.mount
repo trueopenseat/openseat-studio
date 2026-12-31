@@ -29,7 +29,13 @@ Type=tmpfs
 # and 262144 files, which is 64 accounts at their limit. The limit of an
 # account counts root too, for the helper has no right to pass it. A person
 # whose programs may use subordinate uids, as Podman does, has the limit once
-# for each of them; only the limit of all together stops that.
+# for each of them; only the limit of all together stops that. So one person,
+# writing empty files as each of their ~64 subordinate uids, can reach the
+# shared 262144 files alone, and a session of anybody else then cannot make
+# its runtime directory. The memory limit of a session's profile does not stop
+# this: an inode of an empty file is not charged to the container's memory.
+# Giving each session its own tmpfs would need the helper to mount, a right it
+# does not have (DL-419).
 #
 # The quota needs Linux 6.6 with CONFIG_TMPFS_QUOTA; without it the mount
 # fails. On such a host a drop-in with this whole line but the three options
