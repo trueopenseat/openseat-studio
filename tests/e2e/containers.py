@@ -589,7 +589,9 @@ def lingering():
     def told():
         # polkit reads its files again by itself, a moment later.
         time.sleep(3)
-        return ask("check_host", members)["facts"]["linger"]
+        seen = ask("check_host", members)["facts"]["linger"]
+        # They come in the order of the directory.
+        return {**seen, "accounts": sorted(seen["accounts"])}
 
     for who in (ANA, BEN):
         run("loginctl", "disable-linger", who.pw_name)
@@ -615,7 +617,7 @@ def lingering():
         own.unlink(missing_ok=True)
     check(f"the rule counts again: {(seen := told())}", seen["may"] is False)
     run("loginctl", "enable-linger", BEN.pw_name)
-    check(f"root can: {(seen := told())}", mark.exists() and sorted(seen["accounts"]) == sorted([*others, BEN.pw_name]))
+    check(f"root can: {(seen := told())}", mark.exists() and seen["accounts"] == sorted([*others, BEN.pw_name]))
     run("loginctl", "disable-linger", BEN.pw_name)
 
 
