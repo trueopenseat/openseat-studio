@@ -775,7 +775,7 @@ def hostile_holder():
         first = held(ANA)
         file.unlink()
         make(file)
-        shutil.chown(file, ANA.pw_uid, ANA.pw_gid, follow_symlinks=False)
+        os.chown(file, ANA.pw_uid, ANA.pw_gid, follow_symlinks=False)
         os.kill(first, signal.SIGKILL)
         try:
             manager_answers("when the main process of a holder ends")
