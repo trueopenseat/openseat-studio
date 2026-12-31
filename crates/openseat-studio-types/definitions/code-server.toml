@@ -47,10 +47,12 @@ content = """
 }
 """
 
-# The built-in AI chat, which the operator decides (PROD-02). The machine
-# settings of the editor win over the settings of the person, but not over
-# those of a folder, which can come with a repository. Such a folder shows the
-# chat, and nothing behind it: the host of its agents and its extension are off.
+# The built-in AI chat, which the operator decides (PROD-02). "Off" means off by
+# default, and is no block (DL-406). The machine settings of the editor win over
+# the settings of the person, but not over those of a folder, which can come
+# with a repository. Such a folder shows the chat, without the host of its
+# agents and without its extension. A person who trusts the folder can still
+# start a sign-in there on purpose.
 [ai_chat]
 settings_file = "{local_state}/code-server/Machine/settings.json"
 # The second closes the side bar, which only the chat fills. The third is a

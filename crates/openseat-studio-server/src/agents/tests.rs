@@ -1315,6 +1315,59 @@ async fn the_real_agent_works_against_this_endpoint() {
     host.end().await;
 }
 
+/// AGNT-01: the socket is open to every local uid. Whoever holds connections
+/// that say nothing keeps no agent of a session out.
+#[tokio::test]
+async fn an_agent_comes_in_while_others_flood_the_socket() {
+    let host = Host::new().await;
+    let mut flood = Vec::new();
+    for _ in 0..200 {
+        flood.push(UnixStream::connect(host.socket()).await.unwrap());
+    }
+    // The end of the stream is what a connection without a place sees.
+    let is_held = |stream: &UnixStream| {
+        let read = stream.try_read(&mut [0; 1]);
+        read.is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+    };
+    until(async || flood.iter().filter(|s| is_held(s)).count() <= 64).await;
+    let session = host.session().await;
+    // An agent waits as long before it dials a second time.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (mut agent, _) = host.connected(&session).await;
+    agent.beat(2).await;
+    assert!(flood.iter().any(is_held), "the flood went on");
+    host.end().await;
+}
+
+/// AGNT-02: one person has tens of thousands of uids, and all of them
+/// together write few events.
+#[tokio::test]
+async fn the_refusals_of_many_uids_are_few_events() {
+    let host = Host::new().await;
+    let session = host.session().await;
+    let row = host.row(&host.token(&session).await).await;
+    let handshakes = handshakes::Handshakes::new(200, 200);
+    handshakes.learn(&host.agents.shared).await;
+    let refuse = async |uid| {
+        let place = handshakes.begin(uid).unwrap();
+        let peer = admission::Peer {
+            uid,
+            source: place.source,
+            request_id: RequestId::new(),
+        };
+        let code = ErrorCode::AgentWrongSession;
+        admission::refuse(&host.agents.shared, &row, code, peer).await;
+    };
+    for uid in 4_000_000_000..4_000_000_100 {
+        refuse(uid).await;
+    }
+    assert_eq!(host.refusals(&session).await.len(), 10);
+    // They hide nothing that the account of a session does.
+    refuse(uid()).await;
+    assert_eq!(host.refusals(&session).await.len(), 11);
+    host.end().await;
+}
+
 /// AT-SSHX-01-18: the events of refusals have a cap for each source, and
 /// whoever has one address of IPv6 has a whole network of them.
 #[tokio::test]

@@ -455,11 +455,19 @@ fn lingering(facts: &HostFacts) -> Probe {
              asked for the first account of the canary; the rule of the package against it, \
              {RULE}, is missing, or another rule comes before it"
         )),
-        None => lines.push(
-            "host lingering: whether a person can switch it on is not known, because no account \
-             of the canary is set or polkit did not answer"
-                .into(),
-        ),
+        None => {
+            let has_account = |key| known(facts, key).is_some_and(|a| a["account"].is_object());
+            let why = if has_account("canary_user_a") || has_account("canary_user_b") {
+                "polkit did not answer: start polkit where it does not run"
+            } else {
+                "there is no account to ask with: set backends[].canary_user_a and \
+                 backends[].canary_user_b to two accounts that a session could have"
+            };
+            lines.push(format!(
+                "host lingering: whether a person can switch it on is not known, because {why}, \
+                 and run the command again"
+            ));
+        }
     }
     let mut lines = lines.into_iter();
     let Some(first) = lines.next() else {

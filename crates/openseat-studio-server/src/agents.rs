@@ -1,11 +1,13 @@
 //! The endpoint that agents dial, and the channels that are open now
 //! (part 23, the server's side).
 //!
-//! [`listener`] has the socket and the HTTP request, [`admission`] decides
-//! who may connect, and [`connection`] is one agent after its upgrade.
+//! [`listener`] has the socket and the HTTP request, [`handshakes`] bounds
+//! those that come, [`admission`] decides who may connect, and [`connection`]
+//! is one agent after its upgrade.
 
 mod admission;
 mod connection;
+mod handshakes;
 pub(crate) mod listener;
 mod refusals;
 mod ssh;
@@ -13,6 +15,7 @@ mod ssh;
 pub(crate) mod tests;
 
 use connection::End;
+use handshakes::Source;
 use openseat_studio_agent::channel::{self, ChannelStream, Mux};
 use openseat_studio_proxy::{ByteStream, Channels};
 use openseat_studio_store::Store;
@@ -104,7 +107,7 @@ struct Shared {
     /// The highest number of a report of each agent process. It outlives
     /// the connection, because an agent goes on counting.
     seen: Mutex<HashMap<SessionId, Seen>>,
-    refusals: Mutex<Refusals<u32>>,
+    refusals: Mutex<Refusals<Source>>,
     ssh_refusals: Mutex<Refusals<Option<IpAddr>>>,
     /// Whether [`Agents::shut_down`] was called.
     ending: watch::Sender<bool>,

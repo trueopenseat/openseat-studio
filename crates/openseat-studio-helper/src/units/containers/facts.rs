@@ -239,8 +239,14 @@ impl Engine {
             found.holder_fault = Some(words(error));
             return;
         }
-        let answer = async { judge(&ask.info(who).await?, who, ranges).await };
-        found.podman_fault = answer.await.err().map(words);
+        let answer = match ask.info(who).await {
+            Ok(info) => {
+                found.rootless = Some(info.host.security.rootless);
+                judge(&info, who, ranges).await
+            }
+            Err(error) => Err(error),
+        };
+        found.podman_fault = answer.err().map(words);
     }
 }
 

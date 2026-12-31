@@ -1047,6 +1047,24 @@ async fn each_fact_of_the_host_has_its_probe() {
         let report = host.report(OPEN_CONTENT, "").await;
         assert_eq!(report.outcome("CHK-HOST-13"), outcome, "{raised:?}");
     }
+    // CHK-HOST-15: who could not be asked is told what to do for it.
+    for (canary, words) in [
+        (
+            json!({"account": {"uid": 2001, "gid": 1, "name": "a"}}),
+            "start polkit",
+        ),
+        (Value::Null, "set backends[].canary_user_a"),
+    ] {
+        let mut facts = facts();
+        facts["linger"] = json!({"accounts": [], "may": null});
+        facts["canary_user_a"] = canary.clone();
+        facts["canary_user_b"] = canary;
+        let host = Host::with(facts).await;
+        let report = host.report(OPEN_CONTENT, "").await;
+        let message = report.message("CHK-HOST-15");
+        assert!(message.contains(words), "{message}");
+        assert!(message.contains("run the command again"), "{message}");
+    }
     let mut facts = facts();
     facts.as_object_mut().unwrap().remove("pamd_min_uid");
     let host = Host::with(facts).await;
