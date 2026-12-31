@@ -35,7 +35,7 @@ Type=tmpfs
 # its runtime directory. The memory limit of a session's profile does not stop
 # this: an inode of an empty file is not charged to the container's memory.
 # Giving each session its own tmpfs would need the helper to mount, a right it
-# does not have (spec-finding 359).
+# does not have (DL-419).
 #
 # The quota needs Linux 6.6 with CONFIG_TMPFS_QUOTA; without it the mount
 # fails. On such a host a drop-in with this whole line but the three options
