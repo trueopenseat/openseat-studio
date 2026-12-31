@@ -273,7 +273,10 @@ impl Engine {
                 return Err(e.into_error(code));
             }
         }
-        self.host.executed(unit, ask.call.deadline).await?;
+        let begun = self.host.executed(unit, ask.call.deadline).await?;
+        if let Some(group) = group_of(&begun) {
+            command::bound_groups(&group)?;
+        }
         // systemd calls the unit active long before the container runs.
         loop {
             let found = self.host.bus.unit(unit).await;

@@ -1,7 +1,7 @@
 //! Bringing an image into the storage of a person (CNTR-01, HLPR-05).
 
 use super::super::bus::{Phase, Refusal};
-use super::super::host::POLL;
+use super::super::host::group_of;
 use super::ask::Call;
 use super::command;
 use super::engine::{Engine, ready};
@@ -92,7 +92,15 @@ impl Engine {
             Err(e) => return Err(unavailable(e)),
         }
         tracing::info!(%image, uid = who.uid, "an image is brought");
-        tokio::time::sleep(MOMENT.max(POLL)).await;
+        let begun = Instant::now();
+        // A job that has ended needs no limit, and the next request says why
+        // it did.
+        if let Ok(unit) = self.host.executed(&job, begun + MOMENT).await
+            && let Some(group) = group_of(&unit)
+        {
+            command::bound_groups(&group)?;
+        }
+        tokio::time::sleep(MOMENT.saturating_sub(begun.elapsed())).await;
         Ok(answer(ImageState::Pulling))
     }
 }

@@ -2,23 +2,30 @@
 //! (CNTR-01, CNTR-05). All of it is made from typed fields.
 
 use super::super::bus::Property;
+use super::super::host::failed;
 use super::super::template::{self, Limits, SECOND, address, strings};
 use super::super::{DENIED_ADDRESSES, UnitSpec};
 use super::{ContainerSpec, Root, holder, storage};
+use openseat_studio_types::error::Result;
 use openseat_studio_types::helper::Resources;
 use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::image::ImageRef;
 use openseat_studio_types::launcher::NetworkRule;
 use openseat_studio_types::names;
 use openseat_studio_types::units::Size;
+use std::io::Write;
+use std::path::Path;
 use std::time::Duration;
 use zbus::zvariant::Value;
 
 pub const PODMAN: &str = "/usr/bin/podman";
 pub const PASTA: &str = "/usr/bin/pasta";
-/// The address at which a container asks for names. pasta answers there and
-/// passes the question on to the resolver of the host.
-const RESOLVER: &str = "169.254.1.1";
+/// The address at which a container asks for names. pasta passes a question
+/// there on to the resolver of the host, and everything else to the network
+/// of the host as it is. So it is an address of the documentation (RFC 5737),
+/// which nobody has, and none of those that a unit denies: to let one of
+/// these through for names would let through whatever the host has there.
+const RESOLVER: &str = "192.0.2.1";
 
 /// The environment of every Podman command. Its home is a directory of root,
 /// so that no file of the person changes what runs on the host.
@@ -85,7 +92,6 @@ fn inside(profile: &Resources) -> Resources {
 fn common(who: &PosixIdentity, name: &str, limits: &Resources) -> Vec<Property> {
     let mut denied: Vec<_> = Vec::new();
     denied.extend(DENIED_ADDRESSES.iter().filter_map(|a| address(a)));
-    let allowed: Vec<_> = address(&format!("{RESOLVER}/32")).into_iter().collect();
     let mut properties: Vec<Property> = vec![
         ("Description", name.to_owned().into()),
         // By number, as in the unit of a session on the host.
@@ -105,13 +111,15 @@ fn common(who: &PosixIdentity, name: &str, limits: &Resources) -> Vec<Property> 
         ("TimeoutStopUSec", (35 * SECOND).into()),
         ("OOMPolicy", "continue".into()),
         ("Slice", names::SESSION_SLICE.into()),
+        // Podman puts a container in a control group below the unit, under
+        // its limits. Every unit that runs Podman is given it, so a query
+        // reads the same cgroup facts a launch does (HLPR-05).
         ("Delegate", true.into()),
         (
             "DelegateControllers",
             strings(["cpu", "memory", "pids"].map(String::from)),
         ),
         ("IPAddressDeny", Value::from(denied)),
-        ("IPAddressAllow", Value::from(allowed)),
         ("CollectMode", "inactive".into()),
         (
             "SyslogIdentifier",
@@ -121,6 +129,27 @@ fn common(who: &PosixIdentity, name: &str, limits: &Resources) -> Vec<Property> 
     let limits = Limits::from(limits).properties();
     properties.extend(limits.into_iter().map(|(_, name, n)| (name, n.into())));
     properties
+}
+
+/// The most control groups below a unit that is handed to a person. A
+/// container has a few.
+const MOST_GROUPS: u32 = 1000;
+
+/// Limits the groups that the person can make below their unit. When it ends
+/// PID 1 walks through each of them and does nothing else: 80,000 took it 20
+/// seconds. systemd has no property for it. The file stays root's.
+pub fn bound_groups(group: &Path) -> Result<()> {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(group.join("cgroup.max.descendants"));
+    match file.and_then(|mut f| f.write_all(MOST_GROUPS.to_string().as_bytes())) {
+        Err(e) if group.exists() => {
+            tracing::error!(error = %e, "the control groups of a unit have no limit");
+            Err(failed("The control groups of the unit cannot be limited."))
+        }
+        // Without its group the unit has ended.
+        _ => Ok(()),
+    }
 }
 
 /// A question to Podman.
@@ -457,8 +486,67 @@ pub mod tests {
                 "MemoryHigh",
                 "Restart",
                 "PrivateNetwork",
+                "PIDFile",
+                // An address that is let through is let through to the host.
+                "IPAddressAllow",
             ] {
                 assert!(!unit.0.contains_key(name), "{name}");
+            }
+        }
+    }
+
+    /// PID 1 walks through every group below a unit when it ends. A person
+    /// can make them where the unit is handed to them, so only a unit that
+    /// runs a container is, and it has a limit.
+    #[test]
+    fn the_groups_below_a_unit_have_a_limit() {
+        let (spec, container) = spec();
+        let who = &spec.identity;
+        let limit = Duration::from_secs(10);
+        for properties in [
+            launch(&spec, &container),
+            job(who, "openseat-studio-j-pull-1000-x.service", &["/a".into()]),
+            query(
+                who,
+                "openseat-studio-q-x-1.service",
+                &[PODMAN.into()],
+                limit,
+            ),
+        ] {
+            let unit = unit(&properties);
+            assert_eq!(unit.flag("Delegate"), Some(true));
+            assert_eq!(unit.texts("DelegateControllers"), ["cpu", "memory", "pids"]);
+        }
+
+        let group = std::env::temp_dir().join(format!("studio-groups-{}", std::process::id()));
+        std::fs::create_dir_all(&group).unwrap();
+        // The file is the kernel's and is never made.
+        assert!(bound_groups(&group).is_err());
+        let file = group.join("cgroup.max.descendants");
+        assert!(!file.exists());
+        std::fs::write(&file, "max\n").unwrap();
+        bound_groups(&group).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().starts_with("1000"));
+        std::fs::remove_dir_all(&group).unwrap();
+        // The unit has ended.
+        bound_groups(&group).unwrap();
+    }
+
+    /// The address of the resolver is none that the unit denies, or no name
+    /// would be found, and none that a host has.
+    #[test]
+    fn the_resolver_needs_no_hole_in_the_denied_addresses() {
+        let resolver: std::net::Ipv4Addr = RESOLVER.parse().unwrap();
+        assert!(resolver.is_documentation());
+        for denied in DENIED_ADDRESSES {
+            let (net, prefix) = denied.split_once('/').unwrap();
+            if let Ok(net) = net.parse::<std::net::Ipv4Addr>() {
+                let shift = 32 - prefix.parse::<u32>().unwrap();
+                assert_ne!(
+                    u32::from(net) >> shift,
+                    u32::from(resolver) >> shift,
+                    "{denied}"
+                );
             }
         }
     }
