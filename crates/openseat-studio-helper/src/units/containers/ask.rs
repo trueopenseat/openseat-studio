@@ -24,6 +24,9 @@ use zbus::zvariant::{Fd, Value};
 /// The most that a question reads of an answer.
 const MOST: usize = 1 << 20;
 const MOST_WORDS: usize = 16 << 10;
+/// The most of one text in an answer about containers. What an image or a
+/// person puts there is cut, and no text of the Studio is as long.
+const MOST_OF_ONE: usize = 200;
 /// Questions that one request asks at once.
 const AT_ONCE: usize = 8;
 
@@ -35,8 +38,9 @@ pub struct Output {
     pub text: Vec<u8>,
     /// What it wrote to its other output.
     pub words: Vec<u8>,
-    /// Whether there was more than is read.
+    /// Whether there was more than is read, and the same of the words.
     pub cut: bool,
+    pub words_cut: bool,
 }
 
 impl Output {
@@ -90,6 +94,7 @@ pub struct Asking<'a> {
     places: Semaphore,
     /// Whether this request has the turn of the person already.
     has_turn: bool,
+    most_words: usize,
 }
 
 impl<'a> Asking<'a> {
@@ -102,11 +107,19 @@ impl<'a> Asking<'a> {
             count: AtomicU32::new(0),
             places: Semaphore::new(AT_ONCE),
             has_turn: false,
+            most_words: MOST_WORDS,
         }
     }
 
     pub fn with_turn(mut self) -> Self {
         self.has_turn = true;
+        self
+    }
+
+    /// Reads as much of the other output as of the first. In a log it is no
+    /// less of the answer.
+    pub fn with_both_outputs(mut self) -> Self {
+        self.most_words = MOST;
         self
     }
 
@@ -149,7 +162,7 @@ impl<'a> Asking<'a> {
             properties.push((name, Value::Fd(Fd::from(std::os::fd::OwnedFd::from(end)))));
         }
         let mut text = Pipe::new(text, MOST).map_err(failed)?;
-        let mut words = Pipe::new(words, MOST_WORDS).map_err(failed)?;
+        let mut words = Pipe::new(words, self.most_words).map_err(failed)?;
         let started = self.host.bus.start(&name, &properties).await;
         drop(properties);
         started.map_err(|e| e.into_error(self.call.code))?;
@@ -163,6 +176,7 @@ impl<'a> Asking<'a> {
             text: text.read,
             words: words.read,
             cut: text.cut,
+            words_cut: words.cut,
         })
     }
 
@@ -173,7 +187,8 @@ impl<'a> Asking<'a> {
             let limit = self.call.deadline.min(Instant::now() + POLL * 10);
             tokio::join!(text.fill(limit), words.fill(limit));
             tokio::time::sleep(POLL.min(self.left())).await;
-            if text.cut {
+            // Nobody reads the rest, so the program would wait for ever.
+            if text.cut || words.cut {
                 return Ok(None);
             }
             let unit = self.host.bus.unit(name).await;
@@ -227,12 +242,18 @@ impl<'a> Asking<'a> {
             .with("podman", said)
     }
 
-    /// Every container of a person.
+    /// Every container of a person with a name of the Studio.
     pub async fn records(&self, who: &PosixIdentity) -> Result<Vec<Record>> {
-        let all: Option<Vec<Record>> = self
-            .json(who, &["ps", "--all", "--external", "--format", "json"])
-            .await?;
-        Ok(all.unwrap_or_default())
+        let form = format!("--format={}", record_form());
+        let args = ["ps", "--all", "--external", "--no-trunc", &form].map(String::from);
+        let answer = self.podman(who, &args).await?;
+        if answer.status != Some(0) || answer.cut {
+            return Err(self.refused("ps", &answer));
+        }
+        read_records(&answer.text).map_err(|e| {
+            tracing::error!(error = %e, "an answer of podman cannot be read");
+            self.refused("ps", &answer)
+        })
     }
 
     pub async fn info(&self, who: &PosixIdentity) -> Result<Info> {
@@ -240,12 +261,68 @@ impl<'a> Asking<'a> {
     }
 
     pub async fn inspect(&self, who: &PosixIdentity, id: &str) -> Result<Inspected> {
-        let args = ["container", "inspect", "--format", "json", id];
-        let all: Vec<Inspected> = self.json(who, &args).await?;
-        all.into_iter()
-            .find(|c| c.id == id)
+        let form = format!("--format={}", inspected_form());
+        let found: Inspected = self.json(who, &["container", "inspect", &form, id]).await?;
+        Some(found)
+            .filter(|c| c.id == id)
             .ok_or_else(|| Error::new(self.call.code, "Podman does not know the container."))
     }
+}
+
+/// What begins the name of every container of a session.
+const OURS: &str = "openseat-studio-s-";
+
+/// The words of a template of Podman for one text, cut to its bound.
+fn short(what: &str) -> String {
+    [
+        "{{json (printf \"%.",
+        &MOST_OF_ONE.to_string(),
+        "s\" ",
+        what,
+        ")}}",
+    ]
+    .concat()
+}
+
+/// The labels of the Studio out of all that a container has. An image can
+/// have labels of any size.
+fn labels_form(of: &str) -> String {
+    let labels = [
+        names::LABEL_MANAGED_BY,
+        names::LABEL_INSTALLATION,
+        names::LABEL_SESSION,
+        names::LABEL_GENERATION,
+        names::LABEL_START_MARK,
+        names::LABEL_BACKEND,
+    ];
+    let labels = labels.map(|l| {
+        let value = short(&format!("(index {of} \"{l}\")"));
+        format!("\"{l}\":{value}")
+    });
+    labels.join(",")
+}
+
+/// A line of `podman ps` for each container with a name of the Studio, and
+/// an empty one for any other.
+fn record_form() -> String {
+    let form = r#"{{if eq (printf "%.LENs" .Names) "OURS"}}{"Id":{{json .ID}},"Name":NAME,"State":{{json .State}},"ExitCode":{{json .ExitCode}},"Created":{{json .ListContainer.Created.Unix}},"ExitedAt":{{json .ExitedAt}},"Labels":{LABELS}}{{end}}"#;
+    form.replace("LABELS", &labels_form(".ListContainer.Labels"))
+        .replace("NAME", &short(".Names"))
+        .replace("LEN", &OURS.len().to_string())
+        .replace("OURS", OURS)
+}
+
+fn inspected_form() -> String {
+    let form = r#"{"Id":{{json .ID}},"Name":NAME,"State":{"Status":{{json .State.Status}},"Pid":{{json .State.Pid}}},"Config":{"Labels":{LABELS}},"HostConfig":{"NetworkMode":MODE,"LogConfig":{"Type":DRIVER}}}"#;
+    form.replace("LABELS", &labels_form(".Config.Labels"))
+        .replace("NAME", &short(".Name"))
+        .replace("MODE", &short("(print .HostConfig.NetworkMode)"))
+        .replace("DRIVER", &short(".HostConfig.LogConfig.Type"))
+}
+
+fn read_records(text: &[u8]) -> serde_json::Result<Vec<Record>> {
+    let lines = text.split(|b| *b == b'\n').filter(|line| !line.is_empty());
+    lines.map(serde_json::from_slice).collect()
 }
 
 /// The reading end of an output, with a bound.
@@ -307,8 +384,8 @@ impl Pipe {
 #[serde(rename_all = "PascalCase", default)]
 pub struct Record {
     pub id: String,
-    pub names: Option<Vec<String>>,
-    pub labels: Option<BTreeMap<String, String>>,
+    pub name: String,
+    pub labels: BTreeMap<String, String>,
     pub state: String,
     pub exit_code: i32,
     /// Seconds since 1970.
@@ -318,21 +395,22 @@ pub struct Record {
 
 impl Record {
     pub fn label(&self, name: &str) -> Option<&str> {
-        self.labels.as_ref()?.get(name).map(String::as_str)
+        let text = self.labels.get(name).map(String::as_str);
+        // The template gives an empty text for a label that is not there.
+        text.filter(|t| !t.is_empty())
     }
 
     pub fn is_ours(&self) -> bool {
         self.label(names::LABEL_MANAGED_BY) == Some("openseat-studio")
     }
 
-    /// The object of a container of ours.
-    pub fn object(&self) -> Option<ObjectName> {
-        let named = self.names.as_ref()?;
-        named.iter().find_map(|n| names::object_of_container(n))
+    pub fn has_name(&self, name: &str) -> bool {
+        self.name == name
     }
 
-    pub fn has_name(&self, name: &str) -> bool {
-        self.names.iter().flatten().any(|n| n == name)
+    /// The object of a container of ours.
+    pub fn object(&self) -> Option<ObjectName> {
+        names::object_of_container(&self.name)
     }
 
     pub fn created_at(&self) -> Option<Timestamp> {
@@ -425,4 +503,48 @@ pub struct HostConfig {
 #[serde(rename_all = "PascalCase")]
 pub struct LogConfig {
     pub r#type: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What Podman 4.9 wrote for the form of [`record_form`]: a container of
+    /// ours, one of a name that is not ours, and one without a label.
+    #[test]
+    fn the_lines_of_podman_are_read() {
+        let line = r#"{"Id":"58db","Name":"openseat-studio-s-aaaaaaaaaaaaaaaa-g1","State":"exited","ExitCode":3,"Created":1798725904,"ExitedAt":1798725905,"Labels":{"studio.openseat.eu/managed-by":"openseat-studio","studio.openseat.eu/start-mark":"a<b\"c\td","studio.openseat.eu/backend":""}}"#;
+        let all = read_records(format!("{line}\n\n{line}\n").as_bytes()).unwrap();
+        assert_eq!(all.len(), 2);
+        let one = &all[0];
+        assert!(one.is_ours());
+        assert_eq!(one.object().unwrap().as_str(), "s-aaaaaaaaaaaaaaaa-g1");
+        assert_eq!(one.code(), Some(3));
+        assert_eq!(one.label(names::LABEL_START_MARK), Some("a<b\"c\td"));
+        assert_eq!(one.label(names::LABEL_BACKEND), None);
+        assert_eq!(one.label(names::LABEL_SESSION), None);
+        assert!(read_records(b"{").is_err());
+    }
+
+    /// Every text that a person or an image chooses has a bound.
+    #[test]
+    fn a_question_asks_for_no_text_without_a_bound() {
+        for form in [record_form(), inspected_form()] {
+            assert!(form.contains(names::LABEL_START_MARK) && !form.contains("LABELS"));
+            for part in form.split("{{json ").skip(1) {
+                let bounded = part.starts_with("(printf \"%.200s\"");
+                let known = [
+                    ".ID",
+                    ".State",
+                    ".ExitCode",
+                    ".ListContainer.Created",
+                    ".ExitedAt",
+                ];
+                assert!(
+                    bounded || known.iter().any(|k| part.starts_with(k)),
+                    "{part}"
+                );
+            }
+        }
+    }
 }

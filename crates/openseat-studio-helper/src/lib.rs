@@ -444,14 +444,18 @@ impl Helper {
             nonce: String::new(),
             ..object.clone()
         };
-        let ended = units.delete(object, limit).await?;
+        let ended = units.delete(object.clone(), limit).await?;
         // The directory is found by the name alone, so it goes only when no
-        // unit has the name: another incarnation may be using it.
+        // unit has the name: another incarnation may be using it. A unit that
+        // is not surely another one is the one that was to go.
         match units.status(any).await? {
             ObjectStatus::Absent => {
                 blocking(hold.clone(), move || files::remove_runtime_dir(&dir)).await?;
             }
             ObjectStatus::Unknown { .. } => {
+                return Err(Error::of(ErrorCode::LauncherStopFailed));
+            }
+            _ if units.status(object).await? != ObjectStatus::Absent => {
                 return Err(Error::of(ErrorCode::LauncherStopFailed));
             }
             _ => tracing::warn!("a unit of the name stands after the delete of another one"),

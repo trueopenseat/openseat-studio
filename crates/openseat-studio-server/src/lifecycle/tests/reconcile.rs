@@ -94,6 +94,81 @@ async fn an_incomplete_listing_marks_nothing_lost() {
     }
 }
 
+/// A session of the administrator, who is another person.
+async fn of_another(world: &World) -> Session {
+    let session = world
+        .life
+        .start(&world.adm, request(), None, origin())
+        .await
+        .unwrap();
+    world.drive(session.id).await;
+    world.ready(session.id).await
+}
+
+/// AT-SESS-08-4 for one person: what a listing does not know about one is
+/// known about the others.
+#[tokio::test]
+async fn one_who_does_not_answer_holds_up_nobody_else() {
+    let world = World::with(REMOVE).await;
+    let (own, other) = (world.running().await, of_another(&world).await);
+    let (name, id) = stranger();
+    world.plant(&name, id).await;
+    world.pass().await;
+    assert_eq!(world.life.orphans().await.unwrap().items.len(), 1);
+    for gone in [
+        &own.handle.object_name(1),
+        &other.handle.object_name(1),
+        &name,
+    ] {
+        world.host.vanish(gone);
+    }
+    world.host.incomplete_for("ana");
+    world.passes(seconds(7200)).await;
+    assert!(!world.pass().await, "the listing is not complete");
+    assert_eq!(world.session(own.id).await, own);
+    assert_eq!(world.session(other.id).await.state, SessionState::Lost);
+    assert!(world.life.orphans().await.unwrap().items.is_empty());
+    assert!(!world.life.signals(&other).backend_unreachable);
+    // Nothing was counted for the one while nothing was known.
+    world.host.complete_listing();
+    world.pass().await;
+    assert_eq!(world.session(own.id).await.state, SessionState::Running);
+    world.passes(seconds(120)).await;
+    assert_eq!(world.session(own.id).await.state, SessionState::Lost);
+}
+
+/// Nothing of the one who does not answer is removed or marked as gone, and
+/// what was found before is neither counted nor forgotten.
+#[tokio::test]
+async fn the_old_objects_of_one_who_does_not_answer_stay() {
+    for vanish in [false, true] {
+        let world = World::new().await;
+        let session = world.running().await;
+        world.say(&session, exit(1)).await;
+        let failed = world.session(session.id).await;
+        let resumed = world.life.resume(&world.ana, failed, origin()).await;
+        let resumed = resumed.unwrap();
+        world.drive(resumed.id).await;
+        world.ready(resumed.id).await;
+        world.pass().await;
+        let before = world.store.findings().await.unwrap();
+        assert_eq!(before.len(), 1);
+        if vanish {
+            world.host.vanish(&session.handle.object_name(1));
+        }
+        world.host.incomplete_for("ana");
+        world.passes(seconds(7200)).await;
+        assert_eq!(world.store.findings().await.unwrap(), before);
+        assert_eq!(world.count("delete"), 0);
+        let row = world.row(&resumed, 1).await;
+        assert_ne!(row.status, ObjectRowStatus::Removed);
+        world.host.complete_listing();
+        world.passes(seconds(300)).await;
+        let row = world.row(&resumed, 1).await;
+        assert_eq!(row.status, ObjectRowStatus::Removed);
+    }
+}
+
 /// AT-SESS-07-1 and AT-SESS-07-2. The start that waits for the pass is in
 /// `run`.
 #[tokio::test]

@@ -248,6 +248,34 @@ async fn a_stop_without_a_nonce_needs_a_complete_listing() {
     }
 }
 
+/// It is enough that the listing is complete for the person of the session.
+#[tokio::test]
+async fn a_stop_without_a_nonce_waits_for_its_own_person_alone() {
+    for (silent, state) in [
+        ("adm", SessionState::Stopped),
+        ("ana", SessionState::Stopping),
+    ] {
+        let world = World::new().await;
+        let session = world.start().await;
+        world
+            .life
+            .step(session.id, &mut Progress::default())
+            .await
+            .unwrap();
+        world.host.incomplete_for(silent);
+        let session = world.session(session.id).await;
+        world
+            .life
+            .stop(&world.ana, session.clone(), origin())
+            .await
+            .unwrap();
+        assert_eq!(world.drive(session.id).await.state, state, "{silent}");
+        world.host.complete_listing();
+        let stopped = world.work(session.id, seconds(60)).await;
+        assert_eq!(stopped.state, SessionState::Stopped, "{silent}");
+    }
+}
+
 /// SOPS-03: a refusal of the backend ends the stop, and the person tries
 /// again.
 #[tokio::test]

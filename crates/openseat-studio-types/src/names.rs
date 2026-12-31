@@ -51,6 +51,9 @@ pub const PRODUCT_SOCKET: &str = "product.sock";
 pub const CANARY_ROOT: &str = "/run/openseat-studio/canary";
 /// The directory with the evidence of the canary, one file per backend.
 pub const EVIDENCE_DIR: &str = "/var/lib/openseat-studio-helper/check-evidence";
+/// The directory in which the helper keeps whose container an object is, one
+/// file per object. Root alone reads and writes it.
+pub const CONTAINER_OWNERS_DIR: &str = "/var/lib/openseat-studio-helper/containers";
 /// The program that runs inside a session.
 pub const AGENT_PROGRAM: &str = "/usr/lib/openseat-studio/openseat-studio-agent";
 /// The slice of every session unit.

@@ -69,6 +69,8 @@ struct Machine {
     calls: Mutex<Vec<&'static str>>,
     start_fails: Mutex<bool>,
     unknown: Mutex<bool>,
+    /// A delete says that it is done, and the unit goes on.
+    lives_on: Mutex<bool>,
     nonces: AtomicU64,
 }
 
@@ -101,7 +103,7 @@ impl Units for Machine {
         let object = ObjectRef {
             backend: spec.backend.clone(),
             name: spec.object.clone(),
-            nonce: format!("n{}", self.nonces.fetch_add(1, Ordering::SeqCst)),
+            nonce: format!("{:064x}", self.nonces.fetch_add(1, Ordering::SeqCst)),
         };
         let mut units = self.units.lock().unwrap();
         units.insert(spec.object.clone(), (object.clone(), spec));
@@ -114,7 +116,8 @@ impl Units for Machine {
     fn delete(&self, object: ObjectRef, _: Instant) -> BoxFuture<'_, Result<Ended>> {
         self.call("delete");
         let mut units = self.units.lock().unwrap();
-        if units.get(&object.name).is_some_and(|(o, _)| *o == object) {
+        let goes = !*self.lives_on.lock().unwrap();
+        if goes && units.get(&object.name).is_some_and(|(o, _)| *o == object) {
             units.remove(&object.name);
         }
         ready(Ok(Ended::default()))
@@ -128,7 +131,9 @@ impl Units for Machine {
                 why: "the bus is gone".into(),
             }));
         }
-        let there = self.units.lock().unwrap().contains_key(&object.name);
+        let units = self.units.lock().unwrap();
+        let is = |o: &ObjectRef| object.nonce.is_empty() || o.nonce == object.nonce;
+        let there = units.get(&object.name).is_some_and(|(o, _)| is(o));
         ready(Ok(if there {
             ObjectStatus::Creating
         } else {
@@ -709,6 +714,34 @@ async fn a_container_is_started_replaced_and_deleted_as_a_session_is() {
     assert_eq!(code(&answer), "launcher.start_failed");
     let text = answer.to_string();
     assert!(text.contains(&homes.display().to_string()), "{text}");
+}
+
+/// Where a unit of the name goes on, a delete is not done and its directory
+/// stays, unless the unit is another one.
+#[tokio::test]
+#[ignore = "needs root on a machine that is thrown away"]
+async fn a_delete_after_which_the_unit_stands_is_none() {
+    let world = World::new(|_| {}).await;
+    world.person("ana", ANA);
+    let first = start_container("ana");
+    let answer = world.send(&first).await;
+    let nonce = answer["object"]["nonce"].as_str().unwrap().to_owned();
+    let delete = |nonce: &str| {
+        let mut delete = delete(&first, nonce);
+        delete["op"] = json!("delete_container");
+        delete["container_mode"] = json!("rootless");
+        delete
+    };
+    *world.podman.lives_on.lock().unwrap() = true;
+    let answer = world.send(&delete(&nonce)).await;
+    assert_eq!(code(&answer), "launcher.stop_failed", "{answer}");
+    assert!(world.runtime_dir(&first).exists());
+    let answer = world.send(&delete(&"0f".repeat(32))).await;
+    assert_eq!(code(&answer), "no error", "{answer}");
+    assert!(world.runtime_dir(&first).exists());
+    *world.podman.lives_on.lock().unwrap() = false;
+    assert_eq!(code(&world.send(&delete(&nonce)).await), "no error");
+    assert!(!world.runtime_dir(&first).exists());
 }
 
 /// AT-IDEN-02-2, AT-OPER-05: bytes that are no request.
