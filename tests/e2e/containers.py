@@ -2,9 +2,12 @@
 """What the operator, the home and the kernel can do to a session in a
 container, over the installed root helper. `containers.sh` prepares the host
 and starts this as root; the server is played by this program.
-AT-LNCH-04-1 to -04-4 and -04-6 to -04-11, AT-IDEN-05-1 to -05-3."""
+AT-LNCH-04-1 to -04-4 and -04-6 to -04-11, AT-IDEN-05-1 to -05-3.
+Then what one person can do to their own Podman and control groups, and what
+that must not do to anybody else."""
 
 import contextlib
+import hashlib
 import http.server
 import json
 import os
@@ -90,12 +93,13 @@ class Session:
         self.unit = f"openseat-studio-c-{self.handle}-g1.service"
         self.dir = pathlib.Path(f"/run/openseat-studio/s/{self.handle}-g1")
         self.id = new_id()
+        self.installation = new_id()
         self.nonce = None
         self.request = {
             "session_id": self.id, "generation": 1, "object_name": self.name, "user_name": who.pw_name,
             "container_mode": "rootless", "image": IMAGE, "profile": {}, "needs_shell": True,
             "network": "default", "start_mark": os.urandom(16).hex(),
-            "labels": {"installation_id": new_id(), "session_id": self.id, "generation": 1},
+            "labels": {"installation_id": self.installation, "session_id": self.id, "generation": 1},
             "bootstrap": {
                 "launch_token": "oss_agl_" + "A" * 43, "server_address": "/run/openseat-studio/agent/agent.sock",
                 "trust_anchor": "", "handle": self.handle,
@@ -777,7 +781,430 @@ def limits():
     one.end()
 
 
-CASES = [person_and_identity, ranges, storage, home_files, failed_starts, no_manager, lingering, lost_holder, states, limits]
+OWNERS = pathlib.Path("/var/lib/openseat-studio-helper/containers")
+
+
+def code_as(who, text, *args, **more):
+    """A program of the person that goes on, for example to hold a lock."""
+    return subprocess.Popen(as_person(who, "python3", "-I", "-c", text, *args), stdout=subprocess.PIPE, text=True, **more)
+
+
+@contextlib.contextmanager
+def without_podman(who, how):
+    """The Podman of a person that knows nothing, fails, or never answers. The
+    person does all of it."""
+    storage = STORAGE / who.pw_name
+    known = [storage / name for name in ("libpod", "db.sql", "overlay-containers") if (storage / name).exists()]
+    lists = storage / "overlay-containers"
+    held = None
+    moved = []
+    if how == "empty":
+        for file in known:
+            run(*as_person(who, "mv", file, f"{file}.away"))
+            moved.append(file)
+    elif how == "broken":
+        run(*as_person(who, "mv", lists, f"{lists}.away"))
+        run(*as_person(who, "mkdir", lists))
+        run(*as_person(who, "sh", "-c", 'echo x >"$0/containers.json"; echo x >"$0/volatile-containers.json"', lists))
+        moved.append(lists)
+    else:
+        held = code_as(who, "import fcntl, sys, time\n"
+                            "held = [open(name, 'r+') for name in sys.argv[1:]]\n"
+                            "for one in held: fcntl.lockf(one, fcntl.LOCK_EX)\n"
+                            "print('held', flush=True); time.sleep(600)",
+                       f"{lists}/containers.lock", f"{storage}/storage.lock")
+        check("the locks are held", held.stdout.readline() == "held\n")
+    try:
+        yield
+    finally:
+        if held:
+            held.kill()
+            held.wait()
+        for file in moved:
+            shutil.rmtree(file, ignore_errors=True) if file.is_dir() else file.unlink(missing_ok=True)
+            pathlib.Path(f"{file}.away").rename(file)
+
+
+@contextlib.contextmanager
+def mount_of(who, place):
+    """A file system that the person serves, over a directory of theirs. It
+    answers nobody else, and never says why."""
+    served = """
+import ctypes, os, socket, struct, subprocess, sys
+one, other = socket.socketpair()
+done = subprocess.Popen(["fusermount3", "-o", "rootmode=40000,fsname=x", "--", sys.argv[1]] if False else
+    ["fusermount3", "-o", "fsname=x,nonempty", "--", sys.argv[1]], pass_fds=[other.fileno()],
+    env={"_FUSE_COMMFD": str(other.fileno()), "PATH": "/usr/bin"})
+_, fds, _, _ = socket.recv_fds(one, 16, 1)
+done.wait()
+fuse = fds[0]
+ask = os.read(fuse, 1 << 20)
+unique = struct.unpack_from("=IIQ", ask)[2]
+body = struct.pack("=IIIIHHI", 7, 19, 0, 0, 0, 0, 4096)
+os.write(fuse, struct.pack("=IiQ", 16 + len(body), 0, unique) + body)
+print("mounted", flush=True)
+sys.stdin.read()
+"""
+    program = code_as(who, served, str(place), stdin=subprocess.PIPE)
+    check("it is mounted", program.stdout.readline() == "mounted\n")
+    try:
+        yield program
+    finally:
+        run("umount", "--lazy", place)
+        program.kill()
+        program.wait()
+
+
+def listed(session):
+    return ask("list_containers", {"container_mode": "rootless", "installation_id": session.installation})
+
+
+def move_out(one):
+    """The person takes every process of the container out of its group, and
+    makes groups that look like those of other containers."""
+    group = one.group()
+    decoys = [group / f"libpod-payload-{os.urandom(32).hex()}" for _ in range(20)]
+    run(*as_person(one.who, "mkdir", group / "x", group / ("libpod-payload-" + "z" * 64), *decoys))
+    payload = group / f"libpod-payload-{one.nonce}"
+    for pid in list_processes(payload):
+        run(*as_person(one.who, "sh", "-c", 'echo "$0" >"$1/cgroup.procs"', pid, group / "x"))
+    check("the group of the container is empty", not list_processes(payload))
+    return list_processes(group)
+
+
+def moved_processes():
+    """Files and groups of a person never prove that something is gone."""
+    for how in ("empty", "broken"):
+        for op in ("stop_container", "delete_container"):
+            one = Session(ANA).start()
+            processes = move_out(one)
+            check("something runs", processes)
+            with without_podman(ANA, how):
+                answer = one.status()
+                check(f"it runs: {answer}", answer["status"]["variant"] == "Running")
+                answer = ask(op, {**one._object(), "generation": 1, "grace": "1s"} if op == "stop_container"
+                             else {**one._object(), "generation": 1})
+                left = [p for p in processes if pathlib.Path(f"/proc/{p}").exists()]
+                check(f"{op} with a {how} storage leaves {left}: {answer}", not left)
+            one.end()
+    # A unit of ours without a word of root about it, as from an old helper.
+    one = Session(ANA).start()
+    (OWNERS / f"{one.name}.json").unlink()
+    processes = move_out(one)
+    answer = one.status()
+    check(f"it runs: {answer}", answer["status"]["variant"] == "Running")
+    seen = listed(one)
+    check(f"a listing finds it: {seen}", seen["complete"] and (OWNERS / f"{one.name}.json").exists())
+    one.end()
+    check("nothing runs", not [p for p in processes if pathlib.Path(f"/proc/{p}").exists()])
+
+
+def one_person_alone():
+    """What one person breaks is broken for them alone."""
+    def others_go_on(what):
+        two = Session(BEN).start()
+        seen = listed(two)
+        check(f"{what}, the listing has {[o['ref']['name'] for o in seen['objects']]}: {seen}",
+              [o["ref"]["nonce"] for o in seen["objects"]] == [two.nonce])
+        check(f"{what}, it is incomplete for him: {seen}",
+              not seen["complete"] and seen["incomplete_for"] == [ANA.pw_name])
+        began = time.monotonic()
+        ask("stop_container", {**two._object(), "generation": 1, "grace": "1s"})
+        two.comes_to("exited")
+        two.end()
+        answer = two.status()
+        check(f"{what}, a removal is known: {answer}", answer["status"] == {"variant": "Absent"})
+        check(f"{what}, nobody waits", time.monotonic() - began < 20)
+
+    one = Session(ANA).start()
+    ended = Session(ANA).start()
+    run("systemctl", "stop", ended.unit)
+    for how in ("broken", "locked"):
+        with without_podman(ANA, how):
+            others_go_on(how)
+            seen = {o["ref"]["nonce"]: o["status"]["variant"] for o in listed(one)["objects"]}
+            check(f"what runs is known: {seen}", seen == {one.nonce: "Running"})
+            seen = {o["ref"]["nonce"]: o["status"]["variant"] for o in listed(ended)["objects"]}
+            check(f"what ended is not: {seen}", seen == {ended.nonce: "Unknown"})
+            answer = ended.status()
+            check(f"nor by itself: {answer}", answer["status"]["variant"] == "Unknown")
+            answer = ask("delete_container", {**ended._object(), "generation": 1})
+            check(f"its removal fails: {answer}", code_of(answer) == "launcher.stop_failed")
+    ended.end()
+    one.end()
+    one = Session(ANA).start()
+    run("systemctl", "stop", one.unit)
+    run("systemctl", "stop", holder(ANA))
+    with mount_of(ANA, STORAGE / ANA.pw_name) as program:
+        others_go_on("mounted")
+        Session(ANA).refused("launcher.start_failed", "FUSE")
+        program.kill()
+        program.wait()
+        others_go_on("mounted by nobody")
+    # The account is gone, and its files stay.
+    accounts = pathlib.Path("/etc/passwd")
+    before = accounts.read_text()
+    changed_name = before.replace(f"{ANA.pw_name}:", f"{ANA.pw_name}-away:", 1)
+    accounts.write_text(changed_name)
+    try:
+        others_go_on("without an account")
+        answer = one.status()
+        check(f"nobody can say: {answer}", answer["status"]["variant"] == "Unknown")
+    finally:
+        accounts.write_text(before)
+    one.end()
+    check("the listing is whole again", listed(one).get("complete") is True)
+
+
+def forged_record():
+    """A container in the storage of somebody else is nobody's object."""
+    one = Session(ANA).start()
+    labels = json.loads(podman(ANA, "inspect", "-f", "{{json .Config.Labels}}", one.nonce))
+    more = [f"--label={name}={value}" for name, value in labels.items()]
+    Session(BEN).start().end()
+    podman(BEN, "create", f"--name=openseat-studio-{one.name}", *more, IMAGE, "true")
+    forged = podman(BEN, "ps", "-aq", "--no-trunc", "--filter", f"name={one.name}")
+    # The same id, as the person can write it into their own files.
+    storage = STORAGE / BEN.pw_name
+    lists = [f for f in (storage / "overlay-containers").glob("*containers.json") if forged in f.read_text()]
+    database = [f for f in (storage / "db.sql", storage / "libpod/bolt_state.db") if f.exists()]
+    kept = {file: file.read_bytes() for file in [*lists, *database]}
+    for file in kept:
+        file.write_bytes(kept[file].replace(forged.encode(), one.nonce.encode()))
+    (storage / "overlay-containers" / forged).rename(storage / "overlay-containers" / one.nonce)
+    print("   his Podman calls it", podman(BEN, "ps", "-a", "--no-trunc", "--format", "{{.ID}} {{.Names}}", status=None), flush=True)
+    try:
+        run("systemctl", "stop", one.unit)
+        run("systemctl", "reset-failed", one.unit, status=None)
+        seen = listed(one)
+        check(f"it is listed once: {seen}", [o["ref"]["nonce"] for o in seen["objects"]] == [one.nonce])
+        one.comes_to("exited")
+        one.end()
+        answer = one.status()
+        check(f"it is gone: {answer}", answer["status"] == {"variant": "Absent"})
+        answer = ask("container_logs", {**one._object(), "tail": 10})
+        check(f"it has no log: {answer}", answer["lines"] == [])
+        seen = listed(one)
+        check(f"it is only counted: {seen}", not seen["objects"] and seen["foreign"] >= 1)
+    finally:
+        (storage / "overlay-containers" / one.nonce).rename(storage / "overlay-containers" / forged)
+        for file, content in kept.items():
+            file.write_bytes(content)
+        podman(BEN, "rm", "--force", forged)
+    check("the record of root is gone", not (OWNERS / f"{one.name}.json").exists())
+
+
+def layers_behind_a_link():
+    """Root follows no link in a storage."""
+    Session(ANA).start().end()
+    storage = STORAGE / ANA.pw_name
+    secret = pathlib.Path("/root/studio-suite-secret")
+    (secret / "nobody-knows-this" / "diff").mkdir(parents=True)
+    # It is a link from the moment in which Podman has answered.
+    swap = code_as(ANA, "import os, sys, time\n"
+                        "os.chdir(sys.argv[1]); os.symlink('/root/studio-suite-secret', 'link')\n"
+                        "print('ready', flush=True)\n"
+                        "import ctypes; c = ctypes.CDLL(None)\n"
+                        "end = time.monotonic() + 40\n"
+                        "while time.monotonic() < end:\n"
+                        "    c.renameat2(-100, b'link', -100, b'overlay', 2); time.sleep(.004)\n"
+                        "    c.renameat2(-100, b'link', -100, b'overlay', 2); time.sleep(.004)\n", storage)
+    swap.stdout.readline()
+    said = []
+    try:
+        for _ in range(12):
+            one = Session(ANA)
+            said.append(json.dumps(one.try_start()))
+            if one.nonce:
+                ask("delete_container", {**one._object(), "generation": 1})
+    finally:
+        swap.kill()
+        swap.wait()
+        link = storage / "link"
+        if not link.is_symlink():
+            aside = storage / "overlay"
+            check("the layers are found again", aside.is_symlink())
+            aside.unlink()
+            link.rename(aside)
+        else:
+            link.unlink()
+        shutil.rmtree(secret)
+    print("   refused by the link:", sum("is a link" in s for s in said), "of", len(said), flush=True)
+    check(f"nothing is told of what is behind it: {said}", not any("nobody-knows-this" in s for s in said))
+    Session(ANA).start().end()
+
+
+def large_labels():
+    """An image can say as much as it likes."""
+    Session(ANA).start().end()
+    storage = STORAGE / ANA.pw_name
+    where = storage / "big"
+    podman(ANA, "save", "--format=docker-dir", "-o", where, IMAGE)
+    manifest = json.loads((where / "manifest.json").read_text())
+    config = where / manifest["config"]["digest"].split(":")[1]
+    about = json.loads(config.read_text())
+    about["config"]["Labels"] = {"big": "<" * 300_000}
+    text = json.dumps(about).encode()
+    digest = hashlib.sha256(text).hexdigest()
+    config.unlink()
+    (where / digest).write_bytes(text)
+    manifest["config"] |= {"digest": f"sha256:{digest}", "size": len(text)}
+    (where / "manifest.json").write_text(json.dumps(manifest))
+    image = IMAGE.rpartition(":")[0] + ":big"
+    podman(ANA, "push", "--tls-verify=false", f"dir:{where}", f"docker://{image}", status=None)
+    run(*as_person(ANA, "true"))
+    skopeo = podman(ANA, "pull", f"dir:{where}")
+    podman(ANA, "tag", skopeo, image)
+    podman(ANA, "push", "--tls-verify=false", image)
+    podman(ANA, "rmi", "--force", skopeo)
+    shutil.rmtree(where)
+    check(f"the image: {bring(ANA, image)}", True)
+    one = Session(ANA)
+    one.request["image"] = image
+    one.start()
+    seen = listed(one)
+    check(f"it is listed: {str(seen)[:400]}", seen["complete"] and len(seen["objects"]) == 1)
+    one.end()
+    # A start that fails after its container was made clears it away.
+    two = Session(ANA)
+    two.request["image"] = image
+    began = threading.Thread(target=two.try_start)
+    began.start()
+    while not (two.shown("ControlGroup") and list_processes(two.group())) and began.is_alive():
+        time.sleep(0.05)
+    run("systemctl", "kill", "--signal=KILL", two.unit, status=None)
+    began.join()
+    if not two.nonce:
+        left = podman(ANA, "ps", "-a", "--format", "{{.Names}}").split()
+        check(f"no container is left: {left}", f"openseat-studio-{two.name}" not in left)
+        check("nobody waits for it", not (OWNERS / f"{two.name}.json").exists())
+    else:
+        two.end()
+    podman(ANA, "rmi", "--force", image)
+
+
+def long_log():
+    """A log is read to its end, whatever output it was written to."""
+    one = Session(ANA).start()
+    write = ("import os\n"
+             "for n in range(6000): os.write({fd}, (f'{name} {{n:05}} ' + 'x' * 200 + '\\n').encode())")
+    log = pathlib.Path(podman(ANA, "inspect", "-f", "{{.HostConfig.LogConfig.Path}}", one.nonce))
+    lines = []
+    for n in range(6000):
+        for name in ("stdout", "stderr"):
+            at = f"2026-01-02T03:04:{n // 1000:02}.{n % 1000:03}{0 if name == 'stdout' else 1:06}+00:00"
+            lines.append(f"{at} {name} F {name} {n:05} {'x' * 200}\n")
+    before = log.read_text()
+    log.write_text("".join(lines) + before)
+    text, cursor, began = [], None, time.monotonic()
+    while True:
+        answer = ask("container_logs", {**one._object(), **({"cursor": cursor} if cursor else {})})
+        check(f"a page: {str(answer)[:300]}", not code_of(answer))
+        if not answer["lines"]:
+            break
+        text += [line["text"] for line in answer["lines"]]
+        cursor = answer["cursor"]
+    ours = [t for t in text if t.endswith("x" * 200)]
+    wanted = [f"{name} {n:05} {'x' * 200}" for n in range(6000) for name in ("stdout", "stderr")]
+    check(f"every line once and in order: {len(ours)} of {len(wanted)}", ours == wanted)
+    print(f"   read in {time.monotonic() - began:.0f} s", flush=True)
+    one.end()
+
+
+def many_questions():
+    """One person never has all places of the helper."""
+    one = Session(ANA).start()
+    ended = Session(ANA).start()
+    run("systemctl", "stop", ended.unit)
+    with without_podman(ANA, "locked"):
+        end = time.monotonic() + 25
+        codes = []
+
+        def flood():
+            while time.monotonic() < end:
+                with contextlib.suppress(OSError, ConnectionError):
+                    codes.append(code_of(ask("container_logs", {**one._object(), "tail": 10})))
+
+        threads = [threading.Thread(target=flood) for _ in range(40)]
+        for thread in threads:
+            thread.start()
+        time.sleep(3)
+        began = time.monotonic()
+        two = Session(BEN).start()
+        two.end()
+        took = time.monotonic() - began
+        answer = ask("stop_container", {**one._object(), "generation": 1, "grace": "1s"})
+        check(f"her own session is stopped: {answer}", not code_of(answer))
+        for thread in threads:
+            thread.join()
+        print(f"   {len(codes)} questions; a start and a removal of him took {took:.1f} s", flush=True)
+        check("he does not wait", took < 15)
+        check(f"what is too much is refused: {set(codes)}", "launcher.unavailable" in codes)
+    ended.end()
+    one.end()
+
+
+def broken_pull():
+    """What a pull leaves that is killed goes."""
+    Session(ANA).start().end()
+    data = STORAGE / ANA.pw_name / "openseat-studio-podman"
+    big = os.urandom(8 << 20)
+
+    class Slow(http.server.BaseHTTPRequestHandler):
+        """A registry whose layer has no end."""
+        def do_GET(self):
+            layer, config = "sha256:" + "0" * 64, b'{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}'
+            named = "sha256:" + hashlib.sha256(config).hexdigest()
+            manifest = json.dumps({
+                "schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": named, "size": len(config)},
+                "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": layer, "size": 1 << 40}],
+            }).encode()
+            endless = self.path.endswith(layer)
+            body = big if endless else config if self.path.endswith(named) else manifest if "manifests" in self.path else b"{}"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.oci.image.manifest.v1+json" if body is manifest else "application/octet-stream")
+            self.send_header("Content-Length", str(1 << 40 if endless else len(body)))
+            self.end_headers()
+            with contextlib.suppress(OSError):
+                if self.command == "GET":
+                    self.wfile.write(body)
+                while endless:
+                    time.sleep(0.2)
+                    self.wfile.write(big[:1 << 16])
+
+        do_HEAD = do_GET
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    address = f"127.0.0.1:{server.server_port}"
+    registries = pathlib.Path("/etc/containers/registries.conf")
+    size = lambda: sum(f.stat().st_size for f in data.rglob("*") if f.is_file() and not f.is_symlink())
+    with changed(registries, registries.read_text() + f'[[registry]]\nlocation = "{address}"\ninsecure = true\n'):
+        before = size()
+        for _ in range(2):
+            members = {"container_mode": "rootless", "user_name": ANA.pw_name, "image": f"{address}/slow:1"}
+            answer = ask("pull_image", members)
+            check(f"a pull began: {answer}", answer.get("state") == "pulling")
+            end = time.monotonic() + 30
+            while size() < before + (4 << 20):
+                check(f"it writes: {size()}", time.monotonic() < end)
+                time.sleep(0.2)
+            jobs = run("systemctl", "list-units", "--plain", "--no-legend", f"openseat-studio-j-pull-{ANA.pw_uid}-*").split()
+            run("systemctl", "kill", "--signal=KILL", jobs[0])
+            time.sleep(2)
+            check(f"nothing is left: {size()} and {before} before", size() <= before + (1 << 20))
+            answer = ask("pull_image", members)
+            check(f"it failed: {answer}", answer.get("state") == "failed")
+    server.shutdown()
+
+
+CASES = [person_and_identity, ranges, storage, home_files, failed_starts, no_manager, lingering, lost_holder, states, limits,
+         moved_processes, one_person_alone, forged_record, layers_behind_a_link, large_labels, long_log, many_questions,
+         broken_pull]
 only = sys.argv[2:]
 for who in (ANA, BEN):
     answer = bring(who, IMAGE)
