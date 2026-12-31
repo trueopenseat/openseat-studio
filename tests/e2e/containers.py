@@ -1345,16 +1345,24 @@ def broken_pull():
             members = {"container_mode": "rootless", "user_name": ANA.pw_name, "image": f"{address}/slow:1"}
             answer = ask("pull_image", members)
             check(f"a pull began: {answer}", answer.get("state") == "pulling")
+            jobs = run("systemctl", "list-units", "--plain", "--no-legend", f"openseat-studio-j-pull-{ANA.pw_uid}-*").split()
+            group = pathlib.Path("/sys/fs/cgroup" + run("systemctl", "show", "-P", "ControlGroup", jobs[0]))
+            most = (group / "cgroup.max.descendants").read_text().strip()
+            check(f"the groups below it have a limit: {most}", most == "1000")
             end = time.monotonic() + 30
             while size() < before + (4 << 20):
                 check(f"it writes: {size()}", time.monotonic() < end)
                 time.sleep(0.2)
-            jobs = run("systemctl", "list-units", "--plain", "--no-legend", f"openseat-studio-j-pull-{ANA.pw_uid}-*").split()
             run("systemctl", "kill", "--signal=KILL", jobs[0], status=None)
             time.sleep(2)
             check(f"nothing is left: {size()} and {before} before", size() <= before + (1 << 20))
             answer = ask("pull_image", members)
             check(f"it failed: {answer}", answer.get("state") == "failed")
+            # The next one takes a while to clear away what an earlier one left.
+            left = data / f"pull-{jobs[0].removesuffix('.service').rpartition('-')[2]}"
+            fill = "import os, sys\nos.mkdir(sys.argv[1])\nfor n in range(200_000): os.mknod(f'{sys.argv[1]}/{n}')"
+            run(*as_person(ANA, "python3", "-c", fill, left))
+        run(*as_person(ANA, "rm", "-rf", left))
     server.shutdown()
 
 
