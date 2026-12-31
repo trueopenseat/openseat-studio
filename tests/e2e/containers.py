@@ -886,6 +886,11 @@ def moved_processes():
                              else {**one._object(), "generation": 1})
                 left = [p for p in processes if pathlib.Path(f"/proc/{p}").exists()]
                 check(f"{op} with a {how} storage leaves {left}: {answer}", not left)
+            if op == "delete_container" and how == "empty":
+                # The person hid the record. When it is back it is a container of theirs and no session.
+                check(f"it was removed: {answer}", not code_of(answer) and not one.dir.exists())
+                check(f"it is absent: {one.status()}", one.status()["status"] == {"variant": "Absent"})
+                podman(ANA, "rm", "--force", one.nonce)
             one.end()
     # A unit of ours without a word of root about it, as from an old helper.
     one = Session(ANA).start()
@@ -961,7 +966,7 @@ def forged_record():
     one = Session(ANA).start()
     labels = json.loads(podman(ANA, "inspect", "-f", "{{json .Config.Labels}}", one.nonce))
     more = [f"--label={name}={value}" for name, value in labels.items()]
-    Session(BEN).start().end()
+    his = Session(BEN).start()
     podman(BEN, "create", f"--name=openseat-studio-{one.name}", *more, IMAGE, "true")
     forged = podman(BEN, "ps", "-aq", "--no-trunc", "--filter", f"name={one.name}")
     # The same id, as the person can write it into their own files.
@@ -991,6 +996,7 @@ def forged_record():
         for file, content in kept.items():
             file.write_bytes(content)
         podman(BEN, "rm", "--force", forged)
+    his.end()
     check("the record of root is gone", not (OWNERS / f"{one.name}.json").exists())
 
 
@@ -1133,6 +1139,8 @@ def many_questions():
             while time.monotonic() < end:
                 with contextlib.suppress(OSError, ConnectionError):
                     codes.append(code_of(ask("container_logs", {**one._object(), "tail": 10})))
+                # It is the places that are tried, and not the processor.
+                time.sleep(0.1)
 
         threads = [threading.Thread(target=flood) for _ in range(40)]
         for thread in threads:
