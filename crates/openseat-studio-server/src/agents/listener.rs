@@ -1,6 +1,7 @@
 //! The socket that agents dial and its one route (AGNT-01).
 
 use super::admission::{self, Admitted, Peer};
+use super::handshakes::{Handshake, Handshakes};
 use super::{Events, Shared, connection, lock};
 use crate::api::problem;
 use axum::body::Body;
@@ -13,7 +14,6 @@ use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::RequestId;
 use openseat_studio_types::names::{AGENT_PATH, AGENT_SUBPROTOCOL};
 use openseat_studio_types::secret::Secret;
-use std::collections::HashMap;
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -26,9 +26,6 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 /// How long a client may take from the connect to the end of the handshake.
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(10);
-/// How many connections of one account may be in the handshake at once.
-/// Every local account reaches the socket, and none may use it up.
-const MOST_HANDSHAKES: u32 = 64;
 /// How long the connections have at an orderly end.
 const END_WAIT: Duration = Duration::from_secs(5);
 const HEAD_LIMIT: usize = 16 * 1024;
@@ -111,13 +108,15 @@ pub(super) async fn serve(shared: &Arc<Shared>, events: &Arc<dyn Events>) -> Res
     };
     // Dropped with this future, and every connection with it.
     let mut connections = JoinSet::new();
-    let handshakes = Handshakes::default();
+    let handshakes = Handshakes::of_process();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
             accepted = socket.listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    if let Some(handshake) = handshakes.begin(&stream) {
+                    let Ok(peer) = stream.peer_cred() else { continue };
+                    handshakes.learn(shared).await;
+                    if let Some(handshake) = handshakes.begin(peer.uid()) {
                         connections.spawn(connect(shared.clone(), events.clone(), stream, handshake));
                     }
                 }
@@ -133,6 +132,11 @@ pub(super) async fn serve(shared: &Arc<Shared>, events: &Arc<dyn Events>) -> Res
                 }
             }
             _ = tick.tick() => {
+                // One line for all of them, or a flood would fill the log too.
+                let connections = handshakes.turned_away();
+                if connections > 0 {
+                    tracing::warn!(connections, "too many open handshakes on the agent socket");
+                }
                 let now = shared.clock.now();
                 let mut over = lock(&shared.refusals).ended(now);
                 over.extend(lock(&shared.ssh_refusals).ended(now));
@@ -156,44 +160,6 @@ async fn asked_to_end(ending: &mut watch::Receiver<bool>) {
     let _ = ending.wait_for(|end| *end).await;
 }
 
-/// The connections in the handshake, by account.
-#[derive(Default)]
-struct Handshakes(Arc<Mutex<HashMap<u32, u32>>>);
-
-struct Handshake {
-    counts: Arc<Mutex<HashMap<u32, u32>>>,
-    uid: u32,
-}
-
-impl Handshakes {
-    fn begin(&self, stream: &UnixStream) -> Option<Handshake> {
-        let uid = stream.peer_cred().ok()?.uid();
-        let mut counts = lock(&self.0);
-        let count = counts.entry(uid).or_default();
-        if *count >= MOST_HANDSHAKES {
-            tracing::warn!(uid, "too many open handshakes on the agent socket");
-            return None;
-        }
-        *count += 1;
-        Some(Handshake {
-            counts: self.0.clone(),
-            uid,
-        })
-    }
-}
-
-impl Drop for Handshake {
-    fn drop(&mut self) {
-        let mut counts = lock(&self.counts);
-        if let Some(count) = counts.get_mut(&self.uid) {
-            *count -= 1;
-            if *count == 0 {
-                counts.remove(&self.uid);
-            }
-        }
-    }
-}
-
 /// One connection, from its request to its end.
 async fn connect(
     shared: Arc<Shared>,
@@ -203,6 +169,7 @@ async fn connect(
 ) {
     let peer = Peer {
         uid: handshake.uid,
+        source: handshake.source,
         request_id: RequestId::new(),
     };
     let admitted = Mutex::new(None);
