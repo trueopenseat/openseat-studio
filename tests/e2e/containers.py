@@ -1090,8 +1090,10 @@ def large_labels():
     began = threading.Thread(target=two.try_start)
     began.start()
     while began.is_alive():
-        if any(two.name in f.read_text() for f in (storage / "overlay-containers").glob("*containers.json")):
-            break
+        # Beside a question, which makes the server of all threads.
+        with AS_SERVER:
+            if any(two.name in f.read_text() for f in (storage / "overlay-containers").glob("*containers.json")):
+                break
         time.sleep(0.02)
     run("systemctl", "kill", "--signal=KILL", two.unit, status=None)
     began.join()

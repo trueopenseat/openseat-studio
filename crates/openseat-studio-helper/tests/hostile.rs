@@ -736,7 +736,7 @@ async fn a_delete_after_which_the_unit_stands_is_none() {
     let answer = world.send(&delete(&nonce)).await;
     assert_eq!(code(&answer), "launcher.stop_failed", "{answer}");
     assert!(world.runtime_dir(&first).exists());
-    let answer = world.send(&delete("another")).await;
+    let answer = world.send(&delete(&"0f".repeat(32))).await;
     assert_eq!(code(&answer), "no error", "{answer}");
     assert!(world.runtime_dir(&first).exists());
     *world.podman.lives_on.lock().unwrap() = false;
