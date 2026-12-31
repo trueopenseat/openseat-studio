@@ -1001,18 +1001,26 @@ def layers_behind_a_link():
     secret = pathlib.Path("/root/studio-suite-secret")
     (secret / "nobody-knows-this" / "diff").mkdir(parents=True)
     # It is a link from the moment in which Podman has answered.
-    swap = code_as(ANA, "import os, sys, time\n"
-                        "os.chdir(sys.argv[1]); os.symlink('/root/studio-suite-secret', 'link')\n"
-                        "print('ready', flush=True)\n"
-                        "import ctypes; c = ctypes.CDLL(None)\n"
-                        "end = time.monotonic() + 40\n"
-                        "while time.monotonic() < end:\n"
-                        "    c.renameat2(-100, b'link', -100, b'overlay', 2); time.sleep(.004)\n"
-                        "    c.renameat2(-100, b'link', -100, b'overlay', 2); time.sleep(.004)\n", storage)
+    swap = code_as(ANA, """
+import ctypes, glob, os, sys, time
+os.chdir(sys.argv[1])
+os.symlink("/root/studio-suite-secret", "link")
+exchange = lambda: ctypes.CDLL(None).renameat2(-100, b"link", -100, b"overlay", 2)
+def asks():
+    for file in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            if b"\\0info\\0--format" in open(file, "rb").read(): return True
+        except OSError: pass
+print("ready", flush=True)
+while True:
+    while not asks(): time.sleep(.002)
+    while asks(): pass
+    exchange(); time.sleep(1); exchange()
+""", storage)
     swap.stdout.readline()
     said = []
     try:
-        for _ in range(12):
+        for _ in range(4):
             one = Session(ANA)
             said.append(json.dumps(one.try_start()))
             if one.nonce:
@@ -1030,6 +1038,7 @@ def layers_behind_a_link():
             link.unlink()
         shutil.rmtree(secret)
     print("   refused by the link:", sum("is a link" in s for s in said), "of", len(said), flush=True)
+    check("a link is refused", any("is a link" in s for s in said))
     check(f"nothing is told of what is behind it: {said}", not any("nobody-knows-this" in s for s in said))
     Session(ANA).start().end()
 
@@ -1194,7 +1203,7 @@ def broken_pull():
                 check(f"it writes: {size()}", time.monotonic() < end)
                 time.sleep(0.2)
             jobs = run("systemctl", "list-units", "--plain", "--no-legend", f"openseat-studio-j-pull-{ANA.pw_uid}-*").split()
-            run("systemctl", "kill", "--signal=KILL", jobs[0])
+            run("systemctl", "kill", "--signal=KILL", jobs[0], status=None)
             time.sleep(2)
             check(f"nothing is left: {size()} and {before} before", size() <= before + (1 << 20))
             answer = ask("pull_image", members)
