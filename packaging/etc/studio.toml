@@ -68,6 +68,12 @@
 # "registry.example.com/team/ide:1", which has the products of its types.
 # A session in a container does not reach its own host at the main address of
 # that host. Other hosts it reaches.
+# A disk quota for an account does not hold a person here. What a container
+# writes into its storage and into the home can belong to the subordinate ids,
+# and such a quota counts each id for itself. Give each storage directory and
+# each home a project quota or a file system of its own, and keep both off the
+# file system of /var/lib/openseat-studio, which the server needs. The storage
+# of a deleted user is not removed with the home.
 #[[backends]]
 #name = "containers"
 #kind = "container"
@@ -89,7 +95,10 @@
 # other accounts of the host can connect to one port; `check` says which.
 #enabled = ["code-server", "terminal"]
 # The AI chat that code-server brings (Copilot). It sends what people ask, and
-# code with it, to a service outside your organisation, so it is off.
+# code with it, to a service outside your organisation, so it is off by default.
+# That is no block: a person can still start a sign-in to it on purpose, in a
+# folder that asks for the chat. To prevent that, block the addresses of the
+# service in your network. github.com is one of them, and clones need it too.
 #code_server_ai_chat = false
 # Session types of your own: one file <name>.toml for each. The directory, its
 # files and all directories above it have to belong to root, and nobody else
@@ -246,6 +255,8 @@
 # Who may open a port of a session beside its owner. The owner shares it, up
 # to this ceiling: "off", "owner", "named" (people and groups), "signed_in" or
 # "public_link" (anyone with the link, without an account).
+# What visitors make a session work can hold off its idle stop, so set
+# idle.max_lifetime, below, where people may share.
 #[sharing]
 #default_ceiling = "owner"
 # The ceiling of the members of a group. The lowest of the groups of a person
@@ -256,6 +267,12 @@
 #public_link_max_expiry = "7d"
 #public_link_requests_per_minute_per_link = 600
 #public_link_requests_per_minute_per_source = 300
+
+# When sessions are stopped by themselves. Without these two keys none is. The
+# longest life counts from the start, whatever the session does.
+#[idle]
+#idle_timeout = "8h"
+#max_lifetime = "7d"
 
 #[store]
 # "sqlite" is a file on this host. "postgres" is a database that several
