@@ -315,6 +315,10 @@
 # ?sslrootcert= names the authority that signed it.
 #url_file = "/etc/openseat-studio/store-url"
 #busy_timeout = "5s"
+# For "postgres". One connection is for the lease alone, and a value of 1 opens
+# two all the same. With 1 or 2, reads wait for changes, and a change that takes
+# long makes the server not ready. From 3 on, reads have connections of their
+# own.
 #max_connections = 10
 
 #[retention]

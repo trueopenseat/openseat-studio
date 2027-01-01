@@ -121,6 +121,7 @@ jobs:
         run: |
           cargo test -p openseat-studio-store --locked
           sudo apt-get update -q && sudo apt-get install -y -q libpam0g-dev
+          cargo test -p openseat-studio-server --locked --lib -- lifecycle::tests::database::
           cargo test -p openseat-studio-cli --locked --test host -- postgres::
           cargo test -p openseat-studio-cli --locked --test several
       # The images have no TLS. This starts a server of the distribution that

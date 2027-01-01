@@ -52,6 +52,8 @@ pub struct StoreFacts {
     pub binary_schema_version: i64,
     pub min_binary_version: String,
     pub lease: Option<Lease>,
+    /// Whether that lease is the one that this store took last.
+    pub lease_is_own: bool,
     pub drain_opened_at: Option<Timestamp>,
 }
 

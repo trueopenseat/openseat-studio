@@ -232,6 +232,27 @@ async fn at_depl_03_1_a_weak_connection_is_told() {
     }
 }
 
+/// With two connections reads wait for changes, and the start and `check` say
+/// so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_of_connections_that_makes_reads_wait_is_told() {
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let mut host = database.host("");
+    host.store.push_str("\nmax_connections = 2");
+    host.configure("");
+    host.serve();
+    let told = "reads wait for changes";
+    assert!(log(&host).contains(told), "{}", log(&host));
+    stop(&mut host, rustix::process::Signal::TERM);
+    let output = host.run(&["check", "--json"]);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let probe = probe(&report, "CHK-CFG-07");
+    assert_eq!(probe["outcome"], "warning", "{probe}");
+    assert!(probe["message"].as_str().unwrap().contains(told), "{probe}");
+}
+
 /// AT-DEPL-05-7 on Postgres.
 #[tokio::test(flavor = "multi_thread")]
 async fn at_depl_05_7_a_server_with_other_keys_never_serves() {

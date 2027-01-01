@@ -140,6 +140,29 @@ async fn one_instance_holds_the_lease() {
     store.close().await;
 }
 
+/// RECN-02 rule 1: a server whose answer was lost finds its own lease, with
+/// a new epoch, and what it began under the one before changes nothing.
+#[tokio::test]
+async fn a_take_whose_answer_was_lost_is_repeated() {
+    let dir = Dir::new();
+    let store = dir.open().await.unwrap();
+    let own = InstanceId::new();
+    let first = store.take_lease(own, TTL, NOW).await.unwrap().unwrap();
+    let again = store.take_lease(own, TTL, NOW).await.unwrap();
+    let again = again.expect("its own lease");
+    assert_eq!((again.holder, again.epoch), (own, first.epoch + 1));
+    assert!(store.begin_under_lease().await.is_ok());
+    // Another one still waits for it.
+    let other = store.take_lease(InstanceId::new(), TTL, NOW).await;
+    assert_eq!(other.unwrap(), None);
+
+    assert!(!store.renew_lease(first.clone(), TTL, NOW).await.unwrap());
+    store.epoch.store(first.epoch, Ordering::SeqCst);
+    let error = store.begin_under_lease().await.err().unwrap();
+    assert_eq!(error.code, ErrorCode::StoreLeaseHeld);
+    store.close().await;
+}
+
 /// AT-SESS-07-3: a lease that has not moved can be taken before its end, and
 /// a write on an earlier reading of the row matches nothing.
 #[tokio::test]

@@ -15,6 +15,11 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// Takes the lease where it is free and no restore stands.
+///
+/// A server that asks again after an answer was lost finds its own lease. That
+/// it may have it is from the Hub, `crates/openseat-store/src/postgres/leases.rs`
+/// at 489131b37549fe6f0b7360abc048ff3f370f41a9. The epoch grows here in this
+/// case too, so that a run of this server that has ended changes nothing.
 const TAKE: &str = concat!(
     "INSERT INTO leases (name, holder, epoch, acquired_at, expires_at)
      SELECT 'active_instance', $1, 1, t.now, t.now + $2 FROM (SELECT ",
@@ -23,7 +28,7 @@ const TAKE: &str = concat!(
     restoring!(),
     " ON CONFLICT (name) DO UPDATE SET holder = excluded.holder, epoch = leases.epoch + 1,
          acquired_at = excluded.acquired_at, expires_at = excluded.expires_at
-     WHERE leases.expires_at <= excluded.acquired_at
+     WHERE leases.expires_at <= excluded.acquired_at OR leases.holder = excluded.holder
      RETURNING holder, epoch, acquired_at, expires_at"
 );
 
@@ -141,15 +146,15 @@ impl Installation for PostgresStore {
         }))
     }
 
-    /// It does not wait for a change: a long step of the schema would cost
-    /// the lease that it needs.
+    /// It waits neither for a change nor for a connection: a long step of the
+    /// schema would cost the lease that it needs.
     fn renew_lease(
         &self,
         lease: Lease,
         ttl: Duration,
         _now: Timestamp,
     ) -> BoxFuture<'_, Result<bool>> {
-        self.set_lease_end(lease, millis(ttl))
+        self.set_lease_end(lease, Some(ttl))
     }
 
     fn lease_refused(&self) -> BoxFuture<'_, Result<()>> {
@@ -160,7 +165,7 @@ impl Installation for PostgresStore {
     }
 
     fn release_lease(&self, lease: Lease, _now: Timestamp) -> BoxFuture<'_, Result<()>> {
-        Box::pin(async move { self.set_lease_end(lease, 0).await.map(|_| ()) })
+        Box::pin(async move { self.set_lease_end(lease, None).await.map(|_| ()) })
     }
 
     fn clean_up(
@@ -247,15 +252,23 @@ impl PostgresStore {
         self.taken(row.as_ref())
     }
 
-    fn set_lease_end(&self, lease: Lease, after: i64) -> BoxFuture<'_, Result<bool>> {
+    /// Lets the lease live for this long from now on, or ends it.
+    fn set_lease_end(&self, lease: Lease, ttl: Option<Duration>) -> BoxFuture<'_, Result<bool>> {
         Box::pin(self.lease_step(async move {
+            let mut own = self.lease.lock().await;
+            // It comes back after an answer only: one that failed, or that
+            // the caller gave up, could hang and keep the next one waiting.
+            let mut connection = self
+                .lease_connection(own.take(), ttl.unwrap_or(Duration::MAX))
+                .await?;
             let done = sqlx::query(RENEW)
-                .bind(after)
+                .bind(ttl.map_or(0, millis))
                 .bind(lease.holder.to_string())
                 .bind(lease.epoch)
-                .execute(&self.readers())
+                .execute(&mut connection)
                 .await
                 .map_err(db)?;
+            *own = Some(connection);
             Ok(done.rows_affected() == 1)
         }))
     }

@@ -315,6 +315,28 @@ async fn a_lease_that_stood_still_is_taken_once() {
     second.close().await;
 }
 
+/// RECN-02 rule 1: a server whose answer was lost finds its own lease, with
+/// a new epoch, and what it began under the one before changes nothing.
+#[tokio::test]
+async fn a_take_whose_answer_was_lost_is_repeated() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = dir.open().await.unwrap();
+    let own = InstanceId::new();
+    let first = store.take_lease(own, TTL, NOW).await.unwrap().unwrap();
+    let again = store.take_lease(own, TTL, NOW).await.unwrap();
+    let again = again.expect("its own lease");
+    assert_eq!((again.holder, again.epoch), (own, first.epoch + 1));
+    assert!(store.begin_under_lease().await.is_ok());
+    // Another one still waits for it.
+    assert_eq!(take(&store).await, None);
+
+    assert!(!store.renew_lease(first.clone(), TTL, NOW).await.unwrap());
+    store.epoch.store(first.epoch, Ordering::SeqCst);
+    let error = store.begin_under_lease().await.err().unwrap();
+    assert_eq!(error.code, ErrorCode::StoreLeaseHeld);
+    store.close().await;
+}
+
 /// RECN-02 rule 6: a change that has begun ends before the lease moves, and
 /// a renewal waits for no change.
 #[tokio::test]
@@ -472,13 +494,9 @@ async fn an_account_without_rights_makes_no_store() {
     assert!(!format!("{error:?}").contains(&role));
 }
 
-/// AT-DEPL-03-3: the holder brings an old store to this version and says so,
-/// a store that is too new is refused, and a waiting server changes nothing.
-#[tokio::test]
-async fn the_holder_migrates() {
-    let Some(dir) = Dir::ready() else { return };
+/// A store as a program that knew the first step only has left it.
+async fn of_version_one(dir: &Dir) -> PostgresStore {
     let store = dir.connect().await;
-    // As a program that knew the first step only has left it.
     store.seed("CREATE SCHEMA openseat_studio").await.unwrap();
     let mut tx = store.begin().await.unwrap();
     migrations::mark_table(&mut tx).await.unwrap();
@@ -486,6 +504,15 @@ async fn the_holder_migrates() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    store
+}
+
+/// AT-DEPL-03-3: the holder brings an old store to this version and says so,
+/// a store that is too new is refused, and a waiting server changes nothing.
+#[tokio::test]
+async fn the_holder_migrates() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = of_version_one(&dir).await;
 
     let error = store.prepare(NOW).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::StoreLeaseHeld);
@@ -554,6 +581,183 @@ async fn a_migration_that_fails_changes_nothing() {
     let told = "SELECT count(*) FROM audit_events WHERE kind = 'store.migrated'
                 AND outcome = 'failed' AND reason = 'store.migration_failed'";
     assert_eq!(count(&store, told).await, 1);
+    store.close().await;
+}
+
+/// Another program that has read a table and not ended its transaction, as a
+/// dump does.
+async fn reads(dir: &Dir, table: &str) -> Connection {
+    let mut reader = Connection::connect_with(&dir.address().await.options)
+        .await
+        .unwrap();
+    let sql = format!("BEGIN; LOCK TABLE openseat_studio.{table} IN ACCESS SHARE MODE");
+    reader.execute(sqlx::AssertSqlSafe(sql)).await.unwrap();
+    reader
+}
+
+/// The events of migrations: how each ended, and from and to which version.
+async fn migrated(store: &PostgresStore) -> Vec<(String, i64, i64)> {
+    sqlx::query_as(
+        "SELECT outcome, (detail::jsonb ->> 'schema_version_from')::bigint,
+                (detail::jsonb ->> 'schema_version_to')::bigint
+         FROM audit_events WHERE kind = 'store.migrated' ORDER BY seq",
+    )
+    .fetch_all(&store.readers())
+    .await
+    .unwrap()
+}
+
+/// Renews as a holder with a lease of 6 seconds does, the shortest that the
+/// configuration allows, until `work` has ended. No renewal may fail.
+async fn keeps<T>(store: &PostgresStore, lease: &Lease, work: impl Future<Output = T>) -> T {
+    let ttl = Duration::from_secs(6);
+    let renewals = async {
+        for n in 1.. {
+            let renewal = store.renew_lease(lease.clone(), ttl, NOW);
+            let renewed = tokio::time::timeout(ttl / 3, renewal).await;
+            assert!(matches!(renewed, Ok(Ok(true))), "renewal {n}: {renewed:?}");
+            tokio::time::sleep(ttl / 3).await;
+        }
+    };
+    tokio::select! {
+        done = work => done,
+        () = renewals => unreachable!(),
+    }
+}
+
+/// DATA-03: a step that waits longer than one wait for a table that somebody
+/// reads is tried again, and the lease stays meanwhile.
+#[tokio::test]
+async fn a_migration_that_cannot_get_its_lock_is_tried_again() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = of_version_one(&dir).await;
+    let lease = take(&store).await.unwrap();
+    let mut reader = reads(&dir, "session_objects").await;
+    let (done, ()) = tokio::join!(keeps(&store, &lease, store.prepare(NOW)), async {
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        reader.execute("COMMIT").await.unwrap();
+    });
+    done.unwrap();
+    let own = MIGRATIONS.last().unwrap().version;
+    assert_eq!(store.facts().await.unwrap().schema_version, own);
+    assert_eq!(migrated(&store).await, [("success".to_owned(), 1, own)]);
+    store.close().await;
+}
+
+/// The same where the table does not become free: that is no failure of the
+/// step, and the next start goes on from where this one came to.
+#[tokio::test]
+async fn a_migration_that_never_gets_its_lock_has_not_failed() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = of_version_one(&dir).await;
+    let lease = take(&store).await.unwrap();
+    // The steps before the one that changes this table do not need it.
+    let reader = reads(&dir, "meta").await;
+    let error = keeps(&store, &lease, store.prepare(NOW)).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::StoreUnavailable);
+    let before = migrations::KEY_FINGERPRINT - 1;
+    assert_eq!(store.facts().await.unwrap().schema_version, before);
+    let first = ("success".to_owned(), 1, before);
+    assert_eq!(migrated(&store).await, std::slice::from_ref(&first));
+
+    reader.close().await.unwrap();
+    store.prepare(NOW).await.unwrap();
+    let own = MIGRATIONS.last().unwrap().version;
+    let second = ("success".to_owned(), before, own);
+    assert_eq!(migrated(&store).await, [first, second]);
+    store.close().await;
+}
+
+/// Where the events cannot be written, as while somebody makes an index for
+/// them, no step is applied either. The event comes with the last step, so none
+/// is ever applied without a word.
+#[tokio::test]
+async fn a_migration_that_cannot_write_its_event_changes_nothing() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = of_version_one(&dir).await;
+    let lease = take(&store).await.unwrap();
+    let mut other = reads(&dir, "meta").await;
+    let sql = "COMMIT; BEGIN; LOCK TABLE openseat_studio.audit_events IN SHARE MODE";
+    other.execute(sql).await.unwrap();
+    let error = keeps(&store, &lease, store.prepare(NOW)).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::StoreUnavailable);
+    assert_eq!(migrated(&store).await, []);
+    assert_eq!(store.facts().await.unwrap().schema_version, 1);
+
+    other.close().await.unwrap();
+    store.prepare(NOW).await.unwrap();
+    let own = MIGRATIONS.last().unwrap().version;
+    assert_eq!(migrated(&store).await, [("success".to_owned(), 1, own)]);
+    store.close().await;
+}
+
+/// The same for the event of a part of the way, which has no step to come
+/// with: it is tried as often as a step.
+#[tokio::test]
+async fn the_event_of_a_part_of_the_way_waits_for_its_table() {
+    let Some(dir) = Dir::ready() else { return };
+    let (store, _) = leased(&dir).await;
+    let next = MIGRATIONS.last().unwrap().version + 1;
+    let step = |version, sql| Migration {
+        version,
+        sql,
+        min_binary_version: None,
+    };
+    let steps = [
+        step(next, "CREATE TABLE whole (a TEXT)"),
+        step(
+            next + 1,
+            "SELECT pg_sleep(3); INSERT INTO nowhere VALUES (1)",
+        ),
+    ];
+    let mut other = reads(&dir, "meta").await;
+    other.execute("COMMIT").await.unwrap();
+    let (done, ()) = tokio::join!(migrate_by(&steps, &store, NOW), async {
+        while store.facts().await.unwrap().schema_version < next {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // It gets the table when the step that fails lets go of it.
+        let sql = "BEGIN; LOCK TABLE openseat_studio.audit_events IN SHARE MODE";
+        other.execute(sql).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        other.execute("COMMIT").await.unwrap();
+    });
+    assert_eq!(done.unwrap_err().code, ErrorCode::StoreMigrationFailed);
+    let told = [("failed".to_owned(), next - 1, next + 1)];
+    assert_eq!(migrated(&store).await, told);
+    store.close().await;
+}
+
+/// A step and another program that wait for each other: the database ends the
+/// step, and it is tried again.
+#[tokio::test]
+async fn a_migration_that_a_deadlock_ends_is_tried_again() {
+    let Some(dir) = Dir::ready() else { return };
+    let (store, _) = leased(&dir).await;
+    let next = MIGRATIONS.last().unwrap().version + 1;
+    let steps = [Migration {
+        version: next,
+        sql: "ALTER TABLE meta ADD COLUMN later TEXT; ALTER TABLE users ADD COLUMN later TEXT",
+        min_binary_version: None,
+    }];
+    let mut reader = reads(&dir, "users").await;
+    // Of two that wait for each other, the one that looks first is ended.
+    reader
+        .execute("SET deadlock_timeout TO '60s'")
+        .await
+        .unwrap();
+    let (done, ()) = tokio::join!(migrate_by(&steps, &store, NOW), async {
+        let waits = "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                     WHERE d.datname = current_database() AND l.relation = 'users'::regclass
+                         AND NOT l.granted";
+        while count(&store, waits).await == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let other = "LOCK TABLE openseat_studio.meta IN ACCESS SHARE MODE; COMMIT";
+        reader.execute(other).await.unwrap();
+    });
+    done.unwrap();
+    assert_eq!(store.facts().await.unwrap().schema_version, next);
     store.close().await;
 }
 
@@ -715,6 +919,106 @@ async fn one_connection_is_enough() {
     store.prepare(NOW).await.unwrap();
     store.record(vec![event()], NOW).await.unwrap();
     assert!(store.facts().await.unwrap().lease.is_some());
+    store.close().await;
+}
+
+/// What a small number of connections costs is said, and a usual one is not
+/// spoken of.
+#[test]
+fn a_number_of_connections_that_makes_reads_wait_is_told() {
+    let told = |most| PostgresStore::narrow(most).unwrap_or_default();
+    assert!(told(1).contains("opens two"), "{}", told(1));
+    assert!(told(2).contains("wait"), "{}", told(2));
+    for most in [3, 10, 100] {
+        assert_eq!(PostgresStore::narrow(most), None);
+    }
+}
+
+/// How many connections the store has, as the database counts them.
+async fn connections(dir: &Dir) -> i64 {
+    let mut admin = Connection::connect(&dir.server).await.unwrap();
+    let count = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname = $1")
+        .bind(&dir.name)
+        .fetch_one(&mut admin)
+        .await
+        .unwrap();
+    admin.close().await.unwrap();
+    count
+}
+
+/// RECN-02 rule 2: neither a long step of the schema nor readers that take
+/// every connection keep a renewal waiting, and no connection is made anew
+/// for it.
+async fn a_busy_store_keeps_its_lease(most: u32) {
+    let Some(dir) = Dir::ready() else { return };
+    dir.open().await.unwrap().close().await;
+    let store = PostgresStore::connect(&dir.address().await, most)
+        .await
+        .unwrap();
+    let lease = take(&store).await.unwrap();
+    let steps = [Migration {
+        version: MIGRATIONS.last().unwrap().version + 1,
+        sql: "SELECT pg_sleep(8)",
+        min_binary_version: None,
+    }];
+    keeps(&store, &lease, migrate_by(&steps, &store, NOW))
+        .await
+        .unwrap();
+
+    let mut readers = tokio::task::JoinSet::new();
+    for _ in 0..most {
+        let pool = store.readers();
+        readers.spawn(async move { sqlx::query("SELECT pg_sleep(8)").execute(&pool).await });
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut highest = 0;
+    keeps(&store, &lease, async {
+        while readers.join_next().await.is_some() {
+            highest = highest.max(connections(&dir).await);
+        }
+    })
+    .await;
+    let found = store.facts().await.unwrap();
+    assert!(found.lease_is_own);
+    assert_eq!(found.lease.unwrap().epoch, lease.epoch);
+    assert_eq!(store.current().0, 0, "the connections were made anew");
+    // The lease has one of its own, also beside the only one.
+    assert!(highest <= i64::from(most.max(2)), "{highest} connections");
+    store.close().await;
+}
+
+#[tokio::test]
+async fn one_connection_keeps_the_lease() {
+    a_busy_store_keeps_its_lease(1).await;
+}
+
+#[tokio::test]
+async fn two_connections_keep_the_lease() {
+    a_busy_store_keeps_its_lease(2).await;
+}
+
+#[tokio::test]
+async fn ten_connections_keep_the_lease() {
+    a_busy_store_keeps_its_lease(10).await;
+}
+
+/// A renewal that was cut off leaves nothing that the next one waits for.
+#[tokio::test]
+async fn a_renewal_that_was_cut_off_holds_up_no_other() {
+    let Some(dir) = Dir::ready() else { return };
+    let (store, lease) = leased(&dir).await;
+    let mut slow = Connection::connect_with(&dir.address().await.options)
+        .await
+        .unwrap();
+    slow.execute("BEGIN; LOCK TABLE openseat_studio.leases IN SHARE MODE")
+        .await
+        .unwrap();
+    let renew = || store.renew_lease(lease.clone(), TTL, NOW);
+    let limit = Duration::from_millis(500);
+    assert!(tokio::time::timeout(limit, renew()).await.is_err());
+    slow.execute("COMMIT").await.unwrap();
+    let next = tokio::time::timeout(limit * 2, renew()).await;
+    assert!(next.expect("it waits").unwrap());
     store.close().await;
 }
 

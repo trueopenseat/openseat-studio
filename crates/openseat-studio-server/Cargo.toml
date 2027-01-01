@@ -32,7 +32,7 @@ opentelemetry-otlp.workspace = true
 opentelemetry-semantic-conventions.workspace = true
 opentelemetry_sdk.workspace = true
 reqwest.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["time"] }
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -54,7 +54,10 @@ repository! {
         /// Puts another fingerprint in the place of `old`, for the holder of
         /// the lease. `false` where that is not there any more.
         fn replace_key_fingerprint(old: Option<String>, new: String) -> bool;
-        /// Takes the lease where nobody holds it. `None` is `store.lease_held`.
+        /// Takes the lease where nobody holds it, or where this holder does
+        /// and does not know it, because the answer was lost. So nothing that
+        /// needs the lease may run in this process. The epoch is a new one
+        /// each time. `None` is `store.lease_held`.
         fn take_lease(holder: InstanceId, ttl: std::time::Duration, now: Timestamp) -> Option<Lease>;
         /// Takes the lease from a holder that has stopped without a word,
         /// while the row is still as it was `seen`. `None` where it moved.

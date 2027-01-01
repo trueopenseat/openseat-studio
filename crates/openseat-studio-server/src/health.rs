@@ -70,7 +70,8 @@ impl Health {
     }
 
     /// Whether this server holds the lease, takes connections and reaches a
-    /// store of its version.
+    /// store of its version. The store says whose the lease is: a process that
+    /// stood still may not know yet that it lost it.
     pub async fn is_ready(&self) -> bool {
         let Some(store) = self.store() else {
             return false;
@@ -79,11 +80,14 @@ impl Health {
         let well = match *asked {
             Some((at, well)) if at.elapsed() < FRESH => well,
             _ => {
+                // The answer is as old as its question.
+                let began = Instant::now();
                 let facts = tokio::time::timeout(STORE_LIMIT, store.facts()).await;
                 let well = matches!(facts, Ok(Ok(facts))
-                    if facts.schema_version >= facts.binary_schema_version);
-                *asked = Some((Instant::now(), well));
-                well
+                    if facts.lease_is_own
+                        && facts.schema_version >= facts.binary_schema_version);
+                *asked = Some((began, well));
+                well && began.elapsed() < FRESH
             }
         };
         // It may have stopped serving meanwhile.
@@ -157,15 +161,23 @@ async fn connection(stream: TcpStream, health: Arc<Health>) {
 mod tests {
     use super::*;
     use openseat_studio_store::SqliteStore;
+    use openseat_studio_store::repo::Installation as _;
+    use openseat_studio_types::id::InstanceId;
     use openseat_studio_types::time::{Clock, SystemClock};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    const TTL: Duration = Duration::from_secs(30);
+
+    /// A store whose lease this server holds.
     async fn store(dir: &std::path::Path) -> SqliteStore {
         std::fs::create_dir(dir).unwrap();
         let file = dir.join("studio.db");
-        SqliteStore::open(&file, Duration::from_secs(5), SystemClock.now())
+        let store = SqliteStore::open(&file, Duration::from_secs(5), SystemClock.now())
             .await
-            .unwrap()
+            .unwrap();
+        let taken = store.take_lease(InstanceId::new(), TTL, SystemClock.now());
+        assert!(taken.await.unwrap().is_some());
+        store
     }
 
     /// Ready is what serves, for as long as it serves, and only with a store
@@ -185,6 +197,29 @@ mod tests {
         store.close().await;
         tokio::time::sleep(FRESH).await;
         assert!(!health.is_ready().await);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// RECN-02 rule 7: a server that has not heard yet that another one took
+    /// its lease is not ready either.
+    #[tokio::test]
+    async fn a_server_is_not_ready_with_the_lease_of_another_one() {
+        let id = openseat_studio_types::id::RequestId::new();
+        let dir = std::env::temp_dir().join(format!("studio-health-{id}"));
+        let store = store(&dir).await;
+        let health = Health::default();
+        let _serving = health.serving(Arc::new(store.clone()));
+        assert!(health.is_ready().await);
+        let file = dir.join("studio.db");
+        let other = SqliteStore::open_beside(&file, Duration::from_secs(5)).await;
+        let other = other.unwrap();
+        let later = SystemClock.now().plus(TTL);
+        let taken = other.take_lease(InstanceId::new(), TTL, later).await;
+        assert!(taken.unwrap().is_some());
+        tokio::time::sleep(FRESH).await;
+        assert!(!health.is_ready().await);
+        other.close().await;
+        store.close().await;
         std::fs::remove_dir_all(dir).unwrap();
     }
 

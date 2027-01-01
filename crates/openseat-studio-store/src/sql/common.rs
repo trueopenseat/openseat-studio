@@ -155,12 +155,15 @@ impl Engine {
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
+        let lease = held.as_ref().map(lease_of).transpose()?;
+        let own = self.epoch.load(Ordering::SeqCst);
         let drain: Option<i64> = row.try_get("drain_opened_at").map_err(db)?;
         Ok(StoreFacts {
             schema_version: row.try_get("version").map_err(db)?,
             binary_schema_version: own_version(),
             min_binary_version: row.try_get("min_binary_version").map_err(db)?,
-            lease: held.as_ref().map(lease_of).transpose()?,
+            lease_is_own: lease.as_ref().is_some_and(|lease| lease.epoch == own),
+            lease,
             drain_opened_at: drain.map(Timestamp::from_millis),
         })
     }

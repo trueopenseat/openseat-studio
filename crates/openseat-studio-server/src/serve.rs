@@ -268,7 +268,7 @@ async fn assemble(
             let store = AnyStore::Postgres(Box::new(database));
             let keeper = keeper(&store);
             match keeper.begin(stop).await {
-                Ok(Some(lease)) => (store, (keeper, Some(lease))),
+                Ok(Some(held)) => (store, (keeper, Some(held))),
                 Ok(None) => {
                     store.close().await;
                     return Ok(None);
@@ -290,8 +290,8 @@ async fn assemble(
     })
     .map_err(one)?;
     app.auth = app.auth.with_methods(methods);
-    let (keeper, lease) = begun;
-    app.lifecycle.go_on_with(keeper, lease);
+    let (keeper, held) = begun;
+    app.lifecycle.go_on_with(keeper, held);
     Ok(Some((app, store)))
 }
 
@@ -316,7 +316,11 @@ async fn database(config: &Config, file: &Path) -> Result<PostgresStore> {
     if let Some(weak) = address.warning() {
         tracing::warn!("{weak}");
     }
-    PostgresStore::connect(&address, config.store.max_connections).await
+    let most = config.store.max_connections;
+    if let Some(narrow) = PostgresStore::narrow(most) {
+        tracing::warn!("{narrow}");
+    }
+    PostgresStore::connect(&address, most).await
 }
 
 /// Makes a directory that only the Studio reads, where there is none.

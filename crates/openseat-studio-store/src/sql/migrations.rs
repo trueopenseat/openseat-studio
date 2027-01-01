@@ -1,12 +1,17 @@
 //! The one history of the schema, for both engines (DATA-03).
+//!
+//! That a step which waited for a table is tried again is adapted from the
+//! Hub, `crates/openseat-store/src/postgres/migrate.rs` at
+//! 489131b37549fe6f0b7360abc048ff3f370f41a9.
 
-use super::{Migrator, Tx, begin_step, db, dialect, finish, reader};
+use super::{Migrator, Tx, audit, begin_step, db, dialect, reader};
 use crate::repo::unavailable;
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::InstallationId;
-use sqlx::{AssertSqlSafe, Row};
+use sqlx::{AssertSqlSafe, Executor, Row};
+use std::time::Duration;
 
 /// One step of the schema. Forward only: a file is never changed after a
 /// release contains it (DATA-03).
@@ -46,6 +51,13 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         min_binary_version: None,
     },
 ];
+
+/// How often a step is tried that cannot get a table, because somebody reads
+/// it for long, as a dump does. Each wait is short, so that nobody queues
+/// behind the step for long either.
+const TRIES: u32 = 6;
+/// The pause between two tries.
+const PAUSE: Duration = Duration::from_secs(1);
 
 /// The step that gave `meta` the fingerprint of the keys.
 pub(super) const KEY_FINGERPRINT: i64 = 4;
@@ -160,18 +172,31 @@ pub(super) async fn migrate_by(
             "the store is newer than this program"
         );
     }
-    let applied = async {
+    let mut reached = from;
+    let applied: Result<()> = async {
         for step in steps.iter().filter(|m| m.version > from) {
-            apply(store, step, now).await?;
+            // A store that this start made has nothing that was brought
+            // anywhere. In others the event comes with the last step, so that
+            // neither is there without the other.
+            let event = (from > 0 && step.version == known).then(|| told(from, known, None));
+            apply(store, Some(step), event, now).await?;
+            reached = step.version;
         }
         Ok(())
     }
     .await;
-    // A store that this start made has nothing that was brought anywhere.
-    if from > 0 && from < known {
-        let told = tell(store, from, known, &applied, now).await;
-        if applied.is_ok() {
-            told?;
+    if let Err(error) = &applied {
+        let failed = (error.code == ErrorCode::StoreMigrationFailed).then_some(error);
+        // Where no step failed and one still waits, the event names how far
+        // the store came. The next start goes on from there.
+        let to = if failed.is_some() { known } else { reached };
+        if from > 0 && from < to {
+            // A store that failed a step may not take it, and then the log has
+            // it alone.
+            let event = told(from, to, failed);
+            if let Err(error) = apply(store, None, Some(event), now).await {
+                tracing::error!(%error, from, to, "the event of the migrations is not written");
+            }
         }
     }
     applied?;
@@ -182,35 +207,78 @@ pub(super) async fn migrate_by(
     InstallationId::parse(&id).map_err(unavailable)
 }
 
-/// Writes what became of the steps. A store that failed one may not take it,
-/// and then the log has it alone.
-async fn tell(
-    store: &Migrator,
-    from: i64,
-    to: i64,
-    applied: &Result<()>,
-    now: Timestamp,
-) -> Result<()> {
-    let outcome = match applied {
-        Ok(()) => Outcome::Success,
-        Err(_) => Outcome::Failed,
+/// What became of the steps.
+fn told(from: i64, to: i64, failed: Option<&Error>) -> NewAuditEvent {
+    let outcome = match failed {
+        None => Outcome::Success,
+        Some(_) => Outcome::Failed,
     };
-    let mut event = NewAuditEvent::new(AuditKind::StoreMigrated, Actor::SYSTEM, outcome)
+    let event = NewAuditEvent::new(AuditKind::StoreMigrated, Actor::SYSTEM, outcome)
         .with("schema_version_from", from)
         .with("schema_version_to", to);
-    if let Err(error) = applied {
-        event = event.because(error.code);
+    match failed {
+        None => event,
+        Some(error) => event.because(error.code),
     }
-    finish(begin_step(store).await?, vec![event], now).await
 }
 
-async fn apply(store: &Migrator, step: &Migration, now: Timestamp) -> Result<()> {
-    let mut tx = begin_step(store).await?;
-    let applied = async {
-        apply_in(&mut tx, step, now).await?;
-        tx.commit().await
-    };
-    applied.await.map_err(|error| failed(step.version, error))
+/// Applies a step, writes an event, or does both in one transaction.
+///
+/// No step is applied while the events cannot be written, also where its
+/// event comes later.
+async fn apply(
+    store: &Migrator,
+    step: Option<&Migration>,
+    event: Option<NewAuditEvent>,
+    now: Timestamp,
+) -> Result<()> {
+    let version = step.map(|step| step.version);
+    for n in 1..=TRIES {
+        let mut tx = begin_step(store).await?;
+        let applied = async {
+            // The first step makes these tables.
+            if version != Some(1) {
+                tx.execute(dialect::HOLD_EVENTS).await?;
+            }
+            match step {
+                Some(step) => apply_in(&mut tx, step, now).await,
+                None => Ok(()),
+            }
+        };
+        let done = match applied.await {
+            Ok(()) => {
+                audit::append(&mut tx, event.iter().cloned().collect(), now).await?;
+                tx.commit().await
+            }
+            Err(error) => Err(error),
+        };
+        match done {
+            Ok(()) => return Ok(()),
+            Err(error) if !waited(&error) => {
+                return Err(match version {
+                    Some(version) => failed(version, error),
+                    None => db(error),
+                });
+            }
+            Err(_) => tracing::warn!(
+                version,
+                "try {n} of {TRIES}: a migration waits for a table that somebody uses"
+            ),
+        }
+        if n < TRIES {
+            tokio::time::sleep(PAUSE).await;
+        }
+    }
+    Err(unavailable(
+        "a migration did not get a table that somebody uses",
+    ))
+}
+
+/// Whether a step has only waited too long. Nothing is kept of it, and it
+/// can be tried again.
+fn waited(error: &sqlx::Error) -> bool {
+    let code = error.as_database_error().and_then(|e| e.code());
+    code.is_some_and(|code| dialect::WAITED.contains(&code.as_ref()))
 }
 
 pub(super) fn failed(version: i64, error: sqlx::Error) -> Error {

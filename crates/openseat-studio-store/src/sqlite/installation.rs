@@ -48,7 +48,7 @@ impl Installation for SqliteStore {
                  VALUES ('active_instance', ?1, 1, ?2, ?3)
                  ON CONFLICT (name) DO UPDATE SET holder = excluded.holder, epoch = leases.epoch + 1,
                      acquired_at = excluded.acquired_at, expires_at = excluded.expires_at
-                 WHERE leases.expires_at <= ?2
+                 WHERE leases.expires_at <= ?2 OR leases.holder = excluded.holder
                  RETURNING holder, epoch, acquired_at, expires_at",
             )
             .bind(holder.to_string())
