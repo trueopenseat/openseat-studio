@@ -279,6 +279,18 @@ pub fn holds_agent_secret(text: &str) -> bool {
     })
 }
 
+/// Whether the text holds an API token, an agent secret or the credential of
+/// a public link anywhere in it.
+#[must_use]
+pub fn holds_studio_secret(text: &str) -> bool {
+    holds_agent_secret(text)
+        || text.match_indices("oss_").any(|(at, _)| {
+            let part = |len: usize| text.get(at..at + len);
+            part(56).is_some_and(|t| ApiToken::parse(t).is_some())
+                || part(52).is_some_and(crate::sharing::is_link_credential)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,5 +350,17 @@ mod tests {
         assert_eq!(format!("{:?}", Secret::new("marker")), "[hidden]");
         let token = ApiToken::random().unwrap();
         assert!(!format!("{token:?}").contains(token.secret.expose()));
+    }
+
+    #[test]
+    fn a_studio_secret_is_found_in_the_middle_of_a_text() {
+        let token = ApiToken::random().unwrap().expose();
+        assert!(holds_studio_secret(&format!("é=oss_{}é", token.expose())));
+        let launch = AgentSecretKind::Launch.random().unwrap();
+        assert!(holds_studio_secret(&format!("x{}", launch.expose())));
+        let link = crate::sharing::link_credential().unwrap();
+        assert!(holds_studio_secret(&format!("x{}/", link.expose())));
+        assert!(!holds_studio_secret(&token.expose()[..55]));
+        assert!(!holds_studio_secret("oss_"));
     }
 }

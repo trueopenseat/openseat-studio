@@ -1,0 +1,15 @@
+== 1024 MiB in files of 64 KiB: exit 0, built in 202 s
+keep-id, first: 68948 ms: 1008 home of 1000 touch: cannot touch '/home/ana/x': Permission denied
+keep-id, second: 1347 ms: 1008 home of 1000 touch: cannot touch '/home/ana/x': Permission denied
+the storage grew by 1106 MiB
+keep-id:uid=1000,gid=1000, first: 83320 ms: 1000 home of 1000 can write it
+keep-id:uid=1000,gid=1000, second: 1334 ms: 1000 home of 1000 can write it
+the storage grew by 1107 MiB
+== 2048 MiB in files of 64 KiB: exit 0, built in 594 s
+keep-id, first: 105917 ms: 1008 home of 1000 touch: cannot touch '/home/ana/x': Permission denied
+keep-id, second: 2034 ms: 1008 home of 1000 touch: cannot touch '/home/ana/x': Permission denied
+the storage grew by 2131 MiB
+keep-id:uid=1000,gid=1000, first: 87107 ms: 1000 home of 1000 can write it
+keep-id:uid=1000,gid=1000, second: 465 ms: 1000 home of 1000 can write it
+the storage grew by 2131 MiB
+ 00:19:46 up  2:39,  4 users,  load average: 8.32, 7.09, 7.06

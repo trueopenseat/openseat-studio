@@ -1,0 +1,44 @@
+# part-corpus.sh in four runs. Left out: the lines of three builds of the first run, which were stopped because the disk was short.
+exit 0  cli/src/test/container-features/configs/feature-dependencies/dependsOn/local-with-options/.devcontainer/devcontainer.json: [ 289.6] built sha256:907208e4e47b95b9e0bd35fedf7a3ebab09a5c, 9 Features
+exit 0  cli/src/test/container-features/configs/feature-dependencies/dependsOn/oci-ab/.devcontainer/devcontainer.json: [  33.7] built sha256:4fb2cecef65daee75339972eeec69408c93b1b, 6 Features
+exit 0  cli/src/test/container-features/configs/feature-dependencies/dependsOn/tgz-ab/.devcontainer/devcontainer.json: [  21.5] built sha256:61a2a4930a0143b1c625436edc720a141d2574, 6 Features
+exit 0  cli/src/test/container-features/configs/feature-dependencies/overrideFeatureInstallOrder/mixed/.devcontainer/devcontainer.json: [  32.8] built sha256:4fcec6da734ec5a90aa173d85431d65232a26a, 9 Features
+exit 0  cli/src/test/container-features/configs/lifecycle-hooks-advanced/.devcontainer/devcontainer.json: [   7.4] built sha256:8743a12b14bfd025b8cbfb16513bd5248676a8, 2 Features
+NO PLAN images/src/go/.devcontainer/devcontainer.json: called `Result::unwrap()` on an `Err` value: Error { code: EnvironmentForbiddenProperty, message: "No capability is added to a session.", detail: {"feature": String("ghcr.io/devcontainers/features/go:1"), "property": String("capAdd"), "property_source": String("feature")}, retry_after: None, fault:
+# run 2
+exit 0  cli/src/test/container-features/configs/example-installsAfter/.devcontainer.json: [ 163.2] built sha256:5c57c8e4f51ffbd4cc560bdf527d29a8cac822, 2 Features
+exit 1  images/src/base-debian/.devcontainer/devcontainer.json: [ 399.7] podman build ended with 1, 2 Features
+Setting up libpcre2-dev:amd64 (10.46-1~deb13u3) ...
+Processing triggers for man-db (2.13.1-1) ...
+Processing triggers for libc-bin (2.41-12+deb13u6) ...
+curl: (56) CONNECT tunnel failed, response 403
+
+Error: building at STEP "RUN cd /tmp/openseat-studio-feature/8d28fe336cd55ac253738c8a552f6e224177423ee308acedad12fe2cabeba52a && chmod +x install.sh && env _REMOTE_USER=vscode _CONTAINER_USER=root _REMOTE_USER_HOME=/home/vscode _CONTAINER_USER_HOME=/home/vscode PPA=false VERSION=latest ./install.sh
+      1 refused api.github.com:443 not listed
+exit 1  images/src/base-alpine/.devcontainer/devcontainer.json: [  16.2] podman build ended with 1, 2 Features
+WARNING: fetching https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/APKINDEX.tar.gz: HTTP 403: Forbidden
+WARNING: fetching https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/APKINDEX.tar.gz: HTTP 403: Forbidden
+ERROR: unable to select packages:
+  bash (no such package):
+    required by: world[bash]
+Error: building at STEP "RUN cd /tmp/openseat-studio-feature/652c28a801c39a0943effdcb4b4e0f6d8d357cd39f9335ff2090e3c0eeaa5f5e && chmod +x install.sh && env _REMOTE_USER=vscode _CONTAINER_USER=root _REMOTE_USER_HOME=/home/vscode _CONTAINER_USER_HOME=/home/vscode ADDGROUPS='' CONFIGUREZSHASDEFAULTSHEL
+      2 refused dl-cdn.alpinelinux.org:443 not listed
+# run 3, with api.github.com and dl-cdn.alpinelinux.org in the list
+exit 1  images/src/base-debian/.devcontainer/devcontainer.json: [ 396.0] podman build ended with 1, 2 Features
+tar: Error is not recoverable: exiting now
+Building...
+./install.sh: line 317: cd: /tmp/git-2.98.0: No such file or directory
+make: *** No rule to make target 'all'.  Stop.
+(!) Failed to build and install git 2.98.0.
+Error: building at STEP "RUN cd /tmp/openseat-studio-feature/8d28fe336cd55ac253738c8a552f6e224177423ee308acedad12fe2cabeba52a && chmod +x install.sh && env _REMOTE_USER=vscode _CONTAINER_USER=root _REMOTE_USER_HOME=/home/vscode _CONTAINER_USER_HOME=/home/vscode PPA=false VERSION=latest ./install.sh
+      1 refused codeload.github.com:443 not listed
+exit 1  images/src/base-alpine/.devcontainer/devcontainer.json: [ 207.3] podman build ended with 1, 2 Features
+tar: short read
+Building...
+./install.sh: line 317: cd: /tmp/git-2.98.0: No such file or directory
+make: *** No rule to make target 'all'.  Stop.
+(!) Failed to build and install git 2.98.0.
+Error: building at STEP "RUN cd /tmp/openseat-studio-feature/8d28fe336cd55ac253738c8a552f6e224177423ee308acedad12fe2cabeba52a && chmod +x install.sh && env _REMOTE_USER=vscode _CONTAINER_USER=root _REMOTE_USER_HOME=/home/vscode _CONTAINER_USER_HOME=/home/vscode PPA=false VERSION=latest ./install.sh
+      1 refused codeload.github.com:443 not listed
+# run 4, with codeload.github.com as well
+exit 0  images/src/base-debian/.devcontainer/devcontainer.json: [1384.2] built sha256:86450126fe036501e39fe844a442ad9ace6d7c, 2 Features

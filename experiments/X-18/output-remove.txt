@@ -1,0 +1,19 @@
+r1: exit 0, 0 steps from the cache, 9 steps, 7 images with its label
+r2: exit 0, 3 steps from the cache, 9 steps, 1 images with its label
+of the images that the second build made, 3 have the label r1
+== rmi of the 10 images with the label r1
+Deleted: 93b6f2978f838c32b90705d4c3f1adaac7c152237296134a54b33ad2827e3875
+Deleted: 7eb792346a8e47e9de851e7c7e1c72120d8053bd53491ce3e113d15351edec54
+Deleted: 9ba4ec5cd345dea5aba19a2dc6249f9343200449243c7ab96bf6c642bde2e485
+Deleted: 45b2fdee614a7b31d1145b9f8118839a287f6798eb92611bb6c840a1b21f798c
+Deleted: ab77110555ab91a3c6bbbfeda04c88ad6b2eeddc8eb2f0c1bc8703525650fef9
+Deleted: aafc571149aa38f7b73877ed41736abe137d104ba26526985a5411bb897978e5
+exit 0; 0 are left
+== the later image still starts: hi
+r3: exit 0, 0 steps from the cache, 9 steps, 7 images with its label
+== rmi --force of what is left of r1
+ are left
+hi
+== rmi of an image that a container uses
+Error: image used by 1a669c657e540b16bbac418b50d53591d977bad8866e48ed5b702276b67f6f88: image is in use by a container: consider listing external containers and force-removing image
+exit 2

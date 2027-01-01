@@ -1,0 +1,18 @@
+STEP 1/2: FROM docker.io/library/debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+STEP 2/2: RUN echo "units of the host by name: $(find /sys/fs/cgroup -name "*.service" | wc -l)"; ls /sys/fs/cgroup | head -20 | tr "\n" " "; echo; find /sys -path /sys/fs/cgroup -prune -o -type f -writable -print; echo x > /sys/kernel/security/apparmor/.load; mkdir /sys/fs/cgroup/x18-test; own=$(find /sys/fs/cgroup -path "*x18-job*" -name memory.max | head -1); cat $own; echo max > $own
+units of the host by name: 35
+cgroup.controllers cgroup.max.depth cgroup.max.descendants cgroup.pressure cgroup.procs cgroup.stat cgroup.subtree_control cgroup.threads cpu.pressure cpu.stat cpu.stat.local cpuset.cpus.effective cpuset.cpus.isolated cpuset.mems.effective dev-hugepages.mount dev-mqueue.mount init.scope io.cost.model io.cost.qos io.pressure
+find: '/sys/kernel/tracing': Permission denied
+/sys/kernel/security/apparmor/.remove
+/sys/kernel/security/apparmor/.replace
+/sys/kernel/security/apparmor/.load
+/sys/kernel/security/apparmor/.notify
+/sys/kernel/security/apparmor/.access
+find: '/sys/kernel/debug': Permission denied
+find: '/sys/fs/pstore': Permission denied
+find: '/sys/fs/bpf': Permission denied
+/bin/sh: 1: echo: echo: I/O error
+mkdir: cannot create directory '/sys/fs/cgroup/x18-test': Permission denied
+2147483648
+/bin/sh: 1: cannot create /sys/fs/cgroup/system.slice/x18-job-19438.service/memory.max: Permission denied
+Error: building at STEP "RUN echo "units of the host by name: $(find /sys/fs/cgroup -name "*.service" | wc -l)"; ls /sys/fs/cgroup | head -20 | tr "\n" " "; echo; find /sys -path /sys/fs/cgroup -prune -o -type f -writable -print; echo x > /sys/kernel/security/apparmor/.load; mkdir /sys/fs/cgroup/x18-test; own=$(find /sys/fs/cgroup -path "*x18-job*" -name memory.max | head -1); cat $own; echo max >

@@ -16,12 +16,12 @@ const LONGEST_NAME: usize = 255;
 #[serde(try_from = "String", into = "String")]
 pub struct ImageRef(String);
 
-fn is_hash(text: &str) -> bool {
+pub(crate) fn is_hash(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// `registry.example:5000`, `[::1]:5000` or `localhost`.
-fn is_registry(text: &str) -> bool {
+pub(crate) fn is_registry(text: &str) -> bool {
     let (host, port) = match text.strip_prefix('[') {
         Some(rest) => {
             let Some((address, rest)) = rest.split_once(']') else {
@@ -53,7 +53,7 @@ fn is_registry(text: &str) -> bool {
 }
 
 /// Lower-case words with `.`, `_`, `__` or hyphens between them.
-fn is_component(text: &str) -> bool {
+pub(crate) fn is_component(text: &str) -> bool {
     let word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     let bytes = text.as_bytes();
     let good = |b: &u8| word(*b) || matches!(b, b'.' | b'_' | b'-');
@@ -65,7 +65,7 @@ fn is_component(text: &str) -> bool {
             .any(|pair| text.contains(pair))
 }
 
-fn is_tag(text: &str) -> bool {
+pub(crate) fn is_tag(text: &str) -> bool {
     let good = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
     (1..=128).contains(&text.len()) && text.bytes().all(good) && !text.starts_with(['.', '-'])
 }

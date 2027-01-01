@@ -1,0 +1,25 @@
+== more memory than the unit has
+STEP 2/2: RUN head -c 600M /dev/zero | tail -c 500M >/dev/null
+Killed
+Error: building at STEP "RUN head -c 600M /dev/zero | tail -c 500M >/dev/null": while running runtime: exit status 137
+exit 137
+== more processes than the unit has
+STEP 2/2: RUN i=0; while [ $i -lt 700 ]; do sleep 20 & i=$((i+1)); done; echo made $i
+/bin/sh: 0: Cannot fork
+Error: building at STEP "RUN i=0; while [ $i -lt 700 ]; do sleep 20 & i=$((i+1)); done; echo made $i": while running runtime: exit status 2
+exit 2
+== the unit is stopped
+processes of the step before: 2
+
+real	0m0.121s
+user	0m0.030s
+sys	0m0.062s
+and after: 0
+== the reference tool in the job unit
+with the variables of the proxy: 1
+     14 open ghcr.io:443
+      4 open mcr.microsoft.com:443
+      5 open pkg-containers.githubusercontent.com:443
+      1 open westeurope.data.mcr.microsoft.com:443
+      1 refused containers.dev:443 not listed
+without them: 0

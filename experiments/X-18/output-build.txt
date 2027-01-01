@@ -1,0 +1,164 @@
+== The Dockerfile that the Studio writes
+{"base":"docker.io/library/debian:bookworm-slim","images":["docker.io/library/debian:bookworm-slim"],"warnings":[[4,"The cache of a `RUN` is left out. It only makes a build faster."]]}
+ARG VARIANT=none
+FROM docker.io/library/debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS first
+RUN echo one > /one
+FROM first
+ARG NAME
+COPY --from=first --chown=1000:1000 /one /two
+COPY probe.sh /probe.sh
+RUN bash /probe.sh && echo "$NAME" > /name
+RUN useradd --create-home --uid 1000 ana
+== First build
+exit 0
+id: uid=0(root) gid=0(root) groups=0(root)
+uid_map:  0 1008 1; 1 624288 65536;
+capabilities: CapEff:	00000000800405fb
+seccomp: Seccomp:	2
+variables: HOME HOSTNAME HTTPS_PROXY HTTP_PROXY NAME PATH PWD SHLVL _ http_proxy https_proxy
+interfaces: lo  lo
+memory of its group: cat: /sys/fs/cgroup/memory.max: No such file or directory
+mounts:
+  /sys from / - sysfs sysfs rw
+  /sys/fs/bpf from / - bpf bpf rw,mode=700
+  /sys/fs/cgroup from /../.. - cgroup2 cgroup2 rw
+  /sys/fs/fuse/connections from / - fusectl fusectl rw
+  /sys/fs/pstore from / - pstore pstore rw
+  /sys/kernel/config from / - configfs configfs rw
+  /sys/kernel/debug from / - debugfs debugfs rw
+  /sys/kernel/debug/tracing from / - tracefs tracefs rw
+  /sys/kernel/security from / - securityfs securityfs rw
+  /sys/kernel/tracing from / - tracefs tracefs rw
+  /etc/hostname from /var/lib/x18/scratch/buildah805206359/hostname - ext4 /dev/root rw,discard,errors=remount-ro,commit=30
+  /etc/hosts from /var/lib/x18/scratch/buildah805206359/hosts - ext4 /dev/root rw,discard,errors=remount-ro,commit=30
+  /etc/resolv.conf from /var/lib/x18/scratch/buildah805206359/resolv.conf - ext4 /dev/root rw,discard,errors=remount-ro,commit=30
+  /run/.containerenv from /var/lib/x18/scratch/buildah805206359/run/.containerenv - ext4 /dev/root rw,discard,errors=remount-ro,commit=30
+  / from / - overlay overlay rw,lowerdir=/var/lib/x18/storage/overlay/l/KNNFNQGNLAQQJKA7UCLSBOCK6C:/var/lib/x18/storage/overlay/l/YNP2TFDF3MPOA6UEHBI4GX3R7W:/var/lib/x18/storage/overlay/l/LUFQ566WILWH2ZOGHB6HCGBQPL:/var/lib/x18/storage/overlay/l/4BXNWDTTLLYBGMZJMRR5OY56ZY,upperdir=/var/lib/x18/storage/overlay/3cf0f3a29c1e9d9eb2e1a7029c730d4d3b19150cccd4f41c422130d9b32ca355/diff,workdir=/var/lib/x18/storage/overlay/3cf0f3a29c1e9d9eb2e1a7029c730d4d3b19150cccd4f41c422130d9b32ca355/work,redirect_dir=nofollow,uuid=on,fsync=volatile,userxattr
+  /dev from / - tmpfs tmpfs rw,size=65536k,mode=755,uid=1008,gid=1009,inode64
+  /proc from / - proc proc rw
+  /dev/mqueue from / - mqueue mqueue rw
+  /dev/pts from / - devpts devpts rw,gid=624292,mode=620,ptmxmode=666
+  /dev/shm from / - tmpfs shm rw,size=65536k,uid=1008,gid=1009,inode64
+  /dev/null from /null - devtmpfs devtmpfs rw,size=1992748k,nr_inodes=498187,mode=755,inode64
+  /dev/zero from /zero - devtmpfs devtmpfs rw,size=1992748k,nr_inodes=498187,mode=755,inode64
+  /dev/full from /full - devtmpfs devtmpfs rw,size=1992748k,nr_inodes=498187,mode=755,inode64
+  /dev/tty from /tty - devtmpfs devtmpfs rw,size=1992748k,nr_inodes=498187,mode=755,inode64
+  /dev/random from /random - devtmpfs devtmpfs rw,size=1992748k,nr_inodes=498187,mode=755,inode64
+  /dev/urandom from /urandom - devtmpfs devtmpfs rw,size=1992748k,nr_inodes=498187,mode=755,inode64
+  /proc/acpi from / - tmpfs tmpfs rw,size=0k,uid=1008,gid=1009,inode64
+  /proc/kcore from /null - devtmpfs devtmpfs rw,size=1992748k,nr_inodes=498187,mode=755,inode64
+  /proc/keys from /null - devtmpfs devtmpfs rw,size=1992748k,nr_inodes=498187,mode=755,inode64
+  /proc/latency_stats from /null - devtmpfs devtmpfs rw,size=1992748k,nr_inodes=498187,mode=755,inode64
+  /proc/scsi from / - tmpfs tmpfs rw,size=0k,uid=1008,gid=1009,inode64
+  /proc/timer_list from /null - devtmpfs devtmpfs rw,size=1992748k,nr_inodes=498187,mode=755,inode64
+  /sys/dev/block from / - tmpfs tmpfs rw,size=0k,uid=1008,gid=1009,inode64
+  /sys/firmware from / - tmpfs tmpfs rw,size=0k,uid=1008,gid=1009,inode64
+  /proc/bus from /bus - proc proc rw
+  /proc/fs from /fs - proc proc rw
+  /proc/irq from /irq - proc proc rw
+  /proc/sys from /sys - proc proc rw
+  /proc/sysrq-trigger from /sysrq-trigger - proc proc rw
+directories: bin boot dev etc home lib lib64 media mnt one opt probe.sh proc root run sbin srv sys tmp two usr var
+  /home:
+  /root: .bashrc .profile
+  /var/lib/x18: ls: cannot access '/var/lib/x18': No such file or directory
+  /run: .containerenv lock
+  /mnt:
+  /media:
+  /srv:
+groups of the host that it can list: 57, of them with a file that it can write: /system.slice/x18-job-6879.service/cgroup.procs
+files below /sys that it can write: 5
+devices: core fd full mqueue null ptmx pts random shm stderr stdin stdout tty urandom zero
+direct, by address: /probe.sh: line 14: /dev/tcp/1.1.1.1/443: Network is unreachable
+direct, by name: /probe.sh: line 14: /dev/tcp/deb.debian.org/80: Invalid argument
+proxy, listed: HTTP/1.1 200 ok
+proxy, not listed: HTTP/1.1 403 no
+proxy, http to a host that is not listed: HTTP/1.1 403 no
+proxy, loopback: HTTP/1.1 403 no
+proxy, metadata: HTTP/1.1 403 no
+mount: mount: /mnt: permission denied.
+socket of the egress: ls: cannot access '/run/x18-egress': No such file or directory
+[  39.3] pulled
+[1/2] STEP 1/2: FROM docker.io/library/debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS first
+[1/2] STEP 2/2: RUN echo one > /one
+[2/2] STEP 1/6: FROM 7d1d3e4a4cba64d52959d16da12c9b29a76feb0cf68d83cff4c06604a61fc6d6
+[2/2] STEP 2/6: ARG NAME
+[2/2] STEP 3/6: COPY --from=first --chown=1000:1000 /one /two
+[2/2] STEP 4/6: COPY probe.sh /probe.sh
+[2/2] STEP 5/6: RUN bash /probe.sh && echo "$NAME" > /name
+[2/2] STEP 6/6: RUN useradd --create-home --uid 1000 ana
+[2/2] COMMIT
+[  53.0] the Dockerfile is built sha256:3c1eef902e5c
+[  56.9] the Features are there
+STEP FROM sha256:3c1eef902e5cc15fa06321b12c00f5e74973489f8c469cb755a21f123a
+STEP USER root
+STEP COPY 652c28a801c39a0943effdcb4b4e0f6d8d357cd39f9335ff2090e3c0eeaa5f5e
+STEP RUN cd /tmp/openseat-studio-feature/652c28a801c39a0943effdcb4b4e0f6d8d
+STEP COPY 8d28fe336cd55ac253738c8a552f6e224177423ee308acedad12fe2cabeba52a
+STEP RUN cd /tmp/openseat-studio-feature/8d28fe336cd55ac253738c8a552f6e2241
+STEP ENV PATH="/opt/hello:${PATH}"
+STEP COPY 1f437cf2fa1a8e0670ee6f3efc34f06254d234137c642b3ebb6144c295318072
+STEP RUN cd /tmp/openseat-studio-feature/1f437cf2fa1a8e0670ee6f3efc34f06254
+hello as 0 for ana in /home/ana, it's $HOME, PATH=/opt/hello:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+STEP USER root
+STEP LABEL "studio.openseat.eu/build-id"="b1"
+[ 287.4] built sha256:8bb37c4f50a4b0a4c159c9eaf7390ef35158b32161c11f04c480a71533964f6b
+== What the egress says
+      1 open auth.docker.io:443
+      1 open deb.debian.org:443
+    126 open deb.debian.org:80
+      6 open ghcr.io:443
+      2 open pkg-containers.githubusercontent.com:443
+      1 open production.cloudfront.docker.com:443
+      2 open registry-1.docker.io:443
+      1 refused 127.0.0.1:443 not listed
+      1 refused 169.254.169.254:80 not listed
+      1 refused example.com:443 not listed
+      1 refused example.com:80 not listed
+== Again, with another label of the build and the same label of the layers
+same-layer-label: 6 RUN and COPY steps, 15 layers used again; [  10.9] built
+== Again, with another label of the build and of the layers
+other-layer-label: 6 RUN and COPY steps, 15 layers used again; [  10.4] built
+== Again, as that one
+other-layer-label: 6 RUN and COPY steps, 15 layers used again; [   7.7] built
+== With a changed file of the local Feature
+changed-feature: 6 RUN and COPY steps, 12 layers used again; [   6.8] built
+1
+== Again
+changed-feature: 6 RUN and COPY steps, 15 layers used again; [   4.5] built
+0
+== Images
+5b2abde196de 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b6]
+dad068c3257a 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b5]
+02f9220607ee 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+64ffcb9c1c95 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+e955d96ccba3 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+794effa37a91 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b4]
+2f7a8549e7b8 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b3]
+fea3d3849f49 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b2]
+8bb37c4f50a4 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+e0116bf08dc2 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+44b42d6d8d85 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+c524c1a2de5b 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+cecc6f1698ae 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+2df3645e9966 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+9e1d86d734f2 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+6abe00cbc4f3 283 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+78c98edffbbb 78 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+7015265cb795 78 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+3c1eef902e5c 78 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+4d8f64ee2aa6 78 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+fbbd19710ddd 78 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+985036aead82 77.9 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+b74bd9758d03 77.9 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+7d1d3e4a4cba 77.9 MB map[io.buildah.version:1.33.7 studio.openseat.eu/build-id:b1]
+362aa3ebc333 77.9 MB map[]
+== The finished image
+{"User":"root","Env":["PATH=/opt/hello:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],"Cmd":["bash"],"Labels":{"io.buildah.version":"1.33.7","studio.openseat.eu/build-id":"b6"}}
+time="2026-12-31T23:06:34Z" level=warning msg="Failed to add pause process to systemd sandbox cgroup: dial unix /nonexistent: connect: no such file or directory"
+uid=0(root) gid=0(root) groups=0(root),1000(ana)
+it's $HOME
+a b
+-rw-r--r-- 1 1000 1000 4 Dec 31 23:01 /two
+git version 2.39.5
+time="2026-12-31T23:06:49Z" level=warning msg="Failed to add pause process to systemd sandbox cgroup: dial unix /nonexistent: connect: no such file or directory"
