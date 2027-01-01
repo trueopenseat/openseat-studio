@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "x-25-saml"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "x-25-saml"
+path = "main.rs"
+
+# The version and the features of the Hub at
+# 489131b37549fe6f0b7360abc048ff3f370f41a9.
+[dependencies]
+saml = { version = "=0.1.0-alpha.5", default-features = false, features = ["rsa-sha", "ecdsa-sha", "xsd-validate", "metadata-emit"] }
+
+# The Hub does not have it: reads encrypted answers. The provider of the corpus
+# sends the key with SHA-1 in its padding, for which the library wants
+# `weak-algos`. That feature compiles the signatures with SHA-1 too.
+[features]
+xmlenc = ["saml/xmlenc", "saml/weak-algos"]

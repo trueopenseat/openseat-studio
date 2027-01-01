@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "x-25-hub"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "x-25-hub"
+path = "main.rs"
+
+# The Hub's own wrapper and checks around the crate `saml`. The feature lets a
+# test choose the id of a request.
+[dependencies]
+openseat-auth = { git = "https://github.com/trueopenseat/openseat", rev = "489131b37549fe6f0b7360abc048ff3f370f41a9", features = ["testing"] }
+base64 = "0.22"
