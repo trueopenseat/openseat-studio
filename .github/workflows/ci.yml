@@ -119,8 +119,11 @@ jobs:
           OPENSEAT_TEST_POSTGRES_URL: postgres://postgres:throwaway@localhost:5432/postgres
           OPENSEAT_TEST_POSTGRES_REQUIRED: "1"
         run: |
+          # A backup needs pg_dump of the version of the database; the runner has 16 only.
+          sudo apt-get update -q && sudo apt-get install -y -q libpam0g-dev postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -q postgresql-client-${{ matrix.version }}
           cargo test -p openseat-studio-store --locked
-          sudo apt-get update -q && sudo apt-get install -y -q libpam0g-dev
           cargo test -p openseat-studio-server --locked --lib -- lifecycle::tests::database::
           cargo test -p openseat-studio-cli --locked --test host -- postgres::
           cargo test -p openseat-studio-cli --locked --test several
