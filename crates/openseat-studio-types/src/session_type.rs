@@ -1273,6 +1273,11 @@ pub(crate) mod tests {
                 "--ServerApp.allow_origin=",
                 "--ServerApp.allow_origin_pat=",
                 "--KernelManager.transport=ipc",
+                // AT-DEPL-07-1: both serve /lab, which asks other hosts
+                // without these.
+                "--LabApp.news_url=None",
+                "--LabApp.check_for_updates_class=jupyterlab.NeverCheckForUpdate",
+                "--LabApp.extension_manager=readonly",
                 &format!("--ServerApp.default_url={entry}"),
             ] {
                 assert!(plan.command.iter().any(|a| a == argument), "{argument}");

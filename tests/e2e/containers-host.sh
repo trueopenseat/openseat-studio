@@ -43,6 +43,8 @@ http: {addr: "$registry"}
 S
 systemctl enable docker-registry >/dev/null 2>&1
 systemctl restart docker-registry
+# One that is not up yet would look like one without the image.
+curl -fsS --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null "http://$registry/v2/"
 
 if ! curl -fsS "http://$registry/v2/studio-test/tags/list" 2>/dev/null | grep -q '"1"'; then
     work=$(mktemp -d /var/tmp/image.XXXX)

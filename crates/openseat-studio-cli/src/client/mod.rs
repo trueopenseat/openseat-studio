@@ -561,6 +561,9 @@ pub enum Admin {
     /// See the store.
     #[command(subcommand)]
     Store(StoreStatus),
+    /// See what has to be in a mirror.
+    #[command(subcommand)]
+    Offline(OfflineStatus),
     /// See objects that no session names.
     #[command(subcommand)]
     Orphan(OrphanStatus),
@@ -584,6 +587,12 @@ pub enum BackendStatus {
 #[derive(clap::Subcommand)]
 pub enum StoreStatus {
     /// Show the store. [store.status]
+    Status,
+}
+
+#[derive(clap::Subcommand)]
+pub enum OfflineStatus {
+    /// List what has to be in a mirror, with its digest. [offline.status]
     Status,
 }
 
@@ -965,6 +974,9 @@ async fn admin(command: Admin, options: &Options) -> Result<()> {
         }
         Admin::Store(StoreStatus::Status) => {
             list(options, "store.status", show::store_status).await
+        }
+        Admin::Offline(OfflineStatus::Status) => {
+            list(options, "offline.status", show::offline).await
         }
         Admin::Orphan(OrphanStatus::List) => list(options, "orphan.list", show::orphans).await,
     }

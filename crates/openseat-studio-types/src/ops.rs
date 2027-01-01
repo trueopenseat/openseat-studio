@@ -18,6 +18,7 @@ const AHEAD: &[&str] = &[
     "storage.cleanup",
     "policy.get",
     "policy.explain",
+    "offline.status",
 ];
 
 /// An HTTP method.

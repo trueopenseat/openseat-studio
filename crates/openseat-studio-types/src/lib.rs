@@ -28,6 +28,7 @@ pub mod launcher;
 pub mod names;
 #[cfg(feature = "nss")]
 pub mod nss;
+pub mod offline;
 pub mod ops;
 pub mod pamd;
 pub mod policy;
@@ -37,6 +38,7 @@ pub mod session;
 pub mod session_type;
 pub mod sharing;
 pub mod ssh;
+pub mod text;
 pub mod time;
 pub mod units;
 

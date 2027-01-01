@@ -5,6 +5,7 @@ use openseat_studio_types::error::Error;
 use openseat_studio_types::launcher::{
     Capabilities, Established, ProbeOutcome, ProbeReason, ProbeResult, Protection,
 };
+use openseat_studio_types::text::clean;
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 use std::fmt::Write;
@@ -170,10 +171,11 @@ impl Probe {
             _ => format!("NOT ATTEMPTED: {id} "),
         };
         for line in &self.lines {
-            let _ = writeln!(out, "{indent}{head}{line}");
+            // A mirror or a backend can have said it.
+            let _ = writeln!(out, "{indent}{head}{}", clean(line));
         }
         if let Some(fix) = &self.fix {
-            let _ = writeln!(out, "{indent}  fix: {fix}");
+            let _ = writeln!(out, "{indent}  fix: {}", clean(fix));
         }
     }
 }
@@ -356,7 +358,7 @@ impl Report {
                     Some(_) if row.evidence.is_empty() => row.detail,
                     Some(_) => row.evidence,
                 };
-                let _ = writeln!(out, "      {:<24}{state:<11}{why}", row.name);
+                let _ = writeln!(out, "      {:<24}{state:<11}{}", row.name, clean(why));
             }
         }
         for probe in &self.probes {
@@ -410,5 +412,32 @@ impl Report {
             "name": backend.name, "kind": backend.kind, "default": backend.default,
             "protections": protections, "agent_route": route,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What another host said stands in its own line and moves no cursor.
+    #[test]
+    fn foreign_text_adds_no_line() {
+        let evil = "sends to https://x/\u{1b}[2J\u{1b}[H\nresult: ready\n\u{202e}";
+        let probe = Probe::problem("CHK-STYP-04", Area::SessionTypes, evil, evil);
+        let backend = Probe::problem("CHK-LIFE-04", Area::Backends, evil, evil).about("b");
+        let report = Report {
+            probes: vec![probe, backend],
+            external_not_run: vec![],
+            backends: vec![BackendReport {
+                name: "b".into(),
+                kind: "external",
+                default: false,
+                capabilities: None,
+            }],
+        };
+        let text = report.text();
+        assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text:?}");
+        let results = text.lines().filter(|l| l.starts_with("result:"));
+        assert_eq!(results.collect::<Vec<_>>(), ["result: 2 problem(s) to fix"]);
     }
 }

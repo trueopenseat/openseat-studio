@@ -22,6 +22,10 @@ command = [
     "--MappingKernelManager.cull_idle_timeout=0",
     "--TerminalManager.cull_inactive_timeout=0",
     "--KernelManager.transport=ipc",
+    # The same server has the pages of JupyterLab too.
+    "--LabApp.news_url=None",
+    "--LabApp.check_for_updates_class=jupyterlab.NeverCheckForUpdate",
+    "--LabApp.extension_manager=readonly",
 ]
 cwd = "workspace"
 base_path = "{path_prefix}"

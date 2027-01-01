@@ -623,6 +623,10 @@ pub enum ImageState {
     Failed,
 }
 
+/// The reason of a pull that ended because the registry does not have the
+/// image. The job says it, and the launcher knows it again.
+pub const NOT_IN_REGISTRY: &str = "the registry does not have the image";
+
 /// The answer to [`PullImage`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(missing_docs)]

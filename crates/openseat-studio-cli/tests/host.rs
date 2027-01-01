@@ -722,6 +722,10 @@ async fn users_are_changed_beside_the_server_and_ask_it() {
     assert_eq!(store["schema_version"], store["binary_schema_version"]);
     assert_eq!(store["pending_migrations"], serde_json::json!([]));
     assert!(store["lease_holder"].is_string());
+    let (code, offline, error) = ask(&["admin", "offline", "status"]);
+    assert_eq!(code, 0, "{error}");
+    assert_eq!(offline["items"], serde_json::json!([]));
+    assert!(offline["checked_at"].is_string());
     let (code, orphans, error) = ask(&["admin", "orphan", "list"]);
     assert_eq!(code, 0, "{error}");
     assert_eq!(orphans["items"], serde_json::json!([]));

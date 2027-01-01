@@ -133,8 +133,14 @@
 #max_processes = 4096
 
 #[extensions]
-# A gallery that you run, in place of Open VSX for code-server, and the only
-# extensions that may be installed from it. An empty list allows all.
+# A gallery that you run, in place of Open VSX for code-server, and the
+# extensions that it may have. `check --probe-external` reports any other.
+# Their digests stand in /etc/openseat-studio/artefacts.toml, with those of
+# the images of presets. No session starts from an image that is not there:
+#   [[artefacts]]
+#   kind = "image"                  # or "extension"
+#   artefact = "registry.example.org/ide"  # or "publisher.name@1.2.3"
+#   digest = "sha256:..."
 #gallery_url = "https://gallery.example.org"
 #allow_list = []
 

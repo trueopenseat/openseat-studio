@@ -104,6 +104,29 @@ impl ImageRef {
         self.0.starts_with("sha256:")
     }
 
+    /// The digest that the reference pins, as `sha256:` and the hash.
+    #[must_use]
+    pub fn digest(&self) -> Option<&str> {
+        self.0.split_once('@').map(|(_, digest)| digest)
+    }
+
+    /// The reference without its tag and its digest.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        let name = self.0.split('@').next().unwrap_or_default();
+        // A colon before the path belongs to the registry.
+        let path = name.find('/').unwrap_or(0);
+        name[path..]
+            .find(':')
+            .map_or(name, |tag| &name[..path + tag])
+    }
+
+    /// The registry of a reference.
+    #[must_use]
+    pub fn registry(&self) -> &str {
+        self.0.split('/').next().unwrap_or_default()
+    }
+
     /// The text.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -133,6 +156,49 @@ impl From<ImageRef> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// OPS-06: the name and the digest are what a mirror is asked for.
+    #[test]
+    fn a_reference_has_parts() {
+        let hash = "0123456789abcdef".repeat(4);
+        let digest = format!("sha256:{hash}");
+        for (text, registry, name, pinned) in [
+            (
+                "registry.example:5000/a/b",
+                "registry.example:5000",
+                "registry.example:5000/a/b",
+                false,
+            ),
+            (
+                "registry.example:5000/a:1",
+                "registry.example:5000",
+                "registry.example:5000/a",
+                false,
+            ),
+            ("[::1]:5000/a:1", "[::1]:5000", "[::1]:5000/a", false),
+            (
+                "registry.example/a",
+                "registry.example",
+                "registry.example/a",
+                true,
+            ),
+            (
+                "registry.example/a:1",
+                "registry.example",
+                "registry.example/a",
+                true,
+            ),
+        ] {
+            let text = if pinned {
+                format!("{text}@{digest}")
+            } else {
+                text.to_owned()
+            };
+            let image = ImageRef::parse(&text).unwrap();
+            assert_eq!((image.registry(), image.name()), (registry, name), "{text}");
+            assert_eq!(image.digest(), pinned.then_some(&*digest), "{text}");
+        }
+    }
 
     #[test]
     fn a_reference_names_its_registry_and_is_no_option() {

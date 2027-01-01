@@ -12,6 +12,7 @@ pub async fn answer(app: &App, call: Call) -> Result<Answer> {
     call.query(&[], &[])?;
     match call.operation.id {
         "store.status" => json(&store_status(app).await?),
+        "offline.status" => json(&app.catalogue.offline(app.clock.now())),
         "orphan.list" => json(&app.lifecycle.orphans().await?),
         id => Err(Error::unfinished(&format!("The operation {id}"))),
     }

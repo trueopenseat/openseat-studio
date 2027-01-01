@@ -18,6 +18,8 @@ pub const PROFILE_ENV: &str = "OPENSEAT_STUDIO_PROFILE";
 pub const TOKEN_ENV: &str = "OPENSEAT_STUDIO_TOKEN";
 /// The variable that names the directory of the client's files.
 pub const CONFIG_DIR_ENV: &str = "OPENSEAT_STUDIO_CONFIG_DIR";
+/// What the operator wrote down about the content of the mirrors (OPS-06).
+pub const ARTEFACTS_FILE: &str = "/etc/openseat-studio/artefacts.toml";
 /// The policy file of the root helper.
 pub const HELPER_CONFIG_FILE: &str = "/etc/openseat-studio/helper.toml";
 /// The configuration file of the PAM broker.

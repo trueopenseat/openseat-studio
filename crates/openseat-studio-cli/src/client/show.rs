@@ -5,6 +5,7 @@ use crate::output::{clean, facts, opt, table};
 use openseat_studio_types::api::*;
 use openseat_studio_types::audit::AuditEvent;
 use openseat_studio_types::launcher::Established;
+use openseat_studio_types::offline::OfflineStatus;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -392,6 +393,31 @@ pub fn store_status(s: &StoreStatus) -> String {
         ("lease expires", opt(s.lease_expires_at)),
         ("draining since", opt(s.drain_opened_at)),
     ])
+}
+
+pub fn offline(status: &OfflineStatus) -> String {
+    let rows: Vec<Vec<String>> = status
+        .items
+        .iter()
+        .map(|a| {
+            vec![
+                a.kind.as_str().to_owned(),
+                a.artefact.clone(),
+                opt(a.digest.as_ref()),
+                opt(a.mirror.as_ref()),
+                a.present.as_str().to_owned(),
+            ]
+        })
+        .collect();
+    let headers = ["KIND", "ARTEFACT", "DIGEST", "MIRROR", "PRESENT"];
+    let list = if rows.is_empty() {
+        "No launch needs a mirror.".to_owned()
+    } else {
+        table(&headers, &rows)
+    };
+    let problem = status.problem.as_ref();
+    let problem = problem.map_or(String::new(), |p| format!("\n{}", clean(p)));
+    format!("{list}{problem}\nmeasured {}", status.checked_at)
 }
 
 pub fn orphans(list: &OrphanList) -> String {

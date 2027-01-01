@@ -9,6 +9,7 @@ mod backends;
 mod content;
 mod extend;
 mod host;
+mod offline;
 mod pam;
 mod report;
 mod runtime;
@@ -235,6 +236,7 @@ async fn examine(config: &Arc<Config>, around: &Surroundings, external: bool) ->
     shares::probes(config, around, &mut probes).await;
     ssh::probes(config, &around.catalogue, &mut probes);
     extend::probes(config, around, &mut probes).await;
+    probes.push(offline::probe(config, &around.catalogue.inventory()));
     let mut external_not_run = Vec::new();
     if !external {
         external_not_run.extend(["CHK-LIFE-03", "CHK-LIFE-04"]);
