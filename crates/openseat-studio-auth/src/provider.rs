@@ -90,7 +90,7 @@ pub struct Failed {
     what: &'static str,
     /// Why, for the operator.
     pub why: String,
-    /// Whether the provider gave an answer, which cannot be used.
+    /// Whether the provider or the directory gave an answer, which cannot be used.
     pub answered: bool,
 }
 
@@ -102,10 +102,22 @@ pub(crate) fn unusable(what: &'static str, why: impl Into<String>) -> Failed {
     }
 }
 
+/// The same where it is not known that an answer came.
+pub(crate) fn unreached(what: &'static str, why: impl Into<String>) -> Failed {
+    Failed {
+        answered: false,
+        ..unusable(what, why)
+    }
+}
+
 impl From<Failed> for Error {
     fn from(failed: Failed) -> Self {
         let Failed { what, why, .. } = failed;
-        tracing::warn!(what, why, "the sign-in provider cannot be used");
+        tracing::warn!(
+            what,
+            why,
+            "the provider or the directory of the sign-in cannot be used"
+        );
         Self::of(ErrorCode::IdentityDirectoryUnavailable)
     }
 }
@@ -161,10 +173,7 @@ impl Provider {
         request: reqwest::RequestBuilder,
         what: &'static str,
     ) -> std::result::Result<(u16, Vec<u8>), Failed> {
-        let failed = |e: reqwest::Error| Failed {
-            answered: false,
-            ..unusable(what, plain_cause(&e))
-        };
+        let failed = |e: reqwest::Error| unreached(what, plain_cause(&e));
         let mut response = request.send().await.map_err(failed)?;
         let status = response.status().as_u16();
         if (300..400).contains(&status) || status >= 500 {
@@ -344,7 +353,7 @@ impl Provider {
         if !(1..=MAX_SUBJECT).contains(&subject.chars().count()) || subject.contains('\0') {
             return Err(refused("the subject is missing or cannot be used"));
         }
-        let posix_name = match &self.config.people.posix_name_from {
+        let posix_names = match &self.config.people.posix_name_from {
             NameFrom::Attribute(claim) => kept(claim, claims.get(claim).and_then(Value::as_str)),
             NameFrom::Mapping | NameFrom::LoginName => None,
         };
@@ -356,7 +365,7 @@ impl Provider {
             method: SignInMethod::Oidc,
             account_key: format!("{authority}|{subject}"),
             groups: groups(claims.get(&self.config.groups_claim)),
-            posix_name,
+            posix_names: posix_names.into_iter().collect(),
             proposed_uid: id(&self.config.uid_claim),
             proposed_gid: id(&self.config.gid_claim),
         })

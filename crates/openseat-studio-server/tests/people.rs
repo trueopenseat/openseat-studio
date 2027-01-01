@@ -121,7 +121,7 @@ impl People {
             method: SignInMethod::Oidc,
             account_key: "https://idp.example.org|1".to_owned(),
             groups: groups.iter().map(|&g| g.to_owned()).collect(),
-            posix_name: None,
+            posix_names: Vec::new(),
             proposed_uid: None,
             proposed_gid: None,
         };

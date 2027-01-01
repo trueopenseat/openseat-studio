@@ -71,6 +71,8 @@ fn the_shown_values_are_the_defaults() {
                 "auth.pam",
                 "[auth.pam.group_map]",
                 "auth.header",
+                "auth.ldap",
+                "[auth.ldap.group_map]",
                 "identity",
                 "lifecycle",
                 "agent",
@@ -94,7 +96,7 @@ fn the_shown_values_are_the_defaults() {
     shown.store.unused.clear();
     assert_eq!(shown, of(&less));
 
-    for (method, own) in [("oidc", 3), ("header", 1), ("pam", 0)] {
+    for (method, own) in [("oidc", 3), ("header", 1), ("pam", 0), ("ldap", 6)] {
         let table = whole.split(&format!("[auth.{method}]\n")).nth(1).unwrap();
         let keys: Vec<_> = table.lines().take_while(|l| !l.starts_with('[')).collect();
         let listed = |keys: &[&str]| {

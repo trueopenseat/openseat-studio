@@ -1020,6 +1020,104 @@ async fn the_server_knows_the_name_that_a_command_linked() {
     assert_eq!(events[1]["detail"]["via"], "command");
 }
 
+/// AT-ACCS-01-7 and the commands of AT-IDEN-03-7: a person of a directory is
+/// made administrator before they ever signed in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_adds_a_person_of_a_directory() {
+    const DANA: &str = "ldap.example.org|c2a96ee88f5a4f3cb5b03c7a8e2a4f11";
+    let keys = |dir: &std::path::Path, methods: &str| {
+        format!(
+            "[auth]\nmethods = [{methods}]\n[auth.ldap]\nurl = \"ldaps://ldap.example.org\"\n\
+             bind_dn = \"cn=studio,dc=test\"\nbind_password_file = \"{}/password\"\n\
+             user_base = \"dc=test\"\nuser_filter = \"(uid={{username}})\"\n",
+            dir.display()
+        )
+    };
+    let administrators = |host: &Host| {
+        let output = host.run(&["check", "--json"]);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        probe(&report, "CHK-SIGN-12").clone()
+    };
+    let mut host = Host::new();
+    let password = host.dir.join("password");
+    std::fs::write(&password, "for the test").unwrap();
+    std::fs::set_permissions(&password, PermissionsExt::from_mode(0o600)).unwrap();
+    host.configure(&keys(&host.dir, "\"ldap\""));
+    host.serve();
+    let told = administrators(&host);
+    assert_eq!(told["outcome"], "warning");
+    let message = told["message"].as_str().unwrap();
+    assert!(
+        message.contains("openseat-studio user add --admin"),
+        "{message}"
+    );
+
+    let add = |name: &'static str, subject: &'static str| {
+        [
+            "user",
+            "add",
+            name,
+            "--admin",
+            "--method",
+            "ldap",
+            "--subject",
+            subject,
+            "--json",
+        ]
+    };
+    let refused = |args: &[&str], code: &str| {
+        let output = host.run(args);
+        assert_eq!(status(&output), 1);
+        let error = text(&output.stderr);
+        assert!(error.contains(code), "{error}");
+    };
+    // Neither is what a sign-in writes, so nobody could ever be dana.
+    for subject in ["ldap.example.org", "LDAPS://Ldap.example.org:636|3366"] {
+        refused(&add("dana", subject), "request.invalid");
+    }
+    assert_eq!(administrators(&host)["outcome"], "warning");
+    let dana = host.json(&add("dana", DANA));
+    assert_eq!(dana["login_identities"][0]["method"], "ldap");
+    assert_eq!(dana["login_identities"][0]["account_key"], DANA);
+    assert!(dana.get("one_time_password").is_none(), "{dana}");
+    refused(&add("dana2", DANA), "user.identity_taken");
+    assert_eq!(administrators(&host)["outcome"], "ok");
+
+    // Another administrator reads the events at the same store.
+    let made = host.json(&["user", "add", "ana", "--admin", "--json"]);
+    let password = made["one_time_password"].as_str().unwrap().to_owned();
+    let mut server = host.server.take().unwrap();
+    // A server that is asked to end gives its lease back.
+    let asked = Command::new("kill").arg(server.id().to_string()).status();
+    assert!(asked.unwrap().success());
+    assert!(server.wait().unwrap().success());
+    for left in ["data/serve.lock", "data/agent.sock"] {
+        let _ = std::fs::remove_file(host.dir.join(left));
+    }
+    host.configure(&keys(&host.dir, "\"local\", \"ldap\""));
+    let address = host.serve();
+    let token = host
+        .token("ana", &password, &[Scope::Read, Scope::Admin])
+        .await;
+    let beside = Beside {
+        host,
+        server: named(address.clone()),
+        address,
+    };
+    let events = beside.events(&token, "user.created");
+    let told: Vec<_> = (events.iter())
+        .filter(|e| e["actor"]["kind"] == "anonymous" && e["detail"]["via"] == "command")
+        .map(|e| (e["outcome"].as_str().unwrap(), e["reason"].as_str()))
+        .collect();
+    assert!(
+        told.contains(&("denied", Some("user.identity_taken"))),
+        "{events:?}"
+    );
+    // That of ana and that of dana.
+    let made = told.iter().filter(|t| t.0 == "success").count();
+    assert_eq!(made, 2, "{events:?}");
+}
+
 /// AT-IDEN-01-8, the part of the command: it clears the pin that the running
 /// server made, and the next start there makes another one. No helper is
 /// here, so each start ends after its account is found.

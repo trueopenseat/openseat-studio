@@ -127,6 +127,7 @@ fn no_form(error: &Error) -> Html {
 pub struct SignInForm<'a> {
     pub local: bool,
     pub pam: bool,
+    pub ldap: bool,
     pub provider: bool,
     pub next: Option<&'a str>,
     pub again: bool,
@@ -142,24 +143,36 @@ impl SignInForm<'_> {
         Self {
             local: auth.lists(SignInMethod::Local),
             pam: auth.lists(SignInMethod::Pam),
+            ldap: auth.lists(SignInMethod::Ldap),
             provider: auth.lists(SignInMethod::Oidc),
             ..Self::default()
         }
     }
 
-    const fn is_any(&self) -> bool {
+    fn is_any(&self) -> bool {
         self.has_form() || self.provider
     }
 
-    const fn has_form(&self) -> bool {
-        self.local || self.pam
+    fn has_form(&self) -> bool {
+        self.forms().next().is_some()
+    }
+
+    /// The ways that ask for a password here, in the order of the page.
+    fn forms(&self) -> impl Iterator<Item = SignInMethod> {
+        [
+            (self.pam, SignInMethod::Pam),
+            (self.ldap, SignInMethod::Ldap),
+            (self.local, SignInMethod::Local),
+        ]
+        .into_iter()
+        .filter_map(|(on, method)| on.then_some(method))
     }
 
     pub fn page(&self) -> Html {
         let body = html!(
             r#"<h1>Sign in</h1>
 {why}{refused}
-{provider}{pam}{local}"#,
+{provider}{forms}"#,
             why = self.again.then(|| html!(
                 r#"<p class="note">For your protection, what you asked for needs a sign-in of the last five minutes. Sign in again, then repeat it.</p>"#
             )),
@@ -169,30 +182,32 @@ impl SignInForm<'_> {
                 first = if self.has_form() { "" } else { " p" },
                 next = self.next.map(|next| format!("?next={}", encode(next))).unwrap_or_default(),
             )),
-            pam = self.pam.then(|| self.password_form(SignInMethod::Pam)),
-            local = self.local.then(|| self.password_form(SignInMethod::Local)),
+            forms = self
+                .forms()
+                .enumerate()
+                .map(|(at, method)| self.password_form(at, method))
+                .collect::<Html>(),
         );
         plain("Sign in", &Html::default(), &body)
     }
 
-    /// A form for a name and a password. The browser of a person who has both
-    /// keeps the two apart by the title.
-    fn password_form(&self, method: SignInMethod) -> Html {
-        let host = method == SignInMethod::Pam;
-        let first = host || !self.pam;
+    /// The form at this place of the page for a name and a password. A person
+    /// who has several keeps them apart by the title.
+    fn password_form(&self, at: usize, method: SignInMethod) -> Html {
+        let first = at == 0;
         let sent = self.sent.filter(|(of, _)| *of == method);
         let name = sent.map_or("", |(_, name)| name);
-        let title = match (self.local && self.pam, host) {
-            (false, _) => None,
-            (true, true) => Some("With your account on this server"),
-            (true, false) => Some("With a password of the Studio"),
-        };
+        let title = (self.forms().count() > 1).then_some(match method {
+            SignInMethod::Pam => "With your account on this server",
+            SignInMethod::Ldap => "With your account of your organisation",
+            _ => "With a password of the Studio",
+        });
         // An id stands once on a page.
-        let (id, password) = if first {
-            ("name", "password")
-        } else {
-            ("name-2", "password-2")
-        };
+        let (id, password) = [
+            ("name", "password"),
+            ("name-2", "password-2"),
+            ("name-3", "password-3"),
+        ][at.min(2)];
         html!(
             r#"<form method="post" action="/auth/sign-in">{title}<input type="hidden" name="method" value="{method}">{next}
 <div class="field"><label for="{id}">Name</label><input id="{id}" name="name" value="{name}" required maxlength="{longest}" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"{on_name}></div>
@@ -206,7 +221,11 @@ impl SignInForm<'_> {
             )),
             id = id,
             name = name,
-            longest = if host { "64" } else { "256" },
+            longest = if method == SignInMethod::Pam {
+                "64"
+            } else {
+                "256"
+            },
             on_name = (self.sent.is_none() && first).then(|| Html::fixed(" autofocus")),
             password = password_field(
                 password,
@@ -271,9 +290,9 @@ const fn typed(code: ErrorCode) -> bool {
     )
 }
 
-/// The same for the password of a host account. The person can act on all
-/// that the host says of it, or try again.
-const fn typed_for_host(code: ErrorCode) -> bool {
+/// The same for the password of an account of the host or of a directory. The
+/// person can act on all that is said of it there, or try again.
+const fn typed_elsewhere(code: ErrorCode) -> bool {
     typed(code)
         || matches!(
             code,
@@ -329,6 +348,7 @@ async fn signed_in(visit: &Visit, request: Request) -> Page {
     let method = match fields.get("method") {
         Some("local") if methods.local => SignInMethod::Local,
         Some("pam") if methods.pam => SignInMethod::Pam,
+        Some("ldap") if methods.ldap => SignInMethod::Ldap,
         _ => {
             return Err(Error::new(
                 ErrorCode::RequestInvalid,
@@ -351,14 +371,19 @@ async fn signed_in(visit: &Visit, request: Request) -> Page {
     };
     let auth = &visit.site.app.auth;
     let (password, origin) = (Secret::new(password), visit.origin());
-    let done = if method == SignInMethod::Pam {
-        let done = auth.sign_in_pam(name, password, browser, origin).await;
-        done.map(SignIn::Done)
-    } else {
-        auth.sign_in_local(name, password, browser, origin).await
+    let done = match method {
+        SignInMethod::Pam => auth
+            .sign_in_pam(name, password, browser, origin)
+            .await
+            .map(SignIn::Done),
+        SignInMethod::Ldap => auth
+            .sign_in_ldap(name, password, browser, origin)
+            .await
+            .map(SignIn::Done),
+        _ => auth.sign_in_local(name, password, browser, origin).await,
     };
     let shown = match method {
-        SignInMethod::Pam => typed_for_host,
+        SignInMethod::Pam | SignInMethod::Ldap => typed_elsewhere,
         _ => typed,
     };
     match done {

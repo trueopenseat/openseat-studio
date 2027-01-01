@@ -1,6 +1,7 @@
 //! `[auth]`, the tables of the sign-in methods and `[[identity.mapping]]`
 //! (part 10).
 
+use super::ldap::{Ldap, ldap};
 use super::reader::Document;
 use crate::error::ErrorCode;
 use crate::identity::SignInMethod;
@@ -25,6 +26,8 @@ pub struct Auth {
     pub broker_timeout: Duration,
     /// `[auth.header]`, where `header` is listed.
     pub header: Option<ProxyHeader>,
+    /// `[auth.ldap]`, where `ldap` is listed.
+    pub ldap: Option<Ldap>,
     pub session_idle: Duration,
     pub session_max: Duration,
     pub token_default_life: Duration,
@@ -135,12 +138,12 @@ const METHODS: [(&str, u8); 6] = [
     ("pam", 1),
     ("header", 1),
     ("saml", 6),
-    ("ldap", 6),
+    ("ldap", 1),
 ];
 
 /// Names of claims and attributes that a person can change or that several
 /// share. No host account is ever found by one (DL-070).
-const NEVER_A_NAME: [&str; 14] = [
+pub(super) const NEVER_A_NAME: [&str; 14] = [
     "cn",
     "display_name",
     "displayname",
@@ -171,6 +174,7 @@ impl Auth {
             SignInMethod::Oidc => self.oidc.as_ref().map(|o| &o.people),
             SignInMethod::Header => self.header.as_ref().map(|h| &h.people),
             SignInMethod::Pam => self.pam.as_ref(),
+            SignInMethod::Ldap => self.ldap.as_ref().map(|l| &l.people),
             _ => None,
         }
     }
@@ -191,7 +195,13 @@ impl SignInMethod {
     #[must_use]
     pub fn is_account_key(self, text: &str) -> bool {
         match self {
-            Self::Oidc | Self::Pam | Self::Saml | Self::Ldap => text
+            Self::Ldap => super::ldap::is_account_key(text),
+            Self::Pam => text.split_once('|').is_some_and(|(uid, name)| {
+                // As it is written from the number, so without a zero before.
+                let is_uid = |n: u32| n.to_string() == uid;
+                uid.parse().is_ok_and(is_uid) && !name.is_empty()
+            }),
+            Self::Oidc | Self::Saml => text
                 .split_once('|')
                 .is_some_and(|(first, second)| !first.is_empty() && !second.is_empty()),
             Self::Local | Self::Header => !text.is_empty(),
@@ -230,7 +240,7 @@ fn listed(d: &Document<'_>) -> Vec<SignInMethod> {
 
 /// The rules of a method. `attribute` is the key that names the claim or the
 /// header with the host account name, and "" for a method that has none.
-fn external(d: &mut Document<'_>, table: &str, attribute: &str) -> External {
+pub(super) fn external(d: &mut Document<'_>, table: &str, attribute: &str) -> External {
     let at = |key: &str| format!("{table}.{key}");
     let mut administrator_groups = Vec::new();
     let map = at("group_map");
@@ -255,7 +265,9 @@ fn external(d: &mut Document<'_>, table: &str, attribute: &str) -> External {
     }
     let posix_name_from = match d.text(&at("posix_name_from")).as_str() {
         "attribute" => {
-            needs(d, &attribute);
+            if named.is_none() {
+                needs(d, &attribute);
+            }
             NameFrom::Attribute(named.unwrap_or_default())
         }
         "login_name" => NameFrom::LoginName,
@@ -270,7 +282,7 @@ fn external(d: &mut Document<'_>, table: &str, attribute: &str) -> External {
 }
 
 /// Records a key that a listed method requires and the file lacks.
-fn needs(d: &mut Document<'_>, path: &str) {
+pub(super) fn needs(d: &mut Document<'_>, path: &str) {
     if !d.is_set(path) {
         d.refuse(ErrorCode::ConfigMissingKey, path, "is missing");
     }
@@ -389,6 +401,7 @@ pub(super) fn auth(d: &mut Document<'_>) -> Auth {
             .then(|| external(d, "auth.pam", "")),
         broker_timeout: d.span("auth.pam.broker_timeout"),
         header: methods.contains(&SignInMethod::Header).then(|| header(d)),
+        ldap: methods.contains(&SignInMethod::Ldap).then(|| ldap(d)),
         methods,
         session_idle: d.span("auth.session_idle"),
         session_max: d.span("auth.session_max"),
@@ -447,7 +460,10 @@ pub(super) fn mapping(d: &mut Document<'_>) -> Vec<Mapping> {
         if !method.is_account_key(&subject) {
             d.wrong(
                 &format!("{entry}.subject"),
-                "has to be the two parts of the account key with \"|\" between them",
+                match method {
+                    SignInMethod::Ldap => "has to be the host name of auth.ldap.url in lower case, \"|\" and lower-case hexadecimal",
+                    _ => "has to be the two parts of the account key with \"|\" between them",
+                },
             );
         }
         if !seen.insert((method, subject.clone())) {

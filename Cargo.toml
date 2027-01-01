@@ -46,6 +46,7 @@ hyper = { version = "1", default-features = false, features = ["http1", "server"
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 # Checks the ID tokens of a sign-in provider, over ring.
 jsonwebtoken = { version = "9", default-features = false }
+ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
 listenfd = "1"
 # Its account lookup tells a failure of the name service from an unknown name;
 # uzers answers `None` to both.

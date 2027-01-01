@@ -7,7 +7,7 @@ use openseat_studio_store::Store;
 use openseat_studio_store::model::{IdentityPin, LoginIdentity};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::authz::{Access, Target, authorize};
-use openseat_studio_types::config::{Config, Mapping, NameFrom};
+use openseat_studio_types::config::{Config, Mapping, NameFrom, USERNAME};
 use openseat_studio_types::error::{Error, ErrorCode, Fault, Result};
 use openseat_studio_types::id::{RequestId, UserId};
 use openseat_studio_types::identity::{
@@ -297,17 +297,20 @@ fn name_of(
         .iter()
         .find(|m| m.method == login.method && m.subject == login.account_key);
     let by_login_name = Ok((login.account_key.clone(), false));
+    let kept = |from: &str| {
+        let mut all = login.posix_name_proposals.iter();
+        let kept = all.find(|kept| kept.from == from).ok_or("value absent")?;
+        Ok((kept.value.clone(), false))
+    };
     let name = match (entry, config.auth.external(login.method)) {
         (Some(entry), _) => Ok((entry.account.clone(), true)),
         (None, Some(people)) => match &people.posix_name_from {
             NameFrom::Mapping => Err("no source"),
             // What was kept under another claim or header does not count.
-            NameFrom::Attribute(from) => login
-                .posix_name_proposals
-                .iter()
-                .find(|kept| kept.from == *from)
-                .map(|kept| (kept.value.clone(), false))
-                .ok_or("value absent"),
+            NameFrom::Attribute(from) => kept(from),
+            // An account key of a directory holds no name, so the one that was
+            // typed is kept beside it.
+            NameFrom::LoginName if login.method == SignInMethod::Ldap => kept(USERNAME),
             NameFrom::LoginName => by_login_name,
         },
         (None, None) if config.auth.login_name_is_account => by_login_name,

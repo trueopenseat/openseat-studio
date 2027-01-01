@@ -365,7 +365,7 @@ impl Auth {
             group_administrator,
             with: SignedInWith::External {
                 account_key: identity.account_key,
-                posix_name: identity.posix_name,
+                posix_names: identity.posix_names,
                 proposed_uid: identity.proposed_uid,
                 proposed_gid: identity.proposed_gid,
             },

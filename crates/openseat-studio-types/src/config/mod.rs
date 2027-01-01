@@ -7,6 +7,7 @@
 
 mod extend;
 mod keys;
+mod ldap;
 mod reader;
 mod sign_in;
 
@@ -19,6 +20,7 @@ use crate::policy::Policy;
 use crate::session_type::{is_defined, is_type_name};
 use crate::sharing::{Ceiling, Sharing};
 use crate::units::{Duration, Size};
+pub use ldap::{Ldap, LdapMode, LdapSearch, MAX_LDAP_SUBJECT, Protection, USERNAME};
 use reader::Document;
 pub use sign_in::{Auth, External, Mapping, NameFrom, Oidc, OidcMode, ProxyHeader};
 use std::collections::HashSet;
@@ -496,6 +498,12 @@ impl Config {
                 h.proxy_secret_file.as_path(),
             )
         });
+        let ldap = self.auth.ldap.iter().filter_map(|l| match &l.mode {
+            LdapMode::Search {
+                bind_password_file, ..
+            } => Some(("auth.ldap.bind_password_file", bind_password_file.as_path())),
+            LdapMode::Template { .. } => None,
+        });
         let store = self
             .store
             .url_file
@@ -506,6 +514,7 @@ impl Config {
             .chain(content)
             .chain(auth)
             .chain(header)
+            .chain(ldap)
             .collect()
     }
 
@@ -526,6 +535,9 @@ impl Config {
         }
         if self.server.allow_insecure_cookies {
             out.push("server.allow_insecure_cookies is true: cookies are set over plain HTTP, for development only");
+        }
+        if self.auth.ldap.as_ref().is_some_and(|l| l.allow_insecure) {
+            out.push("auth.ldap.allow_insecure_ldap is true: passwords may cross the network to the directory as clear text, for development only");
         }
         out
     }

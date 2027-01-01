@@ -971,6 +971,45 @@ async fn the_methods_of_others_have_their_probes() {
     }
 }
 
+/// CHK-SIGN-07, and the warning of CHK-CFG-03. Nothing listens there.
+#[tokio::test]
+async fn a_directory_has_its_probe() {
+    const ID: &str = "CHK-SIGN-07";
+    let host = Host::new().await;
+    let password = secret(&host, "bind", "a test password");
+    let empty = secret(&host, "empty", "");
+    let keys = |file: &str, more: &str| {
+        format!(
+            "[auth]\nmethods = [\"ldap\"]\n[auth.ldap]\nurl = \"ldap://localhost:1\"\n\
+             bind_dn = \"cn=studio,dc=test\"\nbind_password_file = \"{file}\"\n\
+             user_base = \"dc=test\"\nuser_filter = \"(uid={{username}})\"\n{more}"
+        )
+    };
+    let config = host.config(
+        OPEN_CONTENT,
+        &keys(&password, "allow_insecure_ldap = true\n"),
+    );
+    let report = examine(&config, &host.around, false).await;
+    assert_eq!(report.message(ID), "LDAP: localhost ok");
+    assert!(report.external_not_run.contains(&ID));
+    assert_eq!(report.outcome("CHK-CFG-03"), ProbeOutcome::Warning);
+    let told = report.message("CHK-CFG-03");
+    assert!(told.contains("auth.ldap.allow_insecure_ldap"), "{told}");
+    // AT-ACCS-01-7: nobody could become administrator.
+    assert_eq!(report.outcome("CHK-SIGN-12"), ProbeOutcome::Warning);
+
+    let report = examine(&config, &host.around, true).await;
+    assert_eq!(report.outcome(ID), ProbeOutcome::NotAttempted);
+    let told = report.message(ID);
+    assert!(told.contains("identity.directory_unavailable"), "{told}");
+
+    let map = "[[auth.ldap.group_map]]\ngroup = \"admins\"\nrole = \"administrator\"\n";
+    let report = host.report(OPEN_CONTENT, &keys(&empty, map)).await;
+    assert_eq!(report.outcome(ID), ProbeOutcome::Problem);
+    assert!(report.message(ID).contains("config.bad_value"));
+    assert_eq!(report.outcome("CHK-SIGN-12"), ProbeOutcome::Ok);
+}
+
 /// Every fact of the helper that is not good, and every one that is not there,
 /// ends the probe that reads it, and no other.
 #[tokio::test]

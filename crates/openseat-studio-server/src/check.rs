@@ -246,6 +246,9 @@ async fn examine(config: &Arc<Config>, around: &Surroundings, external: bool) ->
         if config.auth.oidc.is_some() {
             external_not_run.push("CHK-SIGN-02");
         }
+        if config.auth.ldap.is_some() {
+            external_not_run.push("CHK-SIGN-07");
+        }
         if config.content.domain.is_some() {
             external_not_run.push("CHK-ORIG-02");
         }

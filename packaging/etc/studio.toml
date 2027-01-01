@@ -201,6 +201,28 @@
 #group = "studio-admins"
 #role = "administrator"
 
+# Sign-in with the passwords of an LDAP directory: methods = ["local", "ldap"].
+# Where this host has the accounts of the directory, "pam" is the better way.
+#[auth.ldap]
+# The host name is a part of what a user is known by, so take one that lasts.
+#url = "ldaps://ldap.example.org"
+# The authorities of its certificate, where the host does not trust them.
+#ca_cert = "/etc/openseat-studio/ldap-ca.pem"
+#bind_dn = "cn=studio,ou=services,dc=example,dc=org"
+#bind_password_file = "/etc/openseat-studio/ldap-password"
+#user_base = "ou=people,dc=example,dc=org"
+#user_filter = "(&(objectClass=inetOrgPerson)(uid={username}))"
+# "search" looks below group_base with group_filter, as "(member={dn})".
+#groups_from = "memberof"
+#allow_groups = []
+#provision = "on_first_sign_in"
+#posix_name_attribute = "uid"
+#timeout = "10s"
+# The people of this group are administrators.
+#[[auth.ldap.group_map]]
+#group = "studio-admins"
+#role = "administrator"
+
 # Sign-in by a proxy in front that knows who somebody is. It is the only
 # method then: methods = ["header"], with the address of the proxy in
 # server.trusted_proxies. The proxy has to send the content of the secret file

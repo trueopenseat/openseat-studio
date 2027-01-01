@@ -354,14 +354,14 @@ async fn still_linked(
         ),
         SignedInWith::External {
             account_key,
-            posix_name,
+            posix_names,
             ..
         } => (
             sqlx::query(
                 "UPDATE login_identities SET posix_name_proposals = $1
                  WHERE method = $2 AND account_key = $3 AND user_id = $4",
             )
-            .bind(to_json(&posix_name.iter().collect::<Vec<_>>())?)
+            .bind(to_json(posix_names)?)
             .bind(session.method.as_str())
             .bind(account_key)
             .bind(user)
@@ -858,7 +858,7 @@ mod tests {
             most: 20,
             with: SignedInWith::External {
                 account_key: account_key.into(),
-                posix_name: posix_name.map(kept),
+                posix_names: posix_name.map(kept).into_iter().collect(),
                 proposed_uid: None,
                 proposed_gid: None,
             },

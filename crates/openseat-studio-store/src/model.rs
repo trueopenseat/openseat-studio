@@ -289,7 +289,7 @@ pub enum SignedInWith {
     #[allow(missing_docs)]
     External {
         account_key: String,
-        posix_name: Option<KeptName>,
+        posix_names: Vec<KeptName>,
         proposed_uid: Option<u32>,
         proposed_gid: Option<u32>,
     },

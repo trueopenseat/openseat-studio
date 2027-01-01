@@ -185,7 +185,6 @@ fn text_that_is_not_toml_is_one_error() {
 fn a_part_of_a_later_stage_is_refused_by_name() {
     for (more, stage) in [
         ("[auth]\nmethods = [\"local\", \"saml\"]", 6),
-        ("[auth]\nmethods = [\"ldap\"]", 6),
         ("[repositories]\nenabled = true", 5),
         ("[agent]\nurl = \"https://studio.example.com\"", 4),
         (
@@ -1110,4 +1109,21 @@ fn a_type_of_the_operator_is_known_by_its_file() {
         );
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// SIGN-13.
+#[test]
+fn a_key_of_a_host_account_begins_with_its_number() {
+    for (key, good) in [
+        ("1500|ana", true),
+        ("0|root", true),
+        ("ana|1500", false),
+        ("01500|ana", false),
+        ("+1500|ana", false),
+        ("4294967296|ana", false),
+        ("1500|", false),
+        ("|ana", false),
+    ] {
+        assert_eq!(SignInMethod::Pam.is_account_key(key), good, "{key}");
+    }
 }

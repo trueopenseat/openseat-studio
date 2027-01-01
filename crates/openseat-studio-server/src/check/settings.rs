@@ -106,7 +106,7 @@ fn unsafe_settings(config: &Config) -> Probe {
     let on: Vec<String> = config
         .warnings()
         .into_iter()
-        .filter(|w| w.starts_with("server."))
+        .filter(|w| w.starts_with("server.") || w.starts_with("auth."))
         .map(str::to_owned)
         .collect();
     if on.is_empty() {
@@ -605,8 +605,8 @@ async fn sign_in(config: &Config, around: &Surroundings, external: bool, out: &m
         "SAML: not configured",
     ));
     out.push(proxy(config));
+    out.push(directory(config, external).await);
     let mut ok = |id: &str, line: String| out.push(Probe::ok(id, Area::SignIn, line));
-    ok("CHK-SIGN-07", "LDAP: not configured".into());
     ok(
         "CHK-SIGN-08",
         format!(
@@ -747,6 +747,34 @@ async fn provider(config: &Config, external: bool) -> Probe {
     }
 }
 
+/// CHK-SIGN-07.
+async fn directory(config: &Config, external: bool) -> Probe {
+    const ID: &str = "CHK-SIGN-07";
+    const FIX: &str = "correct [auth.ldap] by what the directory needs";
+    let Some(ldap) = &config.auth.ldap else {
+        return Probe::ok(ID, Area::SignIn, "LDAP: not configured");
+    };
+    let checked = if external {
+        openseat_studio_auth::probe_directory(config).await
+    } else {
+        openseat_studio_auth::check_directory(config).map(Ok)
+    };
+    match checked {
+        Ok(Ok(())) => Probe::ok(ID, Area::SignIn, format!("LDAP: {} ok", ldap.host)),
+        Ok(Err(failed)) => {
+            let code = ErrorCode::IdentityDirectoryUnavailable;
+            let line = format!("LDAP: {}: {} ({code})", ldap.host, failed.why);
+            if failed.answered {
+                Probe::problem(ID, Area::SignIn, line, FIX)
+            } else {
+                let fix = "see that this host reaches the directory and trusts its certificate, and run the command again";
+                Probe::not_run(ID, Area::SignIn, line, fix)
+            }
+        }
+        Err(error) => Probe::refused(ID, Area::SignIn, &error, FIX),
+    }
+}
+
 fn proxy(config: &Config) -> Probe {
     const ID: &str = "CHK-SIGN-06";
     if config.auth.header.is_none() {
@@ -786,6 +814,7 @@ fn sign_in_probe(error: &Error) -> Option<&'static str> {
         _ if table == "auth.oidc" => "CHK-SIGN-02",
         _ if table == "auth.header" => "CHK-SIGN-06",
         _ if table == "auth.pam" => "CHK-SIGN-03",
+        _ if table == "auth.ldap" => "CHK-SIGN-07",
         _ => return None,
     })
 }

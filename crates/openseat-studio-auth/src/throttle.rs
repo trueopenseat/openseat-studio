@@ -153,6 +153,14 @@ impl Auth {
         name: &str,
         origin: Origin,
     ) -> Vec<Counter> {
+        vec![
+            self.pair_counter(method, name, origin),
+            self.address_counter(origin),
+        ]
+    }
+
+    /// The counter of one name from one address.
+    pub(crate) fn pair_counter(&self, method: SignInMethod, name: &str, origin: Origin) -> Counter {
         let address = counted(origin.address);
         let name = if is_user_name(name) {
             name.to_owned()
@@ -164,18 +172,50 @@ impl Auth {
             SignInMethod::Local => format!("{name} {address}"),
             other => format!("{} {name} {address}", other.as_str()),
         };
-        vec![
-            Counter {
-                kind: ThrottleKind::Pair,
-                subject,
-                rule: ThrottleRule::Delay {
-                    free: self.config.auth.throttle_free_failures,
-                    max_delay: self.max_delay(),
-                    window: None,
-                },
+        Counter {
+            kind: ThrottleKind::Pair,
+            subject,
+            rule: ThrottleRule::Delay {
+                free: self.config.auth.throttle_free_failures,
+                max_delay: self.max_delay(),
+                window: None,
             },
-            self.address_counter(origin),
-        ]
+        }
+    }
+
+    /// Lets somebody else judge a password, and keeps the counters. `judge` is
+    /// not begun during a delay. Only a wrong password counts, and a right
+    /// one clears what was counted for the name.
+    pub(crate) async fn count_password<T>(
+        &self,
+        method: SignInMethod,
+        name: &str,
+        origin: Origin,
+        judge: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let now = self.clock.now();
+        let counters = self.password_counters(method, name, origin);
+        self.count_attempt(counters, now, judge).await
+    }
+
+    /// The same with these counters, for an attempt that came at `now`.
+    pub(crate) async fn count_attempt<T>(
+        &self,
+        counters: Vec<Counter>,
+        now: Timestamp,
+        judge: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        self.reserve(&counters, now).await?;
+        let result = judge.await;
+        if !matches!(&result, Err(e) if e.code == ErrorCode::AuthInvalidCredentials) {
+            self.store.undo_attempt(counters.clone(), now).await?;
+        }
+        if result.is_ok()
+            && let Some(pair) = counters.into_iter().find(|c| c.kind == ThrottleKind::Pair)
+        {
+            self.store.clear_failures(pair.kind, pair.subject).await?;
+        }
+        result
     }
 
     fn max_delay(&self) -> u64 {

@@ -1,6 +1,7 @@
 //! The sign-in methods that ask somebody else: a provider (SIGN-03) and an
 //! authenticating proxy (SIGN-06), and what both have in common.
 
+use crate::ldap::Directory;
 use crate::provider::{Expected, Failed, Provider, Unidentified, refused};
 use crate::sign_in::{attempt, outcome_of};
 use crate::throttle::{Scope, counted};
@@ -30,6 +31,7 @@ const MAX_SECRET_FILE: u64 = 64 * 1024;
 pub struct Methods {
     provider: Option<Provider>,
     proxy_secret: Option<SecretHash>,
+    pub(crate) ldap: Option<Directory>,
     /// Seals the PKCE verifier while it waits in the store.
     sealer: Sealer,
 }
@@ -71,6 +73,7 @@ impl Methods {
         Ok(Self {
             provider,
             proxy_secret,
+            ldap: config.auth.ldap.as_ref().map(Directory::open).transpose()?,
             sealer,
         })
     }
@@ -78,7 +81,7 @@ impl Methods {
 
 /// The content of a secret file without the one line feed at its end. The
 /// message names the key and nothing of the content.
-fn read_secret(key: &str, file: &Path) -> Result<Secret> {
+pub(crate) fn read_secret(key: &str, file: &Path) -> Result<Secret> {
     let bad = |what: &str| {
         Error::new(
             ErrorCode::ConfigBadValue,
