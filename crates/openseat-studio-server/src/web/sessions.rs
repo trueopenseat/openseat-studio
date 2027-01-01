@@ -2,6 +2,7 @@
 //! (WEB-03).
 
 use super::Site;
+use super::admin;
 use super::html::{Html, Icon, encode, html, moment, tile};
 use super::launch::{listener_note, size};
 use super::open;
@@ -21,7 +22,7 @@ use openseat_studio_types::ssh::{HostKey, alias, client_block};
 use openseat_studio_types::time::Timestamp;
 
 /// How many lines of a log a page shows.
-const LOG_LINES: u32 = 200;
+pub const LOG_LINES: u32 = 200;
 
 /// The names of what sessions are made of, as people read them.
 #[derive(Default)]
@@ -49,7 +50,7 @@ impl Titles {
         found.map_or(name, |t| &t.title).clone()
     }
 
-    fn environment<'a>(&'a self, session: &'a SessionView) -> &'a str {
+    pub fn environment<'a>(&'a self, session: &'a SessionView) -> &'a str {
         let Environment::Preset { name } = &session.environment;
         let found = self.presets.iter().find(|p| p.name == *name);
         found.map_or(name, |p| &p.title)
@@ -294,7 +295,8 @@ struct Ssh {
     key: Option<HostKey>,
 }
 
-const SOURCES: [(LogSource, &str, &str); 3] = [
+/// The logs of a session: the word in an address and the word on a page.
+pub const SOURCES: [(LogSource, &str, &str); 3] = [
     (LogSource::Startup, "startup", "Start-up"),
     (LogSource::Agent, "agent", "Agent"),
     (LogSource::Runtime, "runtime", "Output"),
@@ -386,7 +388,13 @@ fn detail_body(d: &Detail<'_>) -> Html {
         ),
         None => text(&s.resource_profile),
     };
-    let owner = (!own).then(|| fact("Owner", code(&s.owner.to_string())));
+    let owner = (!own).then(|| {
+        html!(
+            "{owner}{used}",
+            owner = fact("Owner", code(&s.owner.to_string())),
+            used = admin::use_facts(s, d.now),
+        )
+    });
     let account = s.identity_name.as_ref();
     let activity = s.last_activity_at;
     let facts = html!(
@@ -452,7 +460,7 @@ fn detail_body(d: &Detail<'_>) -> Html {
         note = note,
         listener = listener,
         tabs = log_tabs(d, own),
-        log = log_lines(d),
+        log = log_lines(&d.log, d.source),
         facts = facts,
         ssh = d.ssh.as_ref().map(|ssh| ssh_card(s, ssh)),
     )
@@ -521,8 +529,9 @@ fn log_tabs(d: &Detail<'_>, own: bool) -> Html {
     )
 }
 
-fn log_lines(d: &Detail<'_>) -> Html {
-    let log = match &d.log {
+/// The lines of a log, or why there are none.
+pub fn log_lines(log: &Result<LogView, Error>, source: LogSource) -> Html {
+    let log = match log {
         Ok(log) => log,
         Err(error) => {
             return html!(
@@ -533,7 +542,7 @@ fn log_lines(d: &Detail<'_>) -> Html {
         }
     };
     if log.lines.is_empty() {
-        let text = log.note.as_deref().unwrap_or(match d.source {
+        let text = log.note.as_deref().unwrap_or(match source {
             LogSource::Runtime => "The session has written nothing yet.",
             _ => "This log has no lines yet.",
         });

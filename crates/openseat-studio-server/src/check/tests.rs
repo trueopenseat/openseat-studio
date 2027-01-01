@@ -429,6 +429,21 @@ async fn a_protection_that_is_not_shown_is_no_pass() {
     assert_eq!(report.to_fix(), [""; 0]);
 }
 
+/// OPS-02: what holds only in part is said beside the evidence.
+#[tokio::test]
+async fn a_protection_tells_its_evidence_and_what_it_leaves_open() {
+    let host = Host::new().await;
+    host.fake.claim(
+        Protection::NetworkPolicy,
+        Established::Derived,
+        "the unit has no network",
+        "an allow-list is missing",
+    );
+    let text = host.report(OPEN_CONTENT, "").await.text();
+    let line = "derived    the unit has no network; an allow-list is missing\n";
+    assert!(text.contains(line), "{text}");
+}
+
 /// A backend that gives no answer or half of one is never reported as good.
 #[tokio::test]
 async fn silence_of_a_backend_is_a_problem() {

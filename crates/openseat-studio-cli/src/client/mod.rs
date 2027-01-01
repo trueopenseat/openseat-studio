@@ -11,9 +11,9 @@ use crate::output::{Failure, Form, Result, can_ask, confirm, say, say_json};
 use files::{Credentials, token_of_env};
 use http::{Client, Request};
 use openseat_studio_types::api::{
-    ExplainPolicy, LogSource, MAX_LIMIT, SessionView, SharePort, StartSession,
+    ExplainPolicy, LogSource, MAX_LIMIT, PolicyView, SessionView, SharePort, StartSession,
 };
-use openseat_studio_types::audit::{AuditKind, Outcome, SubjectKind};
+use openseat_studio_types::audit::{AuditEvent, AuditKind, Outcome, SubjectKind, decided_under};
 use openseat_studio_types::authz::Scope;
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::id::{AuditEventId, PortGrantId, SessionId, SignInSessionId, UserId};
@@ -927,8 +927,23 @@ async fn audit(command: Audit, options: &Options) -> Result<()> {
             read(options, "audit.list", &[], members, show::events).await
         }
         Audit::Get { id } => {
-            let (id, none) = (id.to_string(), Members::default());
-            read(options, "audit.get", &[&id], none, show::event).await
+            let client = options.client()?;
+            let request = Request::new("audit.get", &[&id.to_string()])?;
+            let body = client.ask(request).await?;
+            let form = options.form_of_read();
+            print(&client, &body, form, show::event)?;
+            // A program has the digest and can ask for the other one.
+            let event: AuditEvent = match form {
+                Form::Json => return Ok(()),
+                Form::Human => client.parse(&body)?,
+            };
+            if let Some(recorded) = event.policy_digest() {
+                let loaded = client.ask(Request::new("policy.get", &[])?).await?;
+                let loaded: PolicyView = client.parse(&loaded)?;
+                let loaded = loaded.policy.map(|policy| policy.policy_digest);
+                say(decided_under(recorded, loaded.as_deref()));
+            }
+            Ok(())
         }
         Audit::Export { filter } => {
             let request = Request::new("audit.export", &[])?.query(&filter.members().0);

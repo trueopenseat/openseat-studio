@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
-use http::{HeaderValue, StatusCode, header};
+use http::{HeaderValue, StatusCode, Uri, header};
 use http_body_util::{BodyExt, Limited};
 use openseat_studio_auth::{Admitted, Origin};
 use openseat_studio_store::model::{KeptAnswer, Page};
@@ -58,6 +58,30 @@ pub async fn read_body(body: Body, max: usize) -> Result<Bytes> {
 pub struct Query(Vec<(String, String)>);
 
 impl Query {
+    /// Reads the query of an address. The members of `often` may be repeated.
+    pub fn read(uri: &Uri, once: &[&str], often: &[&str]) -> Result<Self> {
+        let pairs = axum::extract::Query::<Vec<(String, String)>>::try_from_uri(uri)
+            .map_err(|_| invalid("The query is not valid."))?
+            .0;
+        if pairs.iter().any(|(n, v)| (n.clone() + v).contains('\0')) {
+            return Err(zero());
+        }
+        for (i, (name, _)) in pairs.iter().enumerate() {
+            if often.contains(&name.as_str()) {
+                continue;
+            }
+            if !once.contains(&name.as_str()) {
+                return Err(invalid(
+                    "The query has a member that this operation does not have.",
+                ));
+            }
+            if pairs[..i].iter().any(|(n, _)| n == name) {
+                return Err(invalid(format!("The query has {name} more than once.")));
+            }
+        }
+        Ok(Self(pairs))
+    }
+
     /// The value of a member.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&str> {
@@ -242,26 +266,7 @@ impl Call {
     /// The query. A name that is in neither list, and a name of `once` that
     /// stands twice, are refused.
     pub fn query(&self, once: &[&str], often: &[&str]) -> Result<Query> {
-        let pairs = axum::extract::Query::<Vec<(String, String)>>::try_from_uri(&self.head.uri)
-            .map_err(|_| invalid("The query is not valid."))?
-            .0;
-        if pairs.iter().any(|(n, v)| (n.clone() + v).contains('\0')) {
-            return Err(zero());
-        }
-        for (i, (name, _)) in pairs.iter().enumerate() {
-            if often.contains(&name.as_str()) {
-                continue;
-            }
-            if !once.contains(&name.as_str()) {
-                return Err(invalid(
-                    "The query has a member that this operation does not have.",
-                ));
-            }
-            if pairs[..i].iter().any(|(n, _)| n == name) {
-                return Err(invalid(format!("The query has {name} more than once.")));
-            }
-        }
-        Ok(Query(pairs))
+        Query::read(&self.head.uri, once, often)
     }
 
     /// Which part of a list is asked for. The query has the members `cursor`

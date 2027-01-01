@@ -368,6 +368,7 @@ pub async fn drive(
         let app = app.clone();
         aside.spawn(async move { app.telemetry.watch(&app).await });
     }
+    aside.spawn(app.usage.clone().run());
 
     let mut sessions = JoinSet::new();
     sessions.spawn(lifecycle::Lifecycle::run(app.lifecycle.clone()));

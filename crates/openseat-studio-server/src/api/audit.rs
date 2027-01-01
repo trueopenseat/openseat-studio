@@ -6,7 +6,7 @@ use super::standing::Standing;
 use super::{Answer, Call, json};
 use crate::App;
 use bytes::Bytes;
-use http::{HeaderValue, header};
+use http::{HeaderValue, Uri, header};
 use openseat_studio_store::Store;
 use openseat_studio_store::model::{AuditFilter, Page};
 use openseat_studio_types::audit::{AuditEvent, AuditKind, Outcome};
@@ -78,6 +78,12 @@ fn filter(query: &Query) -> Result<AuditFilter> {
         seq_to: query.parse("seq_to")?,
         ascending,
     })
+}
+
+/// Refuses the address of an export that the operation would refuse, for the
+/// step of the pages before it.
+pub fn check_export(uri: &Uri) -> Result<()> {
+    filter(&Query::read(uri, &FILTER, &["kind"])?).map(drop)
 }
 
 async fn list(app: &App, call: &Call) -> Result<Answer> {

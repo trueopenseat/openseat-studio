@@ -19,6 +19,7 @@ pub enum Here {
     Sessions,
     Launch,
     Access,
+    Administration,
     Elsewhere,
 }
 
@@ -93,7 +94,7 @@ pub fn framed(me: &Me, csrf: &str, here: Here, title: &str, body: &Html) -> Html
 <a class="skip" href="#main">Skip to the content</a>
 <header class="side">
 {wordmark}
-<nav aria-label="Studio">{home}{launch}{access}</nav>
+<nav aria-label="Studio">{home}{launch}{access}{admin}</nav>
 <div class="me">
 <p class="who"><span class="av" aria-hidden="true">{initial}</span><span class="name"><span class="nm">{name}</span><span class="role">{roles}</span></span></p>
 <form method="post" action="/auth/sign-out"><input type="hidden" name="_csrf" value="{csrf}"><button class="n">{out}<span>Sign out</span></button></form>
@@ -110,6 +111,12 @@ pub fn framed(me: &Me, csrf: &str, here: Here, title: &str, body: &Html) -> Html
         home = link("/", Here::Sessions, Icon::Grid, "Sessions"),
         launch = link("/launch", Here::Launch, Icon::Plus, "New session"),
         access = link("/tokens", Here::Access, Icon::Key, "Account"),
+        admin = me.roles.contains(&Role::Administrator).then(|| link(
+            "/admin/users",
+            Here::Administration,
+            Icon::Shield,
+            "Admin"
+        )),
         initial = initial,
         name = shown,
         roles = roles(me),

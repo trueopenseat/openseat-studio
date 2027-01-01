@@ -15,6 +15,8 @@ mod ssh;
 mod standing;
 mod users;
 
+pub(crate) use audit::check_export;
+
 use crate::{App, Client, telemetry};
 use axum::Router;
 use axum::extract::{Path, Request, State};

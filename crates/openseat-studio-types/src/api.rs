@@ -12,6 +12,7 @@ use crate::session::{Environment, Intent, Session, SessionState, StateReason};
 use crate::sharing::{Audience, Ceiling, Member};
 use crate::time::Timestamp;
 use crate::units::{Cpu, Duration, Size};
+use crate::usage::{ResourceUse, UseSummary};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -205,6 +206,12 @@ pub struct SessionView {
     /// What a policy will do to the running session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<PolicyWarning>,
+    /// What it uses of its host (OPS-01).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_use: Option<ResourceUse>,
+    /// The name of the owner, for an administrator alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
 }
 
 /// The clock that a policy stops a session by.
@@ -279,6 +286,8 @@ impl From<&Session> for SessionView {
             identity_name: None,
             last_activity_at: None,
             warnings: Vec::new(),
+            resource_use: None,
+            owner_name: None,
         }
     }
 }
@@ -411,6 +420,9 @@ pub struct UserView {
     pub login_identities: Vec<LoginIdentityView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub identity_pins: Vec<PinView>,
+    /// What the running sessions use together (OPS-01).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_use: Option<UseSummary>,
 }
 
 /// A login identity.

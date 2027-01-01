@@ -41,6 +41,7 @@ pub mod ssh;
 pub mod text;
 pub mod time;
 pub mod units;
+pub mod usage;
 
 pub use error::{Error, ErrorCode, Fault, Result};
 pub use handle::Handle;

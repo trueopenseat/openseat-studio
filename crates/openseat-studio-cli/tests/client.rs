@@ -80,6 +80,19 @@ impl Studio {
         command.output().unwrap()
     }
 
+    /// Runs as at a terminal, where a read is shown for a person.
+    fn at_a_terminal(&self, args: &[&str]) -> Output {
+        let line = [&[env!("CARGO_BIN_EXE_openseat-studio")], args].concat();
+        let mut command = Command::new("script");
+        command
+            .args(["-qec", &line.join(" "), "/dev/null"])
+            .env("OPENSEAT_STUDIO_CONFIG_DIR", &self.dir)
+            .env("OPENSEAT_STUDIO_SERVER", &self.address)
+            .env("OPENSEAT_STUDIO_TOKEN", TOKEN)
+            .stdin(Stdio::null());
+        command.output().unwrap()
+    }
+
     fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
@@ -388,6 +401,45 @@ fn the_policy_is_asked_about_one_start() {
         serde_json::from_str::<Value>(&seen.body).unwrap(),
         json!({ "user": "ada", "environment": { "kind": "preset", "name": "team" } })
     );
+}
+
+/// AT-ADMN-01-4: a recorded decision is shown as it was made, and a person is
+/// told where another policy is loaded now. A program gets the event alone.
+#[test]
+fn an_old_decision_tells_under_which_policy_it_was_made() {
+    let event = |detail: Value| {
+        json!({"id": SESSION, "seq": 1, "created_at": "2026-01-02T03:04:05.000Z",
+            "kind": "policy.decided", "actor": {"kind": "user", "id": USER},
+            "subject": {"kind": "user", "id": USER}, "outcome": "denied", "reason": null,
+            "request_id": null, "source_addr": null, "detail": detail})
+    };
+    let decided = event(json!({"policy_digest": "sha256:aa"}));
+    let loaded = |digest: &str| json!({"configured": true, "policy_version": 1, "policy_digest": digest, "rules": []});
+    for (policy, says) in [
+        (
+            loaded("sha256:bb"),
+            "another policy than the one that is loaded now",
+        ),
+        (loaded("sha256:aa"), "is the one that is loaded now"),
+        (json!({"configured": false}), "none is loaded now"),
+    ] {
+        let studio = Studio::with(vec![ok(&decided), ok(&policy)]);
+        let output = studio.at_a_terminal(&["audit", "get", SESSION]);
+        let shown = text(&output.stdout);
+        assert!(
+            shown.contains("policy.decided") && shown.contains(says),
+            "{shown}"
+        );
+        assert_eq!(studio.seen()[1].line, "GET /api/v1/policy HTTP/1.1");
+    }
+    // Only a decision has a policy.
+    let studio = Studio::with(vec![ok(&event(json!({})))]);
+    studio.at_a_terminal(&["audit", "get", SESSION]);
+    assert_eq!(studio.seen().len(), 1);
+    let studio = Studio::with(vec![ok(&decided)]);
+    let output = studio.run(&["audit", "get", SESSION]);
+    assert_eq!(text(&output.stdout).trim(), decided.to_string());
+    assert_eq!(studio.seen().len(), 1);
 }
 
 #[test]

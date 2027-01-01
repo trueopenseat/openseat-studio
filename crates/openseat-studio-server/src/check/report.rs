@@ -4,6 +4,7 @@
 use openseat_studio_types::error::Error;
 use openseat_studio_types::launcher::{
     Capabilities, Established, ProbeOutcome, ProbeReason, ProbeResult, Protection,
+    evidence_and_detail,
 };
 use openseat_studio_types::text::clean;
 use serde::ser::SerializeStruct;
@@ -220,7 +221,7 @@ struct Row<'a> {
     name: &'static str,
     /// `None` for one that only the canary could show and has not.
     state: Option<Established>,
-    evidence: &'a str,
+    evidence: String,
     detail: &'a str,
 }
 
@@ -230,11 +231,12 @@ impl BackendReport {
         Protection::ALL
             .iter()
             .filter_map(|p| {
-                let state = capabilities?.protections.get(p)?;
+                let capabilities = capabilities?;
+                let state = capabilities.protections.get(p)?;
                 Some(Row {
                     name: p.as_str(),
                     state: (!is_not_shown(state)).then_some(state.established),
-                    evidence: &state.evidence,
+                    evidence: state.shown_by(capabilities.kind),
                     detail: &state.detail,
                 })
             })
@@ -354,11 +356,10 @@ impl Report {
             for row in rows {
                 let state = row.state.map_or("not shown", |s| s.as_str());
                 let why = match row.state {
-                    None => ONLY_THE_CANARY,
-                    Some(_) if row.evidence.is_empty() => row.detail,
-                    Some(_) => row.evidence,
+                    None => ONLY_THE_CANARY.to_owned(),
+                    Some(_) => evidence_and_detail(&row.evidence, row.detail),
                 };
-                let _ = writeln!(out, "      {:<24}{state:<11}{}", row.name, clean(why));
+                let _ = writeln!(out, "      {:<24}{state:<11}{}", row.name, clean(&why));
             }
         }
         for probe in &self.probes {
@@ -403,7 +404,7 @@ impl Report {
             .map(|row| {
                 serde_json::json!({
                     "name": row.name, "state": row.state,
-                    "evidence": if row.state.is_none() { ONLY_THE_CANARY } else { row.evidence },
+                    "evidence": if row.state.is_none() { ONLY_THE_CANARY } else { &row.evidence },
                     "detail": row.detail,
                 })
             })

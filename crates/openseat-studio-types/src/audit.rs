@@ -317,6 +317,31 @@ pub struct AuditEvent {
     pub detail: Map<String, Value>,
 }
 
+impl AuditEvent {
+    /// The digest of the policy that decided, where a policy did.
+    #[must_use]
+    pub fn policy_digest(&self) -> Option<&str> {
+        self.detail.get("policy_digest").and_then(Value::as_str)
+    }
+}
+
+/// What every surface says beside a recorded decision, which is never made
+/// again: whether its policy is the one that is loaded now (OPS-02).
+#[must_use]
+pub fn decided_under(recorded: &str, loaded: Option<&str>) -> &'static str {
+    match loaded {
+        Some(loaded) if loaded == recorded => {
+            "The policy that decided this is the one that is loaded now."
+        }
+        Some(_) => {
+            "This was decided under another policy than the one that is loaded now. It is shown as it was decided then."
+        }
+        None => {
+            "This was decided under a policy, and none is loaded now. It is shown as it was decided then."
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6,7 +6,7 @@
 
 use super::html::decode_pairs;
 use super::visit::{Page, Visit, clear_cookie, read, see_other};
-use super::{Site, open, page, ports, tokens};
+use super::{Site, admin, open, page, ports, tokens};
 use crate::api::request::read_body;
 use axum::body::Body;
 use axum::extract::Request;
@@ -60,12 +60,38 @@ pub fn check_origin(visit: &Visit) -> Result<()> {
 /// the API as it is.
 pub async fn api(site: &Site, request: Request) -> Response {
     if request.method() != Method::POST || !is_form(request.headers()) {
+        if is_export(&request) {
+            return export(site, request).await;
+        }
         let answer = site.api.clone().oneshot(request).await;
         return answer.unwrap_or_else(|never| match never {});
     }
     let (head, body) = request.into_parts();
     let visit = Visit::of(&head, site);
     let page = submit(&visit, body).await;
+    visit.show(page)
+}
+
+/// Whether a browser sent the form of the export. It is the one form of the
+/// pages that changes nothing, and so the one with `GET`.
+fn is_export(request: &Request) -> bool {
+    request.method() == Method::GET
+        && request.uri().path() == admin::EXPORT
+        && super::wants_page(request.headers())
+        && !request.headers().contains_key(header::AUTHORIZATION)
+}
+
+/// The file as the API streams it, or the page of its refusal.
+async fn export(site: &Site, request: Request) -> Response {
+    let (head, body) = request.into_parts();
+    let visit = Visit::of(&head, site);
+    let request = Request::from_parts(head, body);
+    let answer = site.api.clone().oneshot(request).await;
+    let answer = answer.unwrap_or_else(|never| match never {});
+    if answer.status().is_success() {
+        return answer;
+    }
+    let page = refused(&visit, answer).await;
     visit.show(page)
 }
 
@@ -117,7 +143,9 @@ async fn submit(visit: &Visit, body: Body) -> Page {
         members: json(members)?,
     };
     // An operation without members takes no body.
-    let body = (!asked.members.is_empty())
+    // The display name is the one whose empty field says something: that
+    // there is none any more.
+    let body = (!asked.members.is_empty() || asked.operation.id == "user.set_display_name")
         .then(|| serde_json::to_vec(&asked.members))
         .transpose()
         .map_err(|_| Error::of(ErrorCode::RequestInvalid))?;
@@ -277,8 +305,10 @@ async fn answered(visit: &Visit, asked: &Asked, answer: Response) -> Page {
             }
         }
         "user.delete" => see_other("/admin/users"),
-        // Every other change is one of a user by an administrator.
-        _ if of_administrator => see_other(&from),
+        "policy.explain" => return admin::explained(visit, read(answer).await?).await,
+        // Every other change is one of a user by an administrator. The query
+        // is the question before the change, which is answered.
+        _ if of_administrator => see_other(from.split('?').next().unwrap_or_default()),
         _ => see_other("/"),
     })
 }

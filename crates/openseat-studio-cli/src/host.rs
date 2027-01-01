@@ -9,6 +9,7 @@ use openseat_studio_launch::Backends;
 use openseat_studio_launch::systemd::HelperClient;
 use openseat_studio_server::homes::{Cleanup, Reference, Report};
 use openseat_studio_server::lifecycle::DryRun;
+use openseat_studio_server::usage::of_person;
 use openseat_studio_server::{check, serve};
 use openseat_studio_store::model::{IdentityPin, LoginIdentity, User as StoredUser};
 use openseat_studio_store::{AnyStore, Store};
@@ -21,6 +22,7 @@ use openseat_studio_types::identity::SignInMethod;
 use openseat_studio_types::names::{CONFIG_ENV, CONFIG_FILE, HELPER_SOCKET};
 use openseat_studio_types::secret::Secret;
 use openseat_studio_types::time::{SystemClock, Timestamp};
+use openseat_studio_types::usage::{ResourceUse, Unread};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
@@ -549,6 +551,12 @@ impl Studio {
     /// A user in the form of the API.
     async fn view(&self, user: StoredUser, pins: Vec<IdentityPin>) -> Result<UserView> {
         let identities = self.store.login_identities(user.id).await?;
+        // The server measures, and this command does not ask it. So it names
+        // what runs and gives no number.
+        let used = of_person(&*self.store, user.id, |session| {
+            ResourceUse::unknown(session.spec.backend.clone(), Unread::NotSampled)
+        })
+        .await?;
         let mut roles = BTreeSet::from([Role::User]);
         if user.administrator {
             roles.insert(Role::Administrator);
@@ -575,6 +583,7 @@ impl Studio {
             created_at: user.created_at,
             login_identities: identities.into_iter().map(identity).collect(),
             identity_pins: pins.into_iter().map(pin).collect(),
+            resource_use: Some(used),
         })
     }
 

@@ -5,6 +5,7 @@
 //! same process as its person, and a form becomes a request to that API, so
 //! the pages decide nothing that the API decides.
 
+mod admin;
 mod assets;
 mod forms;
 mod html;
@@ -71,7 +72,8 @@ pub fn site(app: App, api: Router) -> Router {
         )
         .route("/auth/oidc/start", get(provider::start))
         .route("/auth/oidc/callback", get(provider::callback))
-        .route("/auth/sign-out", post(sign_in::sign_out));
+        .route("/auth/sign-out", post(sign_in::sign_out))
+        .merge(admin::routes());
     if device_flow {
         router = router
             .route(
