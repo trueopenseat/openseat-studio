@@ -737,6 +737,33 @@ async fn the_way_to_sign_in_again_stays_when_it_fails() {
     studio.stop().await;
 }
 
+/// A wrong password beside the link does not change what the link asks for.
+#[tokio::test]
+async fn the_way_to_sign_in_again_stays_after_a_wrong_password() {
+    let idp = Idp::start().await;
+    let studio = studio(&idp, "").await;
+    for asked in ["/auth/sign-in", AGAIN] {
+        let again = asked == AGAIN;
+        let mut web = Web::new(&studio);
+        let mut page = web.get(asked).await;
+        // The second wrong one is sent from the page that the first one gave.
+        for _ in 0..2 {
+            let form = page.text.split("<form").nth(1).unwrap();
+            let mut sent = String::from("name=ana&password=wrong");
+            for hidden in form.split("type=\"hidden\" name=\"").skip(1) {
+                let mut parts = hidden.split('"');
+                let (name, value) = (parts.next().unwrap(), parts.nth(1).unwrap());
+                sent += &format!("&{name}={value}");
+            }
+            page = web.post("/auth/sign-in", &sent).await;
+            assert_eq!(page.refusal(), (401, "auth.invalid_credentials"));
+            assert_eq!(link(&page).contains("again=1"), again, "{sent}");
+            assert_eq!(page.text.contains("last five minutes"), again);
+        }
+    }
+    studio.stop().await;
+}
+
 /// The mode `oauth2` has nothing that could say when the person signed in, so
 /// nobody is sent there for it.
 #[tokio::test]

@@ -230,7 +230,7 @@ impl SignInForm<'_> {
             ("name-3", "password-3"),
         ][at.min(2)];
         html!(
-            r#"<form method="post" action="/auth/sign-in">{title}<input type="hidden" name="method" value="{method}">{next}
+            r#"<form method="post" action="/auth/sign-in">{title}<input type="hidden" name="method" value="{method}">{next}{again}
 <div class="field"><label for="{id}">Name</label><input id="{id}" name="name" value="{name}" required maxlength="{longest}" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"{on_name}></div>
 {password}
 <div class="actions"><button class="{primary}wide">Sign in</button></div></form>"#,
@@ -240,6 +240,11 @@ impl SignInForm<'_> {
                 r#"<input type="hidden" name="next" value="{next}">"#,
                 next = next
             )),
+            // A refusal brings the same page back, with its link to the
+            // provider.
+            again = self
+                .again
+                .then(|| Html::fixed(r#"<input type="hidden" name="again" value="1">"#)),
             id = id,
             name = name,
             longest = if method == SignInMethod::Pam {
@@ -417,6 +422,7 @@ async fn signed_in(visit: &Visit, request: Request) -> Page {
         Err(error) if shown(error.code) => {
             let form = SignInForm {
                 next: next.as_deref(),
+                again: fields.get("again").is_some(),
                 sent: Some((method, name)),
                 refused: Some(&error),
                 ..methods
