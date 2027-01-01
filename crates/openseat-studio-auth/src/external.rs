@@ -137,7 +137,10 @@ pub async fn probe_provider(config: &Config) -> Result<std::result::Result<(), F
     Ok(provider.discover().await.map(drop))
 }
 
-pub(crate) fn not_listed() -> Error {
+/// The refusal of a request for a method that `auth.methods` does not list
+/// (SIGN-01).
+#[must_use]
+pub fn not_listed() -> Error {
     Error::new(
         ErrorCode::RequestInvalid,
         "This sign-in method is not switched on.",

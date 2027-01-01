@@ -182,6 +182,8 @@
 
 # Sign-in at a provider: methods = ["local", "oidc"]. Register the address
 # https://<server.host>/auth/oidc/callback there.
+# A provider that speaks only SAML needs an OpenID Connect broker in front of
+# it: this version refuses the method "saml".
 #[auth.oidc]
 #issuer = "https://idp.example.org"
 #client_id = "openseat-studio"

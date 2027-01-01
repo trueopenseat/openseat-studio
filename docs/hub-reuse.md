@@ -474,6 +474,8 @@ all 61, but is an alpha. `gamlastan`, the named fallback, accepted forged
 subjects by default (Hub spec `sign-in-libraries.md`, Q5). *Change:* write
 `StrictRsaSha2` and "the signature is a child of what it signs" into SIGN-05,
 use the 61 cases as X-25, and replace the fallback by `saml`.
+*Since then* `saml-rs` 0.8.0 failed on samples of the Studio's own and was
+withdrawn; see `experiments/X-25/RESULT.md`.
 
 ### Agreement worth knowing
 

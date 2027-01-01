@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "x-25-old"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "x-25-old"
+path = "../src/main.rs"
+
+# The release is withdrawn from crates.io, so Cargo does not choose it any
+# more. run.sh puts its source here and compares the checksum.
+[dependencies]
+saml-rs = { path = "saml-rs-0.8.0", default-features = false, features = ["crypto-rustcrypto"] }
+base64 = "0.22"

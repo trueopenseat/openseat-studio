@@ -16,6 +16,7 @@ mod ports;
 mod provider;
 mod proxied;
 mod refusals;
+mod saml;
 mod sessions;
 mod shared;
 mod sign_in;
@@ -72,6 +73,8 @@ pub fn site(app: App, api: Router) -> Router {
         )
         .route("/auth/oidc/start", get(provider::start))
         .route("/auth/oidc/callback", get(provider::callback))
+        .route("/auth/saml/start", get(saml::off))
+        .route("/auth/saml/acs", post(saml::off))
         .route("/auth/sign-out", post(sign_in::sign_out))
         .merge(admin::routes());
     if device_flow {

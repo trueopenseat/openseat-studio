@@ -690,6 +690,14 @@ async fn a_method_that_is_off_is_refused() {
     for path in ["/auth/oidc/start", "/auth/oidc/callback?code=a&state=b"] {
         assert_eq!(web.get(path).await.refusal(), (400, "request.invalid"));
     }
+    // No configuration can list `saml`, and its addresses say so (SIGN-05).
+    let start = web.get("/auth/saml/start").await;
+    assert_eq!(start.refusal(), (400, "request.invalid"));
+    assert!(start.text.contains("not switched on"), "{}", start.text);
+    let answer = web
+        .post("/auth/saml/acs", "SAMLResponse=PHg%2BPC94Pg")
+        .await;
+    assert_eq!(answer.refusal(), (400, "request.invalid"));
     let page = web.get("/auth/sign-in").await.text;
     assert!(page.contains("name=\"password\"") && !page.contains("oidc"));
     studio.stop().await;

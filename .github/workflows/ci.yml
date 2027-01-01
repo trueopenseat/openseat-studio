@@ -73,6 +73,21 @@ jobs:
           OPENSEAT_SKIP_BROWSER_TESTS: "1"
         run: cargo test --workspace --locked
 
+  # Forged SAML answers against the library (SIGN-05). It is outside the
+  # workspace, because the workspace does not use the library yet.
+  saml:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: saml
+          workspaces: experiments/X-25
+      - name: The judge of the samples
+        run: cargo test --locked --manifest-path experiments/X-25/Cargo.toml
+      - name: The samples
+        run: experiments/X-25/run.sh
+
   # The store and several servers on it, on the oldest and the newest version
   # of Postgres that is supported, and on every one once a week and by hand.
   # Without a server these tests are skipped, so here a missing one is a

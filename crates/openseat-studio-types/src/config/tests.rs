@@ -184,7 +184,6 @@ fn text_that_is_not_toml_is_one_error() {
 #[test]
 fn a_part_of_a_later_stage_is_refused_by_name() {
     for (more, stage) in [
-        ("[auth]\nmethods = [\"local\", \"saml\"]", 6),
         ("[repositories]\nenabled = true", 5),
         ("[agent]\nurl = \"https://studio.example.com\"", 4),
         (
@@ -713,6 +712,50 @@ fn pam_is_read_with_its_rules() {
     assert!(text.contains("auth.pam.broker_timeout"), "{text}");
     let (code, _) = only("[auth]\nmethods = [\"pam\"]\n[auth.pam]\nposix_name_from = \"mapping\"");
     assert_eq!(code, ErrorCode::ConfigUnknownKey);
+}
+
+/// X-25 failed, so its fallback holds: the method is refused, and the message
+/// says what to use instead. The keys below it add nothing to that.
+#[test]
+fn saml_is_refused_and_the_message_names_the_way_out() {
+    for methods in ["\"saml\"", "\"local\", \"saml\"", "\"oidc\", \"saml\""] {
+        let oidc = if methods.contains("oidc") {
+            OIDC.split_once("[auth.oidc]").unwrap().1
+        } else {
+            ""
+        };
+        let (code, text) = only(&format!(
+            "[auth]\nmethods = [{methods}]\n[auth.saml]\nidp_metadata = \"/etc/idp.xml\"\n[auth.oidc]{oidc}"
+        ));
+        assert_eq!(code, ErrorCode::ConfigBadValue, "{methods}");
+        for word in ["auth.methods", "\"saml\"", "\"oidc\""] {
+            assert!(text.contains(word), "{methods}: {text}");
+        }
+        assert!(!text.contains("stage"), "{methods}: {text}");
+    }
+}
+
+/// No message sends anybody to a method that is then refused.
+#[test]
+fn no_message_offers_saml() {
+    for word in ["Saml", "nope"] {
+        let (_, text) = only(&format!("[auth]\nmethods = [\"{word}\"]"));
+        assert!(text.contains("\"oidc\""), "{text}");
+        assert!(!text.contains("\"saml\""), "{text}");
+    }
+    let (code, text) = only(
+        "[[identity.mapping]]\nmethod = \"saml\"\nsubject = \"https://idp.example.com|1\"\naccount = \"ada\"",
+    );
+    assert_eq!(code, ErrorCode::ConfigBadValue);
+    for word in [
+        "identity.mapping[1].method",
+        "\"saml\"",
+        "broker",
+        "\"oidc\"",
+    ] {
+        assert!(text.contains(word), "{text}");
+    }
+    assert!(!text.contains("does not list"), "{text}");
 }
 
 /// DL-074: the table of a method that is off keeps the names of its keys, and

@@ -23,7 +23,7 @@ pub mod users;
 
 pub use broker::Broker;
 pub use external::{
-    Departure, Methods, Return, client_secret, kept_name, probe_provider, proxy_secret,
+    Departure, Methods, Return, client_secret, kept_name, not_listed, probe_provider, proxy_secret,
 };
 pub use ldap::{check_directory, probe_directory};
 pub use provider::Failed;

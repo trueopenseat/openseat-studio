@@ -131,15 +131,13 @@ pub struct Mapping {
     pub account: String,
 }
 
-/// The methods with the stage that brings each. Those of this build have 1.
-const METHODS: [(&str, u8); 6] = [
-    ("local", 1),
-    ("oidc", 1),
-    ("pam", 1),
-    ("header", 1),
-    ("saml", 6),
-    ("ldap", 1),
-];
+/// The methods of this build. `saml` is not among them: see [`NO_SAML`].
+const METHODS: [&str; 5] = ["local", "oidc", "pam", "header", "ldap"];
+
+/// Why `saml` is refused. The release of its library that DL-059 names accepts
+/// a subject that the provider did not sign, and a repaired release needs a
+/// decision first (experiments/X-25).
+const NO_SAML: &str = "names \"saml\", which this version does not have: the release of its library that was chosen takes forged answers, and no other is chosen yet. Put an OpenID Connect broker in front of the provider and use \"oidc\"";
 
 /// Names of claims and attributes that a person can change or that several
 /// share. No host account is ever found by one (DL-070).
@@ -209,18 +207,13 @@ impl SignInMethod {
     }
 }
 
-/// Judges a word that a later stage may know.
-fn staged(d: &mut Document<'_>, path: &str, word: &str, known: &[(&str, u8)]) {
-    match known.iter().find(|(name, _)| *name == word) {
-        Some((_, 1)) => {}
-        Some((_, stage)) => d.later(path, *stage),
-        None => {
-            let all: Vec<_> = known
-                .iter()
-                .map(|(name, _)| format!("\"{name}\""))
-                .collect();
-            d.wrong(path, &format!("takes {}", all.join(", ")));
-        }
+/// Judges the name of a sign-in method.
+fn judge(d: &mut Document<'_>, path: &str, word: &str) {
+    if word == "saml" {
+        d.wrong(path, NO_SAML);
+    } else if !METHODS.contains(&word) {
+        let all = METHODS.map(|name| format!("\"{name}\""));
+        d.wrong(path, &format!("takes {}", all.join(", ")));
     }
 }
 
@@ -374,7 +367,7 @@ fn header(d: &mut Document<'_>) -> ProxyHeader {
 pub(super) fn auth(d: &mut Document<'_>) -> Auth {
     let methods = d.texts("auth.methods");
     for method in &methods {
-        staged(d, "auth.methods", method, &METHODS);
+        judge(d, "auth.methods", method);
     }
     let unique: HashSet<_> = methods.iter().collect();
     if methods.is_empty() || unique.len() != methods.len() {
@@ -386,9 +379,10 @@ pub(super) fn auth(d: &mut Document<'_>) -> Auth {
         d.wrong("auth.methods", "lists \"header\" beside another method");
     }
     // The table of a method that is off has the right keys, and no more is
-    // asked of it.
-    for (word, _) in METHODS {
-        if word != "local" && !methods.iter().any(|m| m.as_str() == word) {
+    // asked of it. That of a refused method is off too.
+    for word in METHODS.into_iter().chain(["saml"]) {
+        let on = word != "saml" && methods.iter().any(|m| m.as_str() == word);
+        if word != "local" && !on {
             let used = ["auth.pam.broker_timeout"];
             d.ignore_values(&format!("auth.{word}."), &used);
         }
@@ -441,10 +435,11 @@ pub(super) fn mapping(d: &mut Document<'_>) -> Vec<Mapping> {
                 &path,
                 "cannot be \"pam\": a host account has its own name through PAM",
             ),
+            Some(SignInMethod::Saml) => judge(d, &path, &word),
             Some(method) if !methods.contains(&method) => {
                 d.wrong(&path, "names a method that auth.methods does not list");
             }
-            None if !word.is_empty() => staged(d, &path, &word, &METHODS),
+            None if !word.is_empty() => judge(d, &path, &word),
             _ => {}
         }
         let (subject, account) = (
