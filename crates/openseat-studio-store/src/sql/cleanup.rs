@@ -5,6 +5,7 @@ use super::users::{json, to_json};
 use super::{Engine, audit, db, dialect, finish};
 use crate::model::{HomeCleanup, Retention};
 use crate::repo::Events;
+use crate::watch::Told;
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::Result;
@@ -293,12 +294,15 @@ impl Engine {
             .await
             .map_err(db)?
             .rows_affected();
-        audit::append(&mut tx, record(rows), now).await?;
+        let events = record(rows);
+        let told = Told::of(&events);
+        audit::append(&mut tx, events, now).await?;
         sqlx::query("UPDATE audit_seq SET cleanup = 0")
             .execute(&mut *tx)
             .await
             .map_err(db)?;
         tx.commit().await.map_err(db)?;
+        told.written();
         Ok(rows)
     }
 

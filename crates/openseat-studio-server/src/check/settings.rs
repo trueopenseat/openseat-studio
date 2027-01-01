@@ -31,6 +31,8 @@ use std::time::Duration;
 
 /// A certificate that ends sooner is worth a warning.
 const SOON: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How long the collector may take to accept a connection.
+const COLLECTOR_LIMIT: Duration = Duration::from_secs(5);
 /// The shortest time that audit events may be kept.
 const SHORTEST_AUDIT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
@@ -46,11 +48,8 @@ pub(super) async fn probes(
     out.push(tls(config, around.clock.now()));
     out.push(same_keys(config, around, directories(config, around)).await);
     out.push(store(config, around).await);
-    out.push(Probe::ok(
-        "CHK-CFG-08",
-        Area::Telemetry,
-        "telemetry: no collector configured",
-    ));
+    out.extend(collector(config, external).await);
+    out.push(telemetry(config));
     sign_in(config, around, external, out).await;
     out.push(mapping(config, around).await);
     out.push(first_administrator(config, around).await);
@@ -651,6 +650,64 @@ async fn sign_in(config: &Config, around: &Surroundings, external: bool, out: &m
             ),
         )
     }));
+}
+
+/// The one probe that reaches the collector. Its address is not told, because
+/// an operator can have put a secret into it. Without the flag it is in the
+/// list of those that were not run, and nowhere else.
+async fn collector(config: &Config, external: bool) -> Option<Probe> {
+    const ID: &str = "CHK-CFG-08";
+    let Some(endpoint) = &config.telemetry.otlp_endpoint else {
+        let line = "telemetry: no collector configured";
+        return Some(Probe::ok(ID, Area::Telemetry, line));
+    };
+    if !external {
+        return None;
+    }
+    Some(if accepts(endpoint).await {
+        let line = "telemetry: collector accepts a connection";
+        Probe::ok(ID, Area::Telemetry, line)
+    } else {
+        Probe::not_run(
+            ID,
+            Area::Telemetry,
+            "telemetry: the collector does not accept a connection",
+            "see that this host reaches the address of telemetry.otlp_endpoint, and run the command again",
+        )
+    })
+}
+
+/// Whether something listens at the address. Nothing is sent.
+async fn accepts(endpoint: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(endpoint) else {
+        return false;
+    };
+    let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+        return false;
+    };
+    // The brackets of an IPv6 address belong to the URL.
+    let host = host.trim_matches(['[', ']']);
+    let connection = tokio::net::TcpStream::connect((host, port));
+    let connection = tokio::time::timeout(COLLECTOR_LIMIT, connection).await;
+    matches!(connection, Ok(Ok(_)))
+}
+
+fn telemetry(config: &Config) -> Probe {
+    const ID: &str = "CHK-OPS-04";
+    if let Err(error) = crate::telemetry::usable(config) {
+        let fix = "correct telemetry.otlp_endpoint, or for https install the certificate authorities of the system";
+        return Probe::refused(ID, Area::Operations, &error, fix);
+    }
+    let line = if config.telemetry.otlp_endpoint.is_none() {
+        "telemetry: no collector configured, nothing exported".to_owned()
+    } else {
+        format!(
+            "telemetry: endpoint set, protocol {}, semantic conventions {}",
+            config.telemetry.protocol.as_str(),
+            crate::telemetry::conventions()
+        )
+    };
+    Probe::ok(ID, Area::Operations, line)
 }
 
 async fn provider(config: &Config, external: bool) -> Probe {

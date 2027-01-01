@@ -439,6 +439,21 @@ pub fn backup_status(s: &BackupStatus) -> String {
     ])
 }
 
+pub fn telemetry_status(s: &TelemetryStatus) -> String {
+    let collector = if s.endpoint_set {
+        "set"
+    } else {
+        "none, nothing is sent"
+    };
+    facts(&[
+        ("collector", collector.into()),
+        ("protocol", s.protocol.clone()),
+        ("semantic conventions", s.semantic_conventions.clone()),
+        ("last export", opt(s.last_export_at)),
+        ("last error", opt(s.last_export_error.as_ref())),
+    ])
+}
+
 pub fn orphans(list: &OrphanList) -> String {
     let rows: Vec<Vec<String>> = list
         .items

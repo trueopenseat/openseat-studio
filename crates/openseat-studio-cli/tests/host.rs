@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 #[path = "host/postgres.rs"]
 mod postgres;
+#[path = "host/telemetry.rs"]
+mod telemetry;
 #[path = "host/upkeep.rs"]
 mod upkeep;
 
@@ -25,6 +27,8 @@ struct Host {
     dir: PathBuf,
     /// The lines of `[store]`.
     store: String,
+    /// What the server finds in its environment beside its own names.
+    environment: Vec<(&'static str, String)>,
     server: Option<Child>,
 }
 
@@ -35,6 +39,7 @@ impl Host {
         let host = Self {
             store: format!("path = \"{}/data/studio.db\"", dir.display()),
             dir,
+            environment: Vec::new(),
             server: None,
         };
         host.configure("");
@@ -85,6 +90,7 @@ impl Host {
         let log = std::fs::File::create(self.dir.join("log")).unwrap();
         let child = self
             .command(&["serve"])
+            .envs(self.environment.iter().map(|(k, v)| (k, v)))
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .spawn();

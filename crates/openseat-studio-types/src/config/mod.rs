@@ -33,6 +33,7 @@ pub struct Config {
     pub server: Server,
     pub store: Store,
     pub log: Log,
+    pub telemetry: Telemetry,
     /// Never empty, and exactly one is the default.
     pub backends: Vec<Backend>,
     pub content: Content,
@@ -148,6 +149,34 @@ pub struct Log {
     pub level: String,
     pub json: bool,
     pub request_id: bool,
+}
+
+/// `[telemetry]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct Telemetry {
+    /// The collector. Without it nothing is exported.
+    pub otlp_endpoint: Option<String>,
+    pub protocol: OtlpProtocol,
+}
+
+/// The wire form of `telemetry.protocol`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum OtlpProtocol {
+    Grpc,
+    Http,
+}
+
+impl OtlpProtocol {
+    /// The word of the key.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Grpc => "grpc",
+            Self::Http => "http",
+        }
+    }
 }
 
 /// One entry of `[[backends]]`.
@@ -360,6 +389,13 @@ impl Config {
                 level: d.text("log.level"),
                 json: d.text("log.format") == "json",
                 request_id: d.flag("log.request_id"),
+            },
+            telemetry: Telemetry {
+                otlp_endpoint: d.opt_text("telemetry.otlp_endpoint"),
+                protocol: match d.text("telemetry.protocol").as_str() {
+                    "http" => OtlpProtocol::Http,
+                    _ => OtlpProtocol::Grpc,
+                },
             },
             backends: backends(&mut d),
             content: content(&mut d),

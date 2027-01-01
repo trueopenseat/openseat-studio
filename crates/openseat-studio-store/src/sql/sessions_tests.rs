@@ -155,6 +155,35 @@ async fn created(store: &Engine, owner: UserId) -> Session {
     session
 }
 
+/// OPS-05: the sessions are counted by backend and state, and by nothing else.
+#[tokio::test]
+async fn sessions_are_counted_by_backend_and_state() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = leased(&dir).await;
+    assert_eq!(store.session_counts().await.unwrap(), []);
+    let owner = UserId::new();
+    created(&store, owner).await;
+    created(&store, UserId::new()).await;
+    let mut other = new_session(owner, None);
+    other.session.spec.backend = "other".into();
+    other.object.backend = "other".into();
+    store.create_session(other, vec![], NOW).await.unwrap();
+    let mut counts = store.session_counts().await.unwrap();
+    counts.sort();
+    let pending = |name: &str, count| (name.to_owned(), SessionState::Pending, count);
+    assert_eq!(counts, [pending("local", 2), pending("other", 1)]);
+
+    // A word that no state has takes nothing from the others.
+    sqlx::query("UPDATE sessions SET state = 'odd' WHERE backend = 'other'")
+        .execute(&store.writer())
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(store.session_counts().await.unwrap(), [pending("local", 2)]);
+    }
+    store.close().await;
+}
+
 /// AT-SESS-02-1: what was written comes back after a restart, with its
 /// object, its history and its event.
 #[tokio::test]

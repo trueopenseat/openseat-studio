@@ -530,7 +530,8 @@ pub async fn once(
         };
         if let Err(e) = app.store.keep_answer(kept, now).await {
             // What was done is done, and the answer is true.
-            tracing::error!(request_id = %call.request_id, "an answer could not be kept: {e}");
+            let request_id = crate::telemetry::logged(call.request_id);
+            tracing::error!(request_id, "an answer could not be kept: {e}");
         }
     }
     Ok(result?.0)

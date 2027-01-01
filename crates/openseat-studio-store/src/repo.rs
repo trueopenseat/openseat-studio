@@ -3,6 +3,7 @@
 
 use crate::backup::BackupRecord;
 use crate::model::*;
+use crate::watch::Watched;
 use openseat_studio_types::audit::{Actor, AuditEvent, NewAuditEvent};
 use openseat_studio_types::error::{Error, Result};
 use openseat_studio_types::id::{
@@ -12,14 +13,14 @@ use openseat_studio_types::id::{
 use openseat_studio_types::identity::SignInMethod;
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::{ApiTokenId, SecretHash};
-use openseat_studio_types::session::{Session, SessionEvent};
+use openseat_studio_types::session::{Session, SessionEvent, SessionState};
 use openseat_studio_types::{Handle, Timestamp};
 
 /// The events of a change.
 pub type Events = Vec<NewAuditEvent>;
 
 /// Declares a trait whose methods give boxed futures, so that a store can
-/// stand behind `Arc<dyn Store>`.
+/// stand behind `Arc<dyn Store>`, and has a [`Watched`] store pass each call on.
 macro_rules! repository {
     ($( $(#[$tdoc:meta])* trait $trait:ident {
         $( $(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $out:ty; )*
@@ -27,6 +28,12 @@ macro_rules! repository {
         $(#[$tdoc])*
         pub trait $trait: Send + Sync {
             $( $(#[$doc])* fn $name(&self, $($arg: $ty),*) -> BoxFuture<'_, Result<$out>>; )*
+        }
+
+        impl $trait for Watched {
+            $( fn $name(&self, $($arg: $ty),*) -> BoxFuture<'_, Result<$out>> {
+                self.measured(stringify!($name), $trait::$name(self.store(), $($arg),*))
+            } )*
         }
     )* };
 }
@@ -282,6 +289,10 @@ repository! {
         /// Sessions, the newest first. A row that cannot be read is left out
         /// and reported once in the log, so that it stops no other session.
         fn sessions(filter: SessionFilter, page: Page<SessionId>) -> Vec<Session>;
+        /// How many sessions each backend has in each state, by the name of
+        /// the backend. A pair without a session is left out, and so are rows
+        /// whose state is unknown, which are reported once in the log.
+        fn session_counts() -> Vec<(String, SessionState, u64)>;
         /// Moves a session. `None` where its row changed since it was read:
         /// the caller reads and decides again.
         fn change_session(change: SessionChange, events: Events, now: Timestamp) -> Option<Session>;

@@ -15,7 +15,7 @@ mod ssh;
 mod standing;
 mod users;
 
-use crate::{App, Client};
+use crate::{App, Client, telemetry};
 use axum::Router;
 use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse, Response};
@@ -101,13 +101,14 @@ pub(crate) fn json(body: &impl serde::Serialize) -> Result<Answer> {
 pub fn routes() -> Router<App> {
     let mut router = Router::new();
     for operation in ops::current() {
-        for (method, path) in operation.routes {
+        for (method, route) in operation.routes {
             let handler = move |State(app): State<App>,
                                 Path(path): Path<HashMap<String, String>>,
                                 request: Request| {
-                serve(app, operation, *method, path, request)
+                let answer = serve(app, operation, *method, path, request);
+                telemetry::operation(operation.id, route, answer)
             };
-            router = router.route(path, on(filter(*method), handler));
+            router = router.route(route, on(filter(*method), handler));
         }
     }
     router
@@ -339,7 +340,7 @@ async fn dispatch(app: &App, call: Call) -> Result<Answer> {
         }
         "audit" => audit::answer(app, call).await,
         "policy" => policy::answer(app, call).await,
-        "store" | "backup" | "orphan" | "offline" => admin::answer(app, call).await,
+        "store" | "backup" | "orphan" | "offline" | "telemetry" => admin::answer(app, call).await,
         _ => Err(Error::unfinished(&format!("The operation {id}"))),
     }
 }
@@ -349,7 +350,8 @@ async fn dispatch(app: &App, call: Call) -> Result<Answer> {
 pub fn problem(error: &Error, request_id: RequestId) -> Response {
     let body = Problem::new(error, request_id);
     if body.status >= 500 {
-        tracing::error!(%request_id, code = error.code.as_str(), "{}", error.message);
+        let request_id = telemetry::logged(request_id);
+        tracing::error!(request_id, code = error.code.as_str(), "{}", error.message);
     }
     let status = StatusCode::from_u16(body.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = (status, axum::Json(body)).into_response();

@@ -6,7 +6,8 @@ use crate::error::{Error, ErrorCode};
 use crate::names;
 use crate::units::{Cpu, Duration, Size};
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::num::NonZeroU16;
 use std::path::PathBuf;
 use toml::Value;
 use toml::de::{DeTable, DeValue};
@@ -422,10 +423,25 @@ fn is_url(text: &str, schemes: &[&str]) -> bool {
     let rest = schemes.iter().find_map(|s| text.strip_prefix(s));
     rest.is_some_and(|rest| {
         let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        !host.is_empty()
-            && !host.contains('@')
-            && !text.contains(|c: char| c.is_whitespace() || c.is_control())
+        is_authority(host) && !text.contains(|c: char| c.is_whitespace() || c.is_control())
     })
+}
+
+/// Whether a program can connect to it: a name or an address, and perhaps a
+/// port. A name and a password have no place in it.
+fn is_authority(text: &str) -> bool {
+    let of_name = |c: char| !c.is_ascii() || c.is_ascii_alphanumeric() || "-._".contains(c);
+    // An IPv6 address has colons of its own, and so it has brackets.
+    let bracketed = text.strip_prefix('[').and_then(|t| t.split_once(']'));
+    let (host_is_good, port) = if let Some((address, port)) = bracketed {
+        (address.parse::<Ipv6Addr>().is_ok(), port)
+    } else {
+        let (host, port) = text.split_at(text.find(':').unwrap_or(text.len()));
+        (!host.is_empty() && host.chars().all(of_name), port)
+    };
+    // To the parser of numbers "+80" is one.
+    let is_port = |p: &str| !p.starts_with('+') && p.parse::<NonZeroU16>().is_ok();
+    host_is_good && (port.is_empty() || port.strip_prefix(':').is_some_and(is_port))
 }
 
 /// A value without its places. A number that TOML allows and 64 bits do not

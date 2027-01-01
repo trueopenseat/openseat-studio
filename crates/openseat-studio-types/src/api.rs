@@ -762,6 +762,22 @@ pub struct LastBackup {
     pub verified: bool,
 }
 
+/// The answer of `telemetry.status`. The address of the collector is never in
+/// it, because an operator can have put a secret into that.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct TelemetryStatus {
+    pub endpoint_set: bool,
+    /// `grpc` or `http`.
+    pub protocol: String,
+    /// The version of the OpenTelemetry semantic conventions.
+    pub semantic_conventions: String,
+    /// When the collector last took something.
+    pub last_export_at: Option<Timestamp>,
+    /// Which signals the collector did not take the last time, and why.
+    pub last_export_error: Option<String>,
+}
+
 /// The answer of `orphan.list`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(missing_docs)]

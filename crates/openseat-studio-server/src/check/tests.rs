@@ -2031,3 +2031,54 @@ async fn what_goes_outside_is_told_by_check() {
         assert_eq!(found.lines.iter().any(told), asks, "{name}");
     }
 }
+
+/// AT-ADMN-03-1, AT-ADMN-03-3: `check` names the choice and the versions, and
+/// only the external probe reaches the collector, whose address is not shown.
+#[tokio::test]
+async fn at_admn_03_check_names_the_telemetry_and_not_its_address() {
+    let host = Host::new().await;
+    for protocol in ["grpc", "http"] {
+        let section = format!("[telemetry]\nprotocol = \"{protocol}\"");
+        let config = host.config(OPEN_CONTENT, &section);
+        let report = examine(&config, &host.around, true).await;
+        assert_eq!(
+            report.message("CHK-CFG-08"),
+            "telemetry: no collector configured"
+        );
+        assert_eq!(
+            report.message("CHK-OPS-04"),
+            "telemetry: no collector configured, nothing exported"
+        );
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let section =
+            format!("{section}\notlp_endpoint = \"http://127.0.0.1:{port}/hidden?key=hidden\"");
+        let config = host.config(OPEN_CONTENT, &section);
+        let report = examine(&config, &host.around, false).await;
+        assert!(report.external_not_run.contains(&"CHK-CFG-08"));
+        // What was not run has no outcome, least of all a good one.
+        assert!(!report.text().contains("a collector is configured"));
+        assert!(!report.probes.iter().any(|p| p.id == "CHK-CFG-08"));
+        assert!(listener.accept().is_err(), "nobody asked for a connection");
+        assert_eq!(
+            report.message("CHK-OPS-04"),
+            format!("telemetry: endpoint set, protocol {protocol}, semantic conventions 1.42.0")
+        );
+        let report = examine(&config, &host.around, true).await;
+        assert_eq!(
+            report.message("CHK-CFG-08"),
+            "telemetry: collector accepts a connection"
+        );
+        listener.accept().unwrap();
+        drop(listener);
+        let report = examine(&config, &host.around, true).await;
+        assert_eq!(report.outcome("CHK-CFG-08"), ProbeOutcome::NotAttempted);
+        let text = report.text();
+        assert!(
+            !text.contains("hidden") && !text.contains(&port.to_string()),
+            "{text}"
+        );
+    }
+}

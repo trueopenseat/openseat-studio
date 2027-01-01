@@ -18,6 +18,7 @@ pub mod listener;
 pub mod restore;
 pub mod script;
 pub mod serve;
+pub mod telemetry;
 pub mod upgrade;
 pub mod web;
 
@@ -63,6 +64,8 @@ pub struct App {
     pub lifecycle: Arc<lifecycle::Lifecycle>,
     /// The session hosts.
     pub proxy: Arc<Proxy>,
+    /// What goes to the collector of the operator, if there is one.
+    pub telemetry: telemetry::Telemetry,
     /// What the health listener says.
     pub health: Arc<health::Health>,
     /// The lock on the data directory, where this server took it at its
@@ -162,6 +165,7 @@ impl App {
             agents,
             lifecycle,
             proxy,
+            telemetry: telemetry::Telemetry::default(),
             health: Arc::default(),
             lock: None,
             running: api::request::Running::default(),

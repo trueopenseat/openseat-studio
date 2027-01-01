@@ -135,7 +135,8 @@ async fn export(app: &App, call: &Call) -> Result<Answer> {
     let request_id = call.request_id;
     tokio::spawn(async move {
         if let Err(e) = send(&store, &filter, first, &lines).await {
-            tracing::error!(%request_id, "an export ended before its end: {e}");
+            let request_id = crate::telemetry::logged(request_id);
+            tracing::error!(request_id, "an export ended before its end: {e}");
             // An error of the body cuts the connection, so the client does
             // not take the part for the whole.
             let _ = lines.send(Err(std::io::Error::other("cut"))).await;

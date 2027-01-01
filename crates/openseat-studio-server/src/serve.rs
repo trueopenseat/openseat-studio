@@ -3,6 +3,7 @@
 use crate::health::{self, Health};
 use crate::lifecycle::Keeper;
 use crate::listener::{self, Site};
+use crate::telemetry::{self, Telemetry};
 use crate::{App, keys, lifecycle};
 use openseat_studio_auth::Methods;
 use openseat_studio_auth::identity::{Accounts, ChildLookup};
@@ -23,6 +24,8 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 /// How long open requests get once the server was asked to stop.
 const STOP_LIMIT: Duration = Duration::from_secs(30);
@@ -37,13 +40,14 @@ const AGENTS_LIMIT: Duration = Duration::from_secs(10);
 /// configuration is in the answer.
 pub async fn run(file: &Path) -> Result<(), Vec<Error>> {
     let config = Config::load(file)?;
-    log(&config.log);
+    let telemetry = Telemetry::start(&config).map_err(|e| vec![e])?;
+    log(&config.log, &telemetry);
     for warning in config.warnings() {
         tracing::warn!("{warning}");
     }
     // Asked for first, so that a stop during the start is heard.
     let stop = stop_requested().map_err(|e| vec![e])?;
-    run_with(config, stop, join).await
+    run_telling(config, telemetry, stop, join).await
 }
 
 /// [`run`] for a test that has backends of its own.
@@ -52,6 +56,29 @@ pub async fn run(file: &Path) -> Result<(), Vec<Error>> {
 /// server that waits for another one is seen to live.
 pub async fn run_with(
     config: Config,
+    stop: impl Future<Output = ()>,
+    join: impl FnOnce(Parts) -> Result<App>,
+) -> Result<(), Vec<Error>> {
+    let telemetry = Telemetry::start(&config).map_err(|e| vec![e])?;
+    run_telling(config, telemetry, stop, join).await
+}
+
+/// Runs the server, and sends what is left for the collector at its end,
+/// however it comes.
+async fn run_telling(
+    config: Config,
+    telemetry: Telemetry,
+    stop: impl Future<Output = ()>,
+    join: impl FnOnce(Parts) -> Result<App>,
+) -> Result<(), Vec<Error>> {
+    let ended = run_parts(config, &telemetry, stop, join).await;
+    telemetry.stop().await;
+    ended
+}
+
+async fn run_parts(
+    config: Config,
+    telemetry: &Telemetry,
     stop: impl Future<Output = ()>,
     join: impl FnOnce(Parts) -> Result<App>,
 ) -> Result<(), Vec<Error>> {
@@ -70,11 +97,12 @@ pub async fn run_with(
     let mut aside = JoinSet::new();
     aside.spawn(health::serve(probes, health.clone()));
 
-    let Some((mut app, store)) = assemble(config, &mut stop, join).await? else {
+    let Some((mut app, store)) = assemble(config, telemetry, &mut stop, join).await? else {
         tracing::info!("the server has stopped");
         return Ok(());
     };
     app.health = health;
+    app.telemetry = telemetry.clone();
     app.lock = Some(Arc::new(lock));
     let ended = drive(app, stop, None).await;
     store.close().await;
@@ -83,17 +111,24 @@ pub async fn run_with(
 
 /// The log as `[log]` wants it. The configuration is read before it, so what
 /// is wrong with the configuration is told by the command itself.
-fn log(log: &Log) {
-    let filter = tracing_subscriber::EnvFilter::new(&log.level);
+fn log(log: &Log, telemetry: &Telemetry) {
+    telemetry::join_lines(log.request_id);
+    let mut filter = log.level.clone();
+    if telemetry.is_on() {
+        // What the export says of itself holds the address of the collector.
+        // The Studio tells itself when it fails.
+        filter.push_str(",opentelemetry=off");
+    }
+    let filter = tracing_subscriber::EnvFilter::new(filter);
     let builder = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .with_env_filter(filter);
     // One that exists already stays.
     let _ = if log.json {
-        builder.json().try_init()
+        builder.json().finish().with(telemetry.log()).try_init()
     } else {
-        builder.try_init()
+        builder.finish().with(telemetry.log()).try_init()
     };
 }
 
@@ -189,6 +224,7 @@ fn look_at_files(config: &Config) -> Result<(), Vec<Error>> {
 /// `stop` completes while this server waits for another one (RECN-02).
 async fn assemble(
     config: Config,
+    telemetry: &Telemetry,
     stop: impl Future<Output = ()>,
     join: impl FnOnce(Parts) -> Result<App>,
 ) -> Result<Option<(App, AnyStore)>, Vec<Error>> {
@@ -244,7 +280,7 @@ async fn assemble(
             }
         }
     };
-    let shared = store.shared();
+    let shared = telemetry.watched(store.shared());
     let installation = shared.installation_id().await.map_err(one)?;
     let mut app = join(Parts {
         config,
@@ -328,6 +364,10 @@ pub async fn drive(
     // does not wait for it.
     let catalogue = app.catalogue.clone();
     aside.spawn(async move { catalogue.warm().await });
+    if app.telemetry.is_on() {
+        let app = app.clone();
+        aside.spawn(async move { app.telemetry.watch(&app).await });
+    }
 
     let mut sessions = JoinSet::new();
     sessions.spawn(lifecycle::Lifecycle::run(app.lifecycle.clone()));

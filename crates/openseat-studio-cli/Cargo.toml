@@ -63,9 +63,12 @@ openseat-studio-server = { workspace = true, features = ["test-support"] }
 openseat-studio-store = { workspace = true, features = ["test-support"] }
 openseat-studio-types = { workspace = true, features = ["test-support"] }
 axum.workspace = true
+bytes.workspace = true
 futures-util.workspace = true
 http.workspace = true
-hyper.workspace = true
+http-body-util.workspace = true
+# The stand-in for a collector speaks gRPC too.
+hyper = { workspace = true, features = ["http2"] }
 hyper-util.workspace = true
 jsonwebtoken.workspace = true
 openseat-secrets.workspace = true

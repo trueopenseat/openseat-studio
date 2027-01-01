@@ -186,7 +186,6 @@ fn a_part_of_a_later_stage_is_refused_by_name() {
     for (more, stage) in [
         ("[auth]\nmethods = [\"local\", \"saml\"]", 6),
         ("[auth]\nmethods = [\"ldap\"]", 6),
-        ("[telemetry]\notlp_endpoint = \"http://localhost:4317\"", 6),
         ("[repositories]\nenabled = true", 5),
         ("[agent]\nurl = \"https://studio.example.com\"", 4),
         (
@@ -218,6 +217,54 @@ fn the_ssh_section_is_read_and_has_ranges() {
         "auth_timeout = \"11m\"",
     ] {
         assert_eq!(only(&format!("[ssh]\n{more}")).0, ErrorCode::ConfigBadValue);
+    }
+}
+
+/// OPS-05: without the key nothing is exported, and a wrong address or word is
+/// refused before the start.
+#[test]
+fn the_telemetry_section_is_read() {
+    let read = |more: &str| Config::parse(&format!("{SMALL}{more}")).unwrap();
+    let telemetry = read("").telemetry;
+    assert_eq!(telemetry.otlp_endpoint, None);
+    assert_eq!(telemetry.protocol, OtlpProtocol::Grpc);
+    let telemetry = read(
+        "[telemetry]\notlp_endpoint = \"http://collector.example.net:4318\"\nprotocol = \"http\"",
+    )
+    .telemetry;
+    let endpoint = telemetry.otlp_endpoint.as_deref();
+    assert_eq!(endpoint, Some("http://collector.example.net:4318"));
+    assert_eq!(telemetry.protocol, OtlpProtocol::Http);
+    for endpoint in [
+        "http://[::1]:4317",
+        "https://[2001:db8::1]",
+        "http://127.0.0.1:65535/x?key=a:b",
+        "http://otel_collector/",
+        "https://Collector-1.example.net:4318/a/b",
+    ] {
+        let telemetry = read(&format!("[telemetry]\notlp_endpoint = \"{endpoint}\"")).telemetry;
+        assert_eq!(telemetry.otlp_endpoint.as_deref(), Some(endpoint));
+    }
+    for more in [
+        "protocol = \"http/json\"",
+        "otlp_endpoint = \"collector:4317\"",
+        "otlp_endpoint = \"http://name:word@collector.example.net\"",
+        "otlp_endpoint = \"http://[::1\"",
+        "otlp_endpoint = \"http://[::1]x:4317\"",
+        "otlp_endpoint = \"http://[host]:4317\"",
+        "otlp_endpoint = \"http://ho_st%zz\"",
+        "otlp_endpoint = \"http://ho\\\\st\"",
+        "otlp_endpoint = \"http://ho|st\"",
+        "otlp_endpoint = \"http://:4317\"",
+        "otlp_endpoint = \"http://host:\"",
+        "otlp_endpoint = \"http://host:0\"",
+        "otlp_endpoint = \"http://host:+80\"",
+        "otlp_endpoint = \"http://host:99999\"",
+        "otlp_endpoint = \"http://host:1:2\"",
+    ] {
+        let (code, text) = only(&format!("[telemetry]\n{more}"));
+        assert_eq!(code, ErrorCode::ConfigBadValue, "{more}");
+        assert!(!text.contains("word@"), "{text}");
     }
 }
 

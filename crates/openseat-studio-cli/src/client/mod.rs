@@ -574,6 +574,15 @@ pub enum Admin {
     /// See objects that no session names.
     #[command(subcommand)]
     Orphan(OrphanStatus),
+    /// See the export of metrics, traces and the log.
+    #[command(subcommand)]
+    Telemetry(TelemetryStatus),
+}
+
+#[derive(clap::Subcommand)]
+pub enum TelemetryStatus {
+    /// Show whether a collector is set and takes what is sent. [telemetry.status]
+    Status,
 }
 
 #[derive(clap::Subcommand)]
@@ -989,6 +998,9 @@ async fn admin(command: Admin, options: &Options) -> Result<()> {
         }
         Admin::Offline(OfflineStatus::Status) => {
             list(options, "offline.status", show::offline).await
+        }
+        Admin::Telemetry(TelemetryStatus::Status) => {
+            list(options, "telemetry.status", show::telemetry_status).await
         }
         Admin::Orphan(OrphanStatus::List) => list(options, "orphan.list", show::orphans).await,
     }

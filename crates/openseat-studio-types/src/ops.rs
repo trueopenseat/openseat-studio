@@ -24,6 +24,7 @@ const AHEAD: &[&str] = &[
     "restore.dry_run",
     "restore.apply",
     "upgrade.prepare",
+    "telemetry.status",
 ];
 
 /// An HTTP method.

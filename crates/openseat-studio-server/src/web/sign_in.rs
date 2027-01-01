@@ -718,7 +718,8 @@ pub async fn device_token(State(site): State<Site>, visit: Visit, request: Reque
 fn error_object(visit: &Visit, error: &Error, word: Option<&str>) -> Response {
     let shown = Problem::new(error, visit.request_id);
     if shown.status >= 500 {
-        tracing::error!(request_id = %visit.request_id, code = error.code.as_str(), "{}", error.message);
+        let request_id = crate::telemetry::logged(visit.request_id);
+        tracing::error!(request_id, code = error.code.as_str(), "{}", error.message);
     }
     let mut body = json!({"code": shown.code, "fault": shown.fault, "message": shown.detail});
     if let Some(word) = word {

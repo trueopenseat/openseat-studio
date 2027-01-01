@@ -1,8 +1,9 @@
 # A Studio without the Internet
 
 The Studio needs no address outside your site. Its pages, its error texts and
-its API description are in the program, it looks for no updates, and it sends
-no telemetry. There is no key that switches this on.
+its API description are in the program, and it looks for no updates. It sends
+no telemetry unless you name a collector of your own ([telemetry.md](telemetry.md)),
+and never any to us.
 
 What you do have to bring are the artefacts that sessions are made of. There
 are two kinds: the images of the presets on a container backend, and the

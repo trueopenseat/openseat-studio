@@ -26,6 +26,11 @@ hmac.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 openseat-secrets.workspace = true
+opentelemetry.workspace = true
+opentelemetry-appender-tracing.workspace = true
+opentelemetry-otlp.workspace = true
+opentelemetry-semantic-conventions.workspace = true
+opentelemetry_sdk.workspace = true
 reqwest.workspace = true
 rustix.workspace = true
 rustls.workspace = true
@@ -44,6 +49,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+# The stand-in for a collector speaks gRPC too.
+hyper = { workspace = true, features = ["http2"] }
 uuid.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 # A test reads the audit log as `check` does, beside the store.

@@ -303,7 +303,16 @@
 #[log]
 #level = "info"
 #format = "text"
+# The id of the request in each line, which its answer has too, and the id of
+# its trace where [telemetry] is on.
 #request_id = true
+
+# Metrics, traces and this log for an OpenTelemetry collector of yours. Without
+# an address nothing is sent anywhere. "grpc" usually has port 4317 and "http"
+# port 4318. See docs/telemetry.md.
+#[telemetry]
+#otlp_endpoint = "http://localhost:4317"
+#protocol = "grpc"
 
 # Who may launch what, decided after every other check. With this section every
 # launch needs a rule with "permit" that matches, and one "forbid" that matches

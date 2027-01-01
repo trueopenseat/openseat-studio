@@ -240,6 +240,9 @@ async fn examine(config: &Arc<Config>, around: &Surroundings, external: bool) ->
     let mut external_not_run = Vec::new();
     if !external {
         external_not_run.extend(["CHK-LIFE-03", "CHK-LIFE-04"]);
+        if config.telemetry.otlp_endpoint.is_some() {
+            external_not_run.push("CHK-CFG-08");
+        }
         if config.auth.oidc.is_some() {
             external_not_run.push("CHK-SIGN-02");
         }

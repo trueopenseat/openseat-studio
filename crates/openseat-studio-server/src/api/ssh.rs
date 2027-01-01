@@ -239,10 +239,13 @@ pub(super) async fn stream(
         return problem(&Error::of(ErrorCode::InternalUnexpected), request_id);
     };
     let call = Call::new(operation, request_id, None, path, head, Ok(Bytes::new()));
-    match open(&app, call).await {
-        Ok(response) => with_id(response, request_id),
-        Err(error) => problem(&error, request_id),
-    }
+    let answer = async {
+        match open(&app, call).await {
+            Ok(response) => with_id(response, request_id),
+            Err(error) => problem(&error, request_id),
+        }
+    };
+    crate::telemetry::operation(operation.id, STREAM, answer).await
 }
 
 /// No page can open this way: a browser sends its cookie and cannot send

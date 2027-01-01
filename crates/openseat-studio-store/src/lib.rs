@@ -25,8 +25,10 @@ pub mod repo;
 pub mod restore;
 mod sqlite;
 mod throttle;
+mod watch;
 
 pub use any::AnyStore;
 pub use postgres::{Address, PostgresStore};
 pub use repo::Store;
 pub use sqlite::{SqliteStore, options_for_check};
+pub use watch::{Watch, Watched};

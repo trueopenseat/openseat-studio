@@ -46,7 +46,8 @@ pub fn elsewhere(refused: &Refused, request_id: RequestId, studio: &str) -> Resp
 fn shown(error: &Error, request_id: RequestId) -> Problem {
     let shown = Problem::new(error, request_id);
     if shown.status >= 500 {
-        tracing::error!(%request_id, code = error.code.as_str(), "{}", error.message);
+        let request_id = crate::telemetry::logged(request_id);
+        tracing::error!(request_id, code = error.code.as_str(), "{}", error.message);
     }
     shown
 }

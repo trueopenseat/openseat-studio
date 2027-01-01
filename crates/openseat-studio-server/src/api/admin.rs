@@ -15,6 +15,7 @@ pub async fn answer(app: &App, call: Call) -> Result<Answer> {
         "offline.status" => json(&app.catalogue.offline(app.clock.now())),
         "backup.status" => json(&backup::status(&*app.store, app.clock.now()).await?),
         "orphan.list" => json(&app.lifecycle.orphans().await?),
+        "telemetry.status" => json(&app.telemetry.status(&app.config)),
         id => Err(Error::unfinished(&format!("The operation {id}"))),
     }
 }
