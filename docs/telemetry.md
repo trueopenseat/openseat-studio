@@ -44,7 +44,7 @@ refuses what the server would refuse, and
 | `studio.lease.held` | none; 1 on the active server and 0 on one that waits |
 | `studio.orphans` | `backend_kind` |
 | `studio.backup.age` | `store_kind`; absent while no backup is known |
-| `studio.offline.missing_artefacts` | `artefact_kind`; absent while nobody looked |
+| `studio.offline.missing_artefacts` | `artefact_kind`; absent while the list of `docs/offline.md` is needed and cannot be used |
 
 `studio.audit.events` counts what this server wrote since its start. What the
 commands on the server host write, such as `openseat-studio user add`, is in

@@ -24,8 +24,9 @@ cargo xtask check-deps
 
 `docs/build-plan.md` lists the work packages of the first stage, and
 `docs/spec-findings.md` the places where the code had to choose a reading
-of its specification. `docs/backup-and-upgrade.md` is for the operator of a
-server.
+of its specification. For the operator of a server there are
+`docs/backup-and-upgrade.md`, `docs/ldap.md`, `docs/saml.md`,
+`docs/telemetry.md` and `docs/offline.md`.
 
 ## Licence
 

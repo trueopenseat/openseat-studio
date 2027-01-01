@@ -22,9 +22,10 @@ the two are.
 - The state has everybody's records and password hashes. The directory is
   readable for the account of the server only. Keep it so where you copy it to.
 - It does not have the homes of people, images, extensions, the roles of a
-  database server, the secret files that the configuration names, or the keys
-  in `server.keys_dir`. Back them up yourself, and keep the keys apart from the
-  backup: the two together open every stored secret.
+  database server, the secret files that the configuration names, the list
+  `/etc/openseat-studio/artefacts.toml`, or the keys in `server.keys_dir`. Back
+  them up yourself, and keep the keys apart from the backup: the two together
+  open every stored secret.
 - The parent of the directory has to exist, and the account of the server has
   to be allowed to write there.
 
@@ -40,7 +41,9 @@ another place, `check` says that it did not verify it again; that is no fault.
 2. Stop every server.
 3. `openseat-studio restore <directory> --confirm <checksum>`.
 4. On a new host, put the keys and the secret files back. The account of the
-   server owns them, and their mode is 0600. Then run `openseat-studio check`.
+   server owns them, and their mode is 0600. Put `artefacts.toml` back if
+   you have one: without it no session with an image starts. Then run
+   `openseat-studio check`.
 5. Start the server.
 
 What a restore does beside putting the state back:
