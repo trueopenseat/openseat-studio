@@ -256,14 +256,15 @@ impl Auth {
 
     /// Writes the event of a refusal. Those that cost the sender nothing are
     /// capped, so that a flood of attempts cannot fill the log: a refusal by a
-    /// delay, one of a value that was not looked at, and one of a sign-in that
-    /// nobody began. So are the failures, which no counter bounds: while the
+    /// delay, one of a value that was not looked at, one of a sign-in that
+    /// nobody began, and one that the provider did not confirm. So are the failures, which no counter bounds: while the
     /// broker or the provider is away, each attempt is one.
     pub(crate) async fn record_refusal(&self, event: NewAuditEvent, origin: Origin) -> Result<()> {
-        const CAPPED: [ErrorCode; 3] = [
+        const CAPPED: [ErrorCode; 4] = [
             ErrorCode::AuthRateLimited,
             ErrorCode::RequestInvalid,
             ErrorCode::AuthFlowInvalid,
+            ErrorCode::AuthReauthRequired,
         ];
         let address = counted(origin.address);
         let reason = event.reason.clone().unwrap_or_default();

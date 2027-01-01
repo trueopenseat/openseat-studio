@@ -192,9 +192,14 @@ impl Auth {
         // No name is counted with a capital, so this is the counter of none.
         let entry = format!("DN {}", found.dn);
         let counter = self.pair_counter(SignInMethod::Ldap, &entry, origin);
+        let clock = self.clock.clone();
         let judge = guarded(async move {
             let directory = methods.ldap.as_ref().ok_or_else(not_listed)?;
-            directory.judge(found, &name, &password).await
+            // The groups may be searched long after the password was checked.
+            let at = clock.now();
+            let mut identity = directory.judge(found, &name, &password).await?;
+            identity.auth_time = Some(at);
+            Ok(identity)
         });
         let result = self.count_attempt(vec![counter], now, judge);
         let result = result.await.map_err(|error| match error.code {

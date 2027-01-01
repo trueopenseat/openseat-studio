@@ -98,6 +98,15 @@ pub enum OidcMode {
     },
 }
 
+impl Oidc {
+    /// Whether the provider can say when a person signed in there. Only an ID
+    /// token says it.
+    #[must_use]
+    pub const fn says_when(&self) -> bool {
+        matches!(self.mode, OidcMode::Oidc { .. })
+    }
+}
+
 /// `[auth.header]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]

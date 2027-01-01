@@ -7,13 +7,14 @@ mod common;
 
 use common::idp::{Idp, Instead, Signature, with_oauth2, with_provider};
 use common::visitor::Web;
-use common::{Person, Studio, browser};
+use common::{Person, Reply, Studio, browser};
 use openseat_studio_auth::{By, NewUser};
 use openseat_studio_types::audit::{AuditEvent, Outcome};
 use openseat_studio_types::config::Config;
 use openseat_studio_types::id::RequestId;
 use openseat_studio_types::identity::SignInMethod;
 use openseat_studio_types::names::{FLOW_COOKIE, SESSION_COOKIE};
+use openseat_studio_types::time::Clock;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -446,7 +447,7 @@ async fn a_provider_without_id_tokens_is_asked_who_it_was() {
         format!("{}/token|4711", idp.issuer())
     );
     let user = studio.app.store.user(who).await.unwrap().unwrap();
-    assert_eq!(user.external_groups, ["a", "b"]);
+    assert_eq!(user.external_groups, ["a, b"]);
     assert_eq!(idp.asked(DISCOVERY) + idp.asked("/keys"), 0);
 
     for person in [
@@ -468,6 +469,339 @@ async fn a_provider_without_id_tokens_is_asked_who_it_was() {
     idp.answer("/token", Some(Instead::Body(no_bearer.to_owned())));
     let answer = web.sign_in(&idp, json!({ "id": 1 })).await;
     assert_eq!(answer.refusal(), (401, "auth.invalid_credentials"));
+    studio.stop().await;
+}
+
+/// SIGN-03 step 6: one text is the name of one group, with the spaces and the
+/// commas that it has. Cut into words it could hold the name of a group that
+/// nobody gave to the person.
+#[tokio::test]
+async fn a_text_of_groups_is_one_group() {
+    let idp = Idp::start().await;
+    let studio = studio(&idp, ADMINISTRATORS).await;
+    let mut web = Web::new(&studio);
+    for (groups, held) in [
+        ("guests of studio-admins", vec!["guests of studio-admins"]),
+        ("staff,studio-admins", vec!["staff,studio-admins"]),
+        ("", vec![]),
+    ] {
+        let person = json!({ "sub": "s-1", "groups": groups });
+        assert_eq!(web.sign_in(&idp, person).await.status, 303);
+        let who = web.person().await;
+        let user = studio.app.store.user(who.id).await.unwrap().unwrap();
+        assert_eq!(user.external_groups, held);
+        let users = studio.ask(browser(&who, "GET", "/api/v1/users")).await;
+        assert_eq!(users.status, 403, "{groups}");
+    }
+    let person = json!({ "sub": "s-1", "groups": "studio-admins" });
+    web.sign_in(&idp, person).await;
+    let who = web.person().await;
+    let users = studio.ask(browser(&who, "GET", "/api/v1/users")).await;
+    assert_eq!(users.status, 200);
+    studio.stop().await;
+}
+
+/// Asks for a token with the scope `admin`, as the page of the tokens does.
+async fn admin_token(web: &mut Web<'_>) -> Reply {
+    let page = web.get("/tokens").await;
+    let csrf = page.text.split("name=\"_csrf\" value=\"").nth(1).unwrap();
+    let csrf = csrf.split('"').next().unwrap();
+    let form = format!("_csrf={csrf}&label=ci&scopes=admin&expires_in=1d");
+    web.post("/api/v1/tokens", &form).await
+}
+
+/// The link to the provider on a page.
+fn link(page: &Reply) -> String {
+    let link = page.text.split("href=\"/auth/oidc/start").nth(1).unwrap();
+    let link = link.split('"').next().unwrap().replace("&amp;", "&");
+    format!("/auth/oidc/start{link}")
+}
+
+const AGAIN: &str = "/auth/sign-in?again=1";
+
+/// SIGN-08: the provider may answer from a sign-in of its own that is hours
+/// old, and nobody typed a password. So an ordinary sign-in is not fresh,
+/// whatever time the provider gives with it.
+#[tokio::test]
+async fn an_ordinary_sign_in_through_a_provider_is_not_fresh() {
+    for oauth2 in [false, true] {
+        let idp = Idp::start().await;
+        let with = if oauth2 { with_oauth2 } else { with_provider };
+        let studio =
+            Studio::with_methods(Some(&idp), |c| with(c, idp.issuer(), ADMINISTRATORS)).await;
+        let mut web = Web::new(&studio);
+        for said in [None, Some(studio.time.now().seconds())] {
+            let mut person = in_groups("s-1", &["studio-admins"]);
+            if let Some(said) = said {
+                person["auth_time"] = json!(said);
+            }
+            let start = web.get("/auth/oidc/start").await;
+            for word in ["prompt", "max_age"] {
+                assert!(!start.location().contains(word), "{word}");
+            }
+            let done = web.get(&idp.authorize(start.location(), person)).await;
+            assert_eq!(done.status, 303, "{}", done.text);
+            let who = web.person().await;
+            let users = studio.ask(browser(&who, "GET", "/api/v1/users")).await;
+            assert_eq!(users.status, 200);
+            let refused = admin_token(&mut web).await;
+            assert_eq!(refused.status, 303, "{oauth2} {said:?}: {}", refused.text);
+            assert_eq!(refused.location(), AGAIN);
+        }
+        studio.stop().await;
+    }
+}
+
+/// SIGN-08: who is sent to sign in again is asked for it by the provider, and
+/// the sign-in counts from the time that the provider gives.
+#[tokio::test]
+async fn a_sign_in_that_the_provider_asked_for_anew_is_fresh() {
+    let idp = Idp::start().await;
+    let studio = studio(&idp, ADMINISTRATORS).await;
+    let mut web = Web::new(&studio);
+    let admin = || in_groups("s-1", &["studio-admins"]);
+    web.sign_in(&idp, admin()).await;
+    // How long ago the provider says it was, and how long that is fresh.
+    for (age, left) in [(0, 300), (200, 100), (240, 60), (-60, 300)] {
+        let page = web.get(AGAIN).await;
+        let start = web.get(&link(&page)).await;
+        for pair in ["&prompt=login", "&max_age=0"] {
+            assert!(start.location().contains(pair), "{}", start.location());
+        }
+        let mut person = admin();
+        person["auth_time"] = json!(studio.time.now().seconds() - age);
+        let done = web.get(&idp.authorize(start.location(), person)).await;
+        assert_eq!((done.status, done.location()), (303, "/"), "{}", done.text);
+        studio.time.advance(Duration::from_secs(left));
+        let made = admin_token(&mut web).await;
+        assert_eq!(made.status, 200, "{age}: {}", made.text);
+        assert!(made.text.contains("oss_"));
+        studio.time.advance(Duration::from_secs(1));
+        assert_eq!(admin_token(&mut web).await.location(), AGAIN);
+    }
+    studio.stop().await;
+}
+
+/// A provider that answers without a time, or with an old one, did not ask
+/// the person. They are told, stay signed in as they were, and are not
+/// counted as somebody who guesses.
+#[tokio::test]
+async fn a_provider_that_did_not_ask_anew_is_told_of() {
+    let idp = Idp::start().await;
+    let studio = studio(&idp, ADMINISTRATORS).await;
+    let mut web = Web::new(&studio);
+    let admin = || in_groups("s-1", &["studio-admins"]);
+    web.sign_in(&idp, admin()).await;
+    let before = web.jar[SESSION_COOKIE].clone();
+    let now = studio.time.now().seconds();
+    for said in [
+        Value::Null,
+        json!(now - 301),
+        // It would be fresh for too short a time to do anything with it.
+        json!(now - 300),
+        json!(now - 241),
+        json!(now as f64 - 240.5),
+        json!(now + 61),
+        json!(now.to_string()),
+        json!(0),
+        json!(i64::MIN),
+        json!(u64::MAX),
+        json!(true),
+    ] {
+        let mut person = admin();
+        person["auth_time"] = said.clone();
+        let page = web.get(AGAIN).await;
+        let start = web.get(&link(&page)).await;
+        let answer = web.get(&idp.authorize(start.location(), person)).await;
+        assert_eq!(answer.refusal(), (401, "auth.reauth_required"), "{said}");
+        assert!(answer.text.contains("did not confirm"), "{}", answer.text);
+        // The way from here is again the one that asks the provider.
+        assert!(link(&answer).contains("again=1"));
+        let (outcome, reason, _) = studio.last_attempt().await;
+        assert_eq!((&*outcome, &*reason), ("denied", "auth.reauth_required"));
+        assert!(!web.has_flow());
+        assert_eq!(web.jar[SESSION_COOKIE], before);
+        assert_eq!(admin_token(&mut web).await.location(), AGAIN);
+    }
+    // No claim at all, as most providers that do not know the question.
+    let page = web.get(AGAIN).await;
+    let start = web.get(&link(&page)).await;
+    let answer = web.get(&idp.authorize(start.location(), admin())).await;
+    assert_eq!(answer.refusal(), (401, "auth.reauth_required"));
+    // The password of the Studio is the other way, on the same page.
+    assert!(answer.text.contains("name=\"password\""));
+    studio.stop().await;
+}
+
+/// A number of JSON may have a fraction, as `exp` and `nbf` may. A part of a
+/// second counts as gone.
+#[tokio::test]
+async fn a_time_with_a_fraction_is_a_time() {
+    let idp = Idp::start().await;
+    let studio = studio(&idp, ADMINISTRATORS).await;
+    let mut web = Web::new(&studio);
+    let admin = || in_groups("s-1", &["studio-admins"]);
+    web.sign_in(&idp, admin()).await;
+    for (age, left) in [(0.0, 300), (1.5, 298), (-60.0, 300)] {
+        let page = web.get(AGAIN).await;
+        let start = web.get(&link(&page)).await;
+        let mut person = admin();
+        person["auth_time"] = json!(studio.time.now().seconds() as f64 - age);
+        assert!(person["auth_time"].is_f64());
+        let done = web.get(&idp.authorize(start.location(), person)).await;
+        assert_eq!((done.status, done.location()), (303, "/"), "{}", done.text);
+        studio.time.advance(Duration::from_secs(left));
+        assert_eq!(admin_token(&mut web).await.status, 200, "{age}");
+        studio.time.advance(Duration::from_secs(1));
+        assert_eq!(admin_token(&mut web).await.location(), AGAIN);
+    }
+    studio.stop().await;
+}
+
+/// A provider that cannot sign the person in anew may answer with an error.
+/// It is the same as no time: they are told, and nobody guessed anything.
+#[tokio::test]
+async fn a_provider_that_refuses_to_ask_anew_is_told_of() {
+    let idp = Idp::start().await;
+    let studio = studio(&idp, ADMINISTRATORS).await;
+    let mut web = Web::new(&studio);
+    web.sign_in(&idp, in_groups("s-1", &["studio-admins"]))
+        .await;
+    let before = web.jar[SESSION_COOKIE].clone();
+    let mut to = link(&web.get(AGAIN).await);
+    // More often than an address may fail.
+    for _ in 0..=studio.app.config.auth.throttle_address_failures {
+        let start = web.get(&to).await;
+        assert!(start.location().contains("prompt=login"));
+        let state = start.location().split("&state=").nth(1).unwrap();
+        let state = state.split('&').next().unwrap();
+        let back = format!("/auth/oidc/callback?error=login_required&state={state}");
+        let answer = web.get(&back).await;
+        assert_eq!(answer.refusal(), (401, "auth.reauth_required"));
+        assert!(answer.text.contains("did not confirm"), "{}", answer.text);
+        let (outcome, reason, _) = studio.last_attempt().await;
+        assert_eq!((&*outcome, &*reason), ("denied", "auth.reauth_required"));
+        assert!(!web.has_flow());
+        assert_eq!(web.jar[SESSION_COOKIE], before);
+        to = link(&answer);
+        assert!(to.contains("again=1"), "{to}");
+    }
+    // It costs a sender nothing, so it does not fill the audit log either.
+    let events = studio.events(&[ATTEMPT]).await.into_iter();
+    let events = events.filter(|e| e.reason.as_deref() == Some("auth.reauth_required"));
+    assert_eq!(events.count(), 10);
+    // Somebody else there signs in as always.
+    let mut other = Web::new(&studio);
+    assert_eq!(other.sign_in(&idp, ana()).await.status, 303);
+    studio.stop().await;
+}
+
+/// Whatever fails on the way back, the link asks the provider for the same as
+/// before: a sign-in that is not fresh would be of no use.
+#[tokio::test]
+async fn the_way_to_sign_in_again_stays_when_it_fails() {
+    let idp = Idp::start().await;
+    let studio = Studio::with_methods(Some(&idp), |c| {
+        with_provider(c, idp.issuer(), "");
+        c.auth.throttle_address_failures = 2;
+    })
+    .await;
+    let mut web = Web::new(&studio);
+    for again in [false, true] {
+        let start = if again { "?again=1" } else { "" };
+        let start = format!("/auth/oidc/start{start}");
+        let mut seen = Vec::new();
+        for what in ["down", "code", "state", "delay"] {
+            let to = web.get(&start).await;
+            let mut back = idp.authorize(to.location(), ana());
+            match what {
+                "down" => idp.answer("/token", Some(Instead::Status(503))),
+                "code" => back = back.replace("code=", "code=x"),
+                "state" => back.push('x'),
+                _ => {}
+            }
+            let answer = web.get(&back).await;
+            idp.answer("/token", None);
+            assert_eq!(link(&answer).contains("again=1"), again, "{what}");
+            seen.push(answer.refusal().1.to_owned());
+        }
+        let expected = [
+            "identity.directory_unavailable",
+            "auth.invalid_credentials",
+            "auth.flow_invalid",
+            "auth.rate_limited",
+        ];
+        assert_eq!(seen, expected);
+        studio.time.advance(Duration::from_secs(600));
+    }
+    studio.stop().await;
+}
+
+/// The mode `oauth2` has nothing that could say when the person signed in, so
+/// nobody is sent there for it.
+#[tokio::test]
+async fn a_provider_without_id_tokens_cannot_sign_in_again() {
+    for alone in [false, true] {
+        let idp = Idp::start().await;
+        let studio = Studio::with_methods(Some(&idp), |c| {
+            with_oauth2(c, idp.issuer(), ADMINISTRATORS);
+            if alone {
+                c.auth.methods.retain(|m| *m == SignInMethod::Oidc);
+            }
+        })
+        .await;
+        let mut web = Web::new(&studio);
+        web.sign_in(&idp, in_groups("s-1", &["studio-admins"]))
+            .await;
+        let page = web.get(AGAIN).await;
+        assert_eq!(page.status, 200);
+        assert!(page.text.contains("cannot confirm"), "{}", page.text);
+        assert!(!page.text.contains("/auth/oidc/start"));
+        // Only who has another way here is told to take it.
+        assert_ne!(page.text.contains("Sign in again, then"), alone);
+        assert_ne!(page.text.contains("name=\"password\""), alone);
+        let answer = web.get("/auth/oidc/start?again=1").await;
+        assert_eq!(answer.refusal(), (401, "auth.reauth_required"));
+        // The provider was not asked, and would never say it.
+        assert!(answer.text.contains("cannot confirm"), "{}", answer.text);
+        assert!(!answer.text.contains("once more"));
+        assert!(!web.has_flow() && web.has_session());
+        studio.stop().await;
+    }
+}
+
+/// The way for the administrators of a provider that says no time: the same
+/// user gets a password of the Studio, by the commands of the server host.
+#[tokio::test]
+async fn an_administrator_has_a_password_beside_the_provider() {
+    let idp = Idp::start().await;
+    let studio = studio(&idp, "").await;
+    let mut web = Web::new(&studio);
+    web.sign_in(&idp, ana()).await;
+    let who = web.person().await.id;
+    let auth = &studio.app.auth;
+    let role = auth.set_administrator(who, true, By::command()).await;
+    role.unwrap();
+    let local = SignInMethod::Local;
+    let linked = auth.link_identity(who, local, "ana".to_owned(), By::command());
+    linked.await.unwrap();
+    let (first, _) = auth.reset_password(who, By::command()).await.unwrap();
+
+    web.sign_in(&idp, ana()).await;
+    assert_eq!(admin_token(&mut web).await.location(), AGAIN);
+    let form = format!("method=local&name=ana&password={}", first.expose());
+    let page = web.post("/auth/sign-in", &form).await;
+    assert!(page.text.contains("Choose a password"), "{}", page.text);
+    let form = "method=local&new_password=a+good+password&again=a+good+password";
+    assert_eq!(web.post("/auth/sign-in", form).await.status, 303);
+    assert_eq!(web.person().await.id, who);
+    let made = admin_token(&mut web).await;
+    assert_eq!(made.status, 200, "{}", made.text);
+    // It goes on with the password: the provider alone is still not enough.
+    web.jar.clear();
+    web.sign_in(&idp, ana()).await;
+    assert_eq!(web.person().await.id, who);
+    assert_eq!(admin_token(&mut web).await.location(), AGAIN);
     studio.stop().await;
 }
 

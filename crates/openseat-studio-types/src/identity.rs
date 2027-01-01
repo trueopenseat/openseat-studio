@@ -3,6 +3,7 @@
 
 use crate::error::{Error, ErrorCode, Result};
 use crate::names::is_account_name;
+use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -118,6 +119,9 @@ pub struct ExternalIdentity {
     pub proposed_uid: Option<u32>,
     /// The gid with it.
     pub proposed_gid: Option<u32>,
+    /// When the person last proved who they are, where the method knows it.
+    /// Without it the sign-in is good and not fresh (SIGN-08).
+    pub auth_time: Option<Timestamp>,
 }
 
 /// The name of a host account as a claim or a header gave it (SIGN-13).

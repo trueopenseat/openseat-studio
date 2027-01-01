@@ -61,6 +61,7 @@ impl Auth {
                 posix_names: Vec::new(),
                 proposed_uid: None,
                 proposed_gid: None,
+                auth_time: Some(self.clock.now()),
             };
             let key = &identity.account_key;
             let holder = self

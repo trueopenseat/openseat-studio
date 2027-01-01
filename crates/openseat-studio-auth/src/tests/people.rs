@@ -6,7 +6,7 @@ use openseat_studio_store::model::IdentityPin;
 use openseat_studio_types::identity::{Account, IdentitySource, LookupAnswer, Resolution};
 use openseat_studio_types::launcher::BoxFuture;
 
-/// What a method of stage 2 reports about a person.
+/// What a method of stage 2 reports about a person who signed in just now.
 fn external(key: &str, groups: &[&str]) -> ExternalIdentity {
     ExternalIdentity {
         method: SignInMethod::Oidc,
@@ -15,6 +15,7 @@ fn external(key: &str, groups: &[&str]) -> ExternalIdentity {
         posix_names: Vec::new(),
         proposed_uid: None,
         proposed_gid: None,
+        auth_time: Some(Timestamp::from_millis(START * 1000)),
     }
 }
 

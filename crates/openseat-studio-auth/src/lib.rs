@@ -26,7 +26,7 @@ pub use external::{
     Departure, Methods, Return, client_secret, kept_name, not_listed, probe_provider, proxy_secret,
 };
 pub use ldap::{check_directory, probe_directory};
-pub use provider::Failed;
+pub use provider::{CANNOT_CONFIRM, Failed};
 pub use tokens::device_error_word;
 pub use users::{By, Made, NewUser};
 

@@ -25,12 +25,18 @@ const STEP_LIFE: Duration = Duration::from_secs(600);
 /// `last_active_at` and `last_used_at` are written at most this often.
 pub(crate) const TOUCH_SECS: i64 = 60;
 
+/// The `auth_time` of a sign-in of which nobody says when the person proved
+/// who they are. It is so long ago that nothing takes it for fresh.
+const NOT_KNOWN: Timestamp = Timestamp::from_millis(0);
+
 /// Whom a sign-in session is for.
 struct Person {
     user: UserId,
     method: SignInMethod,
     groups: Vec<String>,
     group_administrator: bool,
+    /// When the person proved who they are, where that is known.
+    auth_time: Option<Timestamp>,
     with: SignedInWith,
 }
 
@@ -215,6 +221,7 @@ impl Auth {
             method: SignInMethod::Local,
             groups: Vec::new(),
             group_administrator: false,
+            auth_time: Some(self.clock.now()),
             with: SignedInWith::Password(identity.id, checked),
         };
         self.enter(person, browser, origin).await.map(SignIn::Done)
@@ -234,7 +241,7 @@ impl Auth {
             user_id: person.user,
             method: person.method,
             created_at: now,
-            auth_time: now,
+            auth_time: person.auth_time.unwrap_or(NOT_KNOWN),
             last_active_at: now,
             expires_at: now,
             ended_at: None,
@@ -331,6 +338,7 @@ impl Auth {
                 method: SignInMethod::Local,
                 groups: Vec::new(),
                 group_administrator: false,
+                auth_time: Some(self.clock.now()),
                 with: SignedInWith::Password(identity, hash),
             };
             let browser = Browser {
@@ -363,6 +371,7 @@ impl Auth {
             method: identity.method,
             groups: identity.groups,
             group_administrator,
+            auth_time: identity.auth_time,
             with: SignedInWith::External {
                 account_key: identity.account_key,
                 posix_names: identity.posix_names,

@@ -13,10 +13,11 @@ use axum::Json;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, StatusCode, header};
-use openseat_studio_auth::{Admitted, Browser, Origin, SignIn, SignedIn};
+use openseat_studio_auth::{Admitted, Browser, CANNOT_CONFIRM, Origin, SignIn, SignedIn};
 use openseat_studio_store::model::DeviceGrant;
 use openseat_studio_types::api::{Me, Problem};
 use openseat_studio_types::authz::Scope;
+use openseat_studio_types::config::Oidc;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::identity::SignInMethod;
 use openseat_studio_types::names::{ERROR_HEADER, FLOW_COOKIE, SESSION_COOKIE};
@@ -129,6 +130,8 @@ pub struct SignInForm<'a> {
     pub pam: bool,
     pub ldap: bool,
     pub provider: bool,
+    /// Whether the provider can say that a sign-in was just now.
+    pub provider_says_when: bool,
     pub next: Option<&'a str>,
     pub again: bool,
     /// The form that was sent, with the name in it.
@@ -145,6 +148,7 @@ impl SignInForm<'_> {
             pam: auth.lists(SignInMethod::Pam),
             ldap: auth.lists(SignInMethod::Ldap),
             provider: auth.lists(SignInMethod::Oidc),
+            provider_says_when: auth.oidc.as_ref().is_some_and(Oidc::says_when),
             ..Self::default()
         }
     }
@@ -168,20 +172,37 @@ impl SignInForm<'_> {
         .filter_map(|(on, method)| on.then_some(method))
     }
 
+    /// The link to the provider, or why it is of no use here.
+    fn to_provider(&self) -> Html {
+        if self.again && !self.provider_says_when {
+            return html!(r#"<p class="note">{why}</p>"#, why = CANNOT_CONFIRM);
+        }
+        let members = [
+            self.again.then(|| "again=1".to_owned()),
+            self.next.map(|next| format!("next={}", encode(next))),
+        ];
+        let members: Vec<_> = members.into_iter().flatten().collect();
+        let mark = if members.is_empty() { "" } else { "?" };
+        html!(
+            r#"<div class="actions"><a class="btn wide{first}" href="/auth/oidc/start{members}">Sign in with your organisation</a></div>"#,
+            first = if self.has_form() { "" } else { " p" },
+            members = format!("{mark}{}", members.join("&")),
+        )
+    }
+
     pub fn page(&self) -> Html {
         let body = html!(
             r#"<h1>Sign in</h1>
 {why}{refused}
 {provider}{forms}"#,
             why = self.again.then(|| html!(
-                r#"<p class="note">For your protection, what you asked for needs a sign-in of the last five minutes. Sign in again, then repeat it.</p>"#
+                r#"<p class="note">For your protection, what you asked for needs a sign-in of the last five minutes.{then}</p>"#,
+                // Not where nothing on this page can do it.
+                then = (self.has_form() || self.provider_says_when)
+                    .then(|| Html::fixed(" Sign in again, then repeat it.")),
             )),
             refused = self.refused.map(refusal),
-            provider = self.provider.then(|| html!(
-                r#"<div class="actions"><a class="btn wide{first}" href="/auth/oidc/start{next}">Sign in with your organisation</a></div>"#,
-                first = if self.has_form() { "" } else { " p" },
-                next = self.next.map(|next| format!("?next={}", encode(next))).unwrap_or_default(),
-            )),
+            provider = self.provider.then(|| self.to_provider()),
             forms = self
                 .forms()
                 .enumerate()

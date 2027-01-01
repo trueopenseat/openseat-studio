@@ -112,6 +112,8 @@ fn person(
         posix_names: Vec::new(),
         proposed_uid: None,
         proposed_gid: None,
+        // The Studio reads the time when it takes the word of the proxy.
+        auth_time: None,
     })
 }
 

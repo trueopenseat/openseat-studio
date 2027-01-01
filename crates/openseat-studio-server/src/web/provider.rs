@@ -22,8 +22,10 @@ pub async fn start(State(_): State<Site>, visit: Visit) -> Response {
 async fn started(visit: &Visit) -> Page {
     over_https(visit)?;
     let next = visit.asked("next")?.and_then(|next| open::kept(&next));
+    let again = visit.asked("again")?.is_some();
     let auth = &visit.site.app.auth;
-    let done = auth.start_oidc(next.as_deref(), visit.origin()).await?;
+    let done = auth.start_oidc(next.as_deref(), again, visit.origin());
+    let done = done.await?;
     let mut response = see_other(&done.to);
     set_cookie(&mut response, FLOW_COOKIE, done.flow.expose(), FLOW_LIFE);
     Ok(response)
@@ -57,23 +59,26 @@ pub async fn callback(State(_): State<Site>, visit: Visit) -> Response {
         Err(error) => error,
     };
     // Where trying again can help, the ways to sign in are there with it.
-    let again = matches!(
+    let helps = matches!(
         error.code,
         ErrorCode::AuthFlowInvalid
             | ErrorCode::AuthInvalidCredentials
             | ErrorCode::AuthRateLimited
+            | ErrorCode::AuthReauthRequired
             | ErrorCode::IdentityDirectoryUnavailable
     );
-    let mut response = if again && visit.is_browser() {
+    let mut response = if helps && visit.is_browser() {
         let form = SignInForm {
             refused: Some(&error),
+            // The next try asks the provider for the same as this one.
+            again: auth.asked_again(flow.as_ref()).await,
             ..SignInForm::of(&visit)
         };
         refused_with(&error, form.page())
     } else {
         visit.refused(&error)
     };
-    // A delay reads no row, so the person can come back after it.
+    // A delay uses no row up, so the person can come back after it.
     if error.code != ErrorCode::AuthRateLimited {
         clear_cookie(&mut response, FLOW_COOKIE);
     }

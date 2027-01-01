@@ -465,6 +465,29 @@ async fn groups_are_searched_to_the_last_page() {
     assert_eq!(done.session.groups, ["a"]);
 }
 
+/// SIGN-08: a sign-in counts from the check of the password, and not from a
+/// search before or after it.
+#[tokio::test]
+async fn a_sign_in_is_as_fresh_as_the_check_of_its_password() {
+    let clock = Arc::new(std::sync::OnceLock::<Arc<FakeClock>>::new());
+    let times = clock.clone();
+    let script = move |asked: &Asked| {
+        if let (Asked::Search(_, attribute, ..), Some(clock)) = (asked, times.get()) {
+            let takes = if attribute == "member" { 100 } else { 10 };
+            clock.advance(Duration::from_secs(takes));
+        }
+        None
+    };
+    let fake = Fake::start(script).await;
+    let groups = "groups_from = \"search\"\ngroup_base = \"ou=groups,dc=test\"\n\
+        group_filter = \"(member={dn})\"\n";
+    let studio = Studio::with_directory(&fake.keys(groups)).await;
+    assert!(clock.set(studio.clock.clone()).is_ok());
+    let done = studio.enter("ana", "pw-ana").await.unwrap();
+    assert_eq!(studio.clock.now().seconds(), START + 110);
+    assert_eq!(done.session.auth_time.seconds(), START + 10);
+}
+
 /// An ordinary directory with this answer to a search for groups.
 async fn groups_end_with(answer: Vec<Vec<u8>>) -> Fake {
     Fake::start(move |asked| {

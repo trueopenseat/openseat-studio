@@ -318,6 +318,8 @@ impl Directory {
                 .collect(),
             proposed_uid: number(&config.uid_attribute),
             proposed_gid: number(&config.gid_attribute),
+            // Who asks has the clock.
+            auth_time: None,
         })
     }
 }

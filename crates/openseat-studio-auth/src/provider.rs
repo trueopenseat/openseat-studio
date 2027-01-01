@@ -1,5 +1,7 @@
 // Adapted from the Hub, `crates/openseat-auth/src/provider.rs` and
-// `oauth2.rs` at 4689afc401cec0114899cb0c1bb891bb3dc08c6b.
+// `oauth2.rs` at 4689afc401cec0114899cb0c1bb891bb3dc08c6b, and the fresh
+// sign-in from `accounts.rs` (`signed_in_just_now`) and `oidc.rs` there at
+// 489131b37549fe6f0b7360abc048ff3f370f41a9.
 
 //! The provider of `[auth.oidc]`: the requests to it, the exchange of the
 //! code, and what its claims say of a person (SIGN-03).
@@ -7,13 +9,15 @@
 use crate::oidc::{Discovery, KeyCache};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use openseat_studio_types::authz::FRESH_SECS;
 use openseat_studio_types::config::{NameFrom, Oidc, OidcMode};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::identity::{ExternalIdentity, KeptName, SignInMethod};
 use openseat_studio_types::secret::{Secret, SecretHash};
-use openseat_studio_types::time::Clock;
+use openseat_studio_types::time::{Clock, Timestamp};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 
 /// The longest answer that is read.
 const MAX_BODY: usize = 1024 * 1024;
@@ -23,11 +27,20 @@ const MAX_SUBJECT: usize = 255;
 /// any account name has, so a longer value fails as it should.
 const MAX_NAME: usize = 256;
 
+/// How far the clock of the provider may be ahead of ours, in seconds.
+const CLOCK_LEEWAY: i64 = 60;
+
+/// The oldest `auth_time` that makes a sign-in fresh, in seconds. A minute is
+/// left then to do what the person signed in again for.
+const OLDEST: i64 = FRESH_SECS - 60;
+
 /// What a sign-in on its way remembers for the callback.
 pub(crate) struct Expected {
     pub nonce: SecretHash,
     /// The PKCE verifier.
     pub verifier: Secret,
+    /// Whether the provider was asked to sign the person in anew.
+    pub again: bool,
 }
 
 /// The configured provider.
@@ -83,6 +96,28 @@ pub(crate) fn refused(why: &str) -> Error {
     tracing::info!(why, "a sign-in through the provider was refused");
     Error::of(ErrorCode::AuthInvalidCredentials)
 }
+
+/// The refusal where the provider was to sign the person in anew and does not
+/// say that it did.
+pub(crate) fn not_confirmed(why: &str) -> Error {
+    tracing::info!(why, "the provider did not confirm a fresh sign-in");
+    Error::new(
+        ErrorCode::AuthReauthRequired,
+        "Your organisation's sign-in did not confirm that you signed in just now, so the Studio \
+         cannot do what you asked for. Try it once more. If that does not help, ask the people \
+         who run this Studio for another way.",
+    )
+}
+
+/// The refusal where the provider has no way to say it, so that another try is
+/// of no use.
+pub(crate) fn cannot_confirm() -> Error {
+    Error::new(ErrorCode::AuthReauthRequired, CANNOT_CONFIRM)
+}
+
+/// What a person is told of such a provider.
+pub const CANNOT_CONFIRM: &str = "Your organisation's sign-in cannot confirm that you signed in \
+     just now, so it does not help here. Ask the people who run this Studio for another way.";
 
 /// The failure of a request to the provider.
 #[derive(Debug)]
@@ -205,6 +240,7 @@ impl Provider {
         state: &Secret,
         nonce: &Secret,
         verifier: &Secret,
+        again: bool,
     ) -> Result<String> {
         let scopes = self.config.scopes.join(" ");
         let challenge = challenge(verifier);
@@ -227,6 +263,9 @@ impl Provider {
                 authorization_url, ..
             } => authorization_url.clone(),
         };
+        if again {
+            pairs.extend([("prompt", "login"), ("max_age", "0")]);
+        }
         Ok(with_query(&address, &url_pairs(&pairs)))
     }
 
@@ -250,7 +289,17 @@ impl Provider {
                     .id_token_claims(token, issuer, &discovery.jwks_uri, expected.nonce, clock)
                     .await?;
                 let subject = claims.get("sub").and_then(Value::as_str);
-                Ok(self.person(issuer, subject.unwrap_or_default(), &claims)?)
+                let mut person = self.person(issuer, subject.unwrap_or_default(), &claims)?;
+                // Unasked, a provider may give the time of its answer from a
+                // sign-in of its own that is old, so that time says nothing.
+                if expected.again {
+                    let at = just_now(claims.get("auth_time"), clock.now());
+                    let at = at.ok_or_else(|| {
+                        not_confirmed("the ID token has no auth_time of the last four minutes")
+                    })?;
+                    person.auth_time = Some(at);
+                }
+                Ok(person)
             }
             OidcMode::Oauth2 {
                 token_url,
@@ -368,6 +417,7 @@ impl Provider {
             posix_names: posix_names.into_iter().collect(),
             proposed_uid: id(&self.config.uid_claim),
             proposed_gid: id(&self.config.gid_claim),
+            auth_time: None,
         })
     }
 }
@@ -386,18 +436,27 @@ pub(crate) fn kept(from: &str, value: Option<&str>) -> Option<KeptName> {
     })
 }
 
-/// The groups of a claim: a list, or one text with spaces and commas.
+/// The time of an `auth_time` that is recent enough for a fresh sign-in. The
+/// clock of the provider may be ahead a little, and the time here is never
+/// later than now. The number may have a fraction, as `exp` may.
+fn just_now(auth_time: Option<&Value>, now: Timestamp) -> Option<Timestamp> {
+    // A float becomes the nearest whole number there is, and no number wraps.
+    #[allow(clippy::cast_possible_truncation)]
+    let at = auth_time?.as_f64()?.floor() as i64;
+    let age = now.seconds().checked_sub(at)?;
+    let age = (-CLOCK_LEEWAY..=OLDEST).contains(&age).then_some(age)?;
+    Some(now.minus(Duration::from_secs(u64::try_from(age).unwrap_or(0))))
+}
+
+/// The groups of a claim: a list, or one text, which is the name of one
+/// group with all that stands in it.
 fn groups(claim: Option<&Value>) -> Vec<String> {
     match claim {
         Some(Value::Array(list)) => list
             .iter()
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect(),
-        Some(Value::String(text)) => text
-            .split([' ', ','])
-            .filter(|part| !part.is_empty())
-            .map(str::to_owned)
-            .collect(),
+        Some(Value::String(one)) if !one.is_empty() => vec![one.clone()],
         _ => Vec::new(),
     }
 }
@@ -478,10 +537,10 @@ mod tests {
     }
 
     #[test]
-    fn groups_come_from_a_list_or_a_text() {
+    fn groups_come_from_a_list_or_are_one_text() {
         for (claim, expected) in [
             (json!(["a b", 7, "c", null]), vec!["a b", "c"]),
-            (json!("a, b,,c d"), vec!["a", "b", "c", "d"]),
+            (json!("a, b,,c d"), vec!["a, b,,c d"]),
             (json!(""), vec![]),
             (json!({"a": 1}), vec![]),
             (json!(7), vec![]),

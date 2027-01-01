@@ -154,7 +154,7 @@ const fn text(code: ErrorCode) -> Text {
         C::AuthReauthRequired => Text(
             "The action needs a sign-in of the last five minutes, in a browser.",
             "Sign in again and repeat the action.",
-            "Nothing. A token can never do this.",
+            "If a new sign-in does not help, look whether the sign-in provider says when a person signed in (`auth_time`). Where it does not, give the administrators a password of the Studio as well. A token can never do this.",
             "Yes, after a new sign-in."),
         C::AuthSamlRefused => Text(
             "Check whether the page was reloaded or was open for long, and whether the clocks of both servers are right.",
