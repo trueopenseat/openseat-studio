@@ -289,7 +289,10 @@ async fn a_good_host_has_nothing_to_fix() {
     let report = host.report(OPEN_CONTENT, "").await;
     let text = report.text();
     assert_eq!(report.to_fix(), [""; 0], "{text}");
-    assert!(text.starts_with("configuration: valid\n"), "{text}");
+    // A new Studio has no backup, and that is all it is warned of.
+    let warned = "warning: backup: none is recorded; run `openseat-studio backup create \
+                  <directory>` on this host\nconfiguration: valid\n";
+    assert!(text.starts_with(warned), "{text}");
     for line in [
         "content level: full, content.example.org separate from studio.example.com",
         "not applicable: CHK-ORIG-03",

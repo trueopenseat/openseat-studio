@@ -1,7 +1,7 @@
 //! The installation and its lease. The clock of a lease is the one of the
 //! database, which every server has in common (RECN-02).
 
-use super::migrations::{MIGRATIONS, apply_in, failed, mark_table, own_version};
+use super::migrations::{MIGRATIONS, PROGRAM, apply_in, failed, mark_table, own_version};
 use super::{PostgresStore, db, may_not_create, migrate, now_ms, restore_stands, restoring};
 use crate::model::{Lease, Retention, StoreFacts};
 use crate::repo::{Installation, unavailable};
@@ -60,7 +60,7 @@ impl Installation for PostgresStore {
         Box::pin(async move {
             migrate(self, now).await?;
             self.note_version(self.read_facts().await?.schema_version);
-            Ok(())
+            self.serve_by(PROGRAM, now).await
         })
     }
 
@@ -93,8 +93,8 @@ impl Installation for PostgresStore {
         Box::pin(self.lease_step(async move {
             let found = self.found().await?;
             if !found.schema {
-                if found.restoring {
-                    return Err(restore_stands());
+                if let Some(marker) = &found.restoring {
+                    return Err(restore_stands(marker));
                 }
                 if self.seen.load(Ordering::SeqCst) != 0 {
                     // This process has served a store here. An empty one in
@@ -238,7 +238,7 @@ impl PostgresStore {
             .map_err(db)?;
         if absent && row.is_none() {
             // The mark of a restore came in between. Nothing is made.
-            return Err(restore_stands());
+            return Err(restore_stands("openseat_studio_restoring_*"));
         }
         tx.commit().await.map_err(db)?;
         if absent {

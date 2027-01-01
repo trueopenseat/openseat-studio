@@ -18,9 +18,11 @@
 )]
 
 mod any;
+pub mod backup;
 pub mod model;
 mod postgres;
 pub mod repo;
+pub mod restore;
 mod sqlite;
 mod throttle;
 

@@ -1,5 +1,6 @@
 //! The installation and its lease.
 
+use super::migrations::PROGRAM;
 use super::{SqliteStore, db};
 use crate::model::{Lease, Retention, StoreFacts};
 use crate::repo::Installation;
@@ -18,9 +19,9 @@ impl Installation for SqliteStore {
         Box::pin(self.read_facts())
     }
 
-    /// The open did it: no other process has the file.
-    fn prepare(&self, _now: Timestamp) -> BoxFuture<'_, Result<()>> {
-        Box::pin(std::future::ready(Ok(())))
+    /// The open brought the schema here: no other process has the file.
+    fn prepare(&self, now: Timestamp) -> BoxFuture<'_, Result<()>> {
+        Box::pin(self.serve_by(PROGRAM, now))
     }
 
     fn key_fingerprint(&self) -> BoxFuture<'_, Result<Option<String>>> {

@@ -817,3 +817,518 @@ async fn a_certificate_is_checked_as_the_address_says() {
     let error = PostgresStore::connect(&Address::parse(&wrong).unwrap(), 1).await;
     assert_eq!(error.err().unwrap().code, ErrorCode::StoreUnavailable);
 }
+
+mod restore {
+    use super::*;
+    use crate::backup::{Backup, StoreKind, Target};
+    use crate::restore::{Look, Old, Order, judge, old_store};
+    use crate::{AnyStore, SqliteStore, restore};
+    use openseat_studio_types::config;
+    use openseat_studio_types::time::SystemClock;
+    use std::path::{Path, PathBuf};
+
+    const PEOPLE: &str = "
+        INSERT INTO users (id, name, created_at, row_version) VALUES
+          ('0199aa00-0000-7000-8000-00000000000a', 'ana', 1, 1);
+        INSERT INTO sign_in_sessions (id, id_hash, user_id, method, created_at, auth_time,
+          last_active_at, expires_at, groups, roles) VALUES
+          ('s1', 'h1', '0199aa00-0000-7000-8000-00000000000a', 'local', 1, 1, 1, 9000000000000,
+           '[]', '[]');";
+
+    /// Files of a test, removed at the end.
+    struct Files(PathBuf);
+
+    impl Files {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("studio-pg-{}", uuid::Uuid::now_v7()));
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("source.toml"), "[server]\n").unwrap();
+            Self(dir)
+        }
+
+        async fn config(&self, dir: &Dir) -> config::Store {
+            dir.address().await;
+            let file = self.0.join("url");
+            std::fs::write(&file, dir.with_database(&dir.name)).unwrap();
+            config::Store {
+                path: PathBuf::new(),
+                url_file: Some(file),
+                busy_timeout: openseat_studio_types::units::Duration::secs(5),
+                max_connections: 4,
+                unused: vec![],
+            }
+        }
+
+        async fn back_up(&self, store: AnyStore, name: &str) -> Backup {
+            let target = Target::make(&self.0.join(name)).unwrap();
+            let file = self.0.join("source.toml");
+            let backup = store.back_up(target, &file, vec![], &SystemClock).await;
+            backup.unwrap()
+        }
+    }
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn schemas(store: &PostgresStore) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT nspname::text FROM pg_namespace WHERE starts_with(nspname, 'openseat')
+             ORDER BY 1",
+        )
+        .fetch_all(&store.readers())
+        .await
+        .unwrap()
+    }
+
+    async fn users(store: &PostgresStore) -> Vec<String> {
+        sqlx::query_scalar("SELECT name FROM users ORDER BY name")
+            .fetch_all(&store.readers())
+            .await
+            .unwrap()
+    }
+
+    async fn begin(config: &config::Store) -> Result<Restorer> {
+        let file = config.url_file.as_deref().unwrap();
+        Restorer::begin(&Address::read(file).unwrap()).await
+    }
+
+    /// AT-DEPL-04-2, AT-DEPL-04-3: a dump is one state while others write, and
+    /// comes back with every row and every guard.
+    #[tokio::test]
+    async fn a_dump_comes_back_whole() {
+        let Some(dir) = Dir::ready() else { return };
+        let files = Files::new();
+        let config = files.config(&dir).await;
+        let store = dir.open().await.unwrap();
+        store.seed(PEOPLE).await.unwrap();
+        store.record(vec![event()], NOW).await.unwrap();
+        let writer = store.clone();
+        let writing = tokio::spawn(async move {
+            loop {
+                writer.record(vec![event(), event()], NOW).await.unwrap();
+            }
+        });
+        let any = AnyStore::Postgres(Box::new(store.clone()));
+        let backup = files.back_up(any, "backup").await;
+        writing.abort();
+        let _ = writing.await;
+        let major = store.major().await.unwrap();
+        assert_eq!(backup.manifest.postgres_major, Some(major));
+        assert_eq!(backup.manifest.cluster_globals_included, Some(false));
+        store
+            .seed("UPDATE users SET name = 'renamed'")
+            .await
+            .unwrap();
+
+        judge(&config, &backup).await.unwrap();
+        assert!(old_store(&config).await.unwrap().readable().is_some());
+        let look = Look::at(&config, &backup, &SystemClock).await.unwrap();
+        assert_eq!(look.ended.sign_in_sessions, 1);
+        assert_eq!(look.accounts[0].name, "ana");
+        look.store.close().await;
+        assert_eq!(schemas(&store).await, ["openseat_studio"]);
+
+        // An instance that waits asks through the whole restore, and has the
+        // lease only of the store that is whole.
+        let waits = dir.connect().await;
+        let waiting = tokio::spawn(async move {
+            loop {
+                if let Ok(Some(_)) = waits.take_lease(InstanceId::new(), TTL, NOW).await {
+                    let ended: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM sign_in_sessions WHERE ended_at IS NOT NULL",
+                    )
+                    .fetch_one(&waits.readers())
+                    .await
+                    .unwrap();
+                    waits.close().await;
+                    return ended;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        // It may be first, and then the restore is refused.
+        let mut done = None;
+        let end = Instant::now() + Duration::from_secs(20);
+        while done.is_none() && !waiting.is_finished() && Instant::now() < end {
+            let restorer = begin(&config).await.unwrap();
+            done = restorer
+                .run(&backup, Order::default(), &SystemClock)
+                .await
+                .ok();
+        }
+        match done {
+            Some(done) => {
+                assert_eq!(waiting.await.unwrap(), 1);
+                let kept = done.kept.unwrap().names.remove(0);
+                assert_eq!(schemas(&store).await, ["openseat_studio".to_owned(), kept]);
+            }
+            None => assert_eq!(waiting.await.unwrap(), 0),
+        }
+        store.close().await;
+    }
+
+    /// The same without anybody else, so that each row can be looked at.
+    #[tokio::test]
+    async fn a_dump_takes_the_place_of_the_store() {
+        let Some(dir) = Dir::ready() else { return };
+        let files = Files::new();
+        let config = files.config(&dir).await;
+        let store = dir.open().await.unwrap();
+        store.seed(PEOPLE).await.unwrap();
+        store.record(vec![event(), event()], NOW).await.unwrap();
+        let any = AnyStore::Postgres(Box::new(store.clone()));
+        let backup = files.back_up(any, "backup").await;
+        store
+            .seed("UPDATE users SET name = 'renamed'")
+            .await
+            .unwrap();
+        store.close().await;
+
+        let restorer = begin(&config).await.unwrap();
+        let second = begin(&config).await;
+        assert_eq!(second.err().unwrap().code, ErrorCode::StoreLeaseHeld);
+        let done = restorer.run(&backup, Order::default(), &SystemClock).await;
+        let done = done.unwrap();
+        assert!(done.replaced_was_read);
+        let new = dir.open().await.unwrap();
+        assert_eq!(users(&new).await, ["ana"]);
+        assert_eq!(
+            new.installation_id().await.unwrap(),
+            backup.manifest.installation_id
+        );
+        let (count, last) = new.count_audit_events(Default::default()).await.unwrap();
+        assert_eq!((count, last), (3, 3));
+        let guarded = new.seed("DELETE FROM audit_events").await;
+        assert!(guarded.is_err(), "the guard of the audit log came along");
+        new.seed("SET search_path TO openseat_studio")
+            .await
+            .unwrap();
+        new.close().await;
+
+        // A lease that somebody holds refuses it and changes nothing.
+        let served = dir.connect().await;
+        assert!(take(&served).await.is_some());
+        let restorer = begin(&config).await.unwrap();
+        let error = restorer.run(&backup, Order::default(), &SystemClock).await;
+        assert_eq!(error.unwrap_err().code, ErrorCode::StoreLeaseHeld);
+        assert_eq!(schemas(&served).await.len(), 2);
+        served.close().await;
+    }
+
+    /// AT-DEPL-04-3: a restore that was cut leaves a mark that keeps everybody
+    /// away, and the next one brings the old store back before it judges.
+    #[tokio::test]
+    async fn a_cut_restore_is_undone_by_the_next() {
+        let Some(dir) = Dir::ready() else { return };
+        let files = Files::new();
+        let config = files.config(&dir).await;
+        let store = dir.open().await.unwrap();
+        store.seed(PEOPLE).await.unwrap();
+        let any = AnyStore::Postgres(Box::new(store.clone()));
+        let backup = files.back_up(any, "backup").await;
+        store
+            .seed("UPDATE users SET name = 'renamed'")
+            .await
+            .unwrap();
+
+        let time = "20261224t101530z";
+        let (marker, kept) = (
+            format!("openseat_studio_restoring_{time}"),
+            format!("openseat_studio_before_restore_{time}"),
+        );
+        let mut cut = begin(&config).await.unwrap();
+        let old = cut
+            .set_aside(&marker, &kept, &backup, Order::default())
+            .await
+            .unwrap();
+        assert!(matches!(old, Old::Readable(_)));
+        let dump = std::fs::File::open(backup.snapshot()).unwrap();
+        cut.fill_from_dump(dump).await.unwrap();
+        drop(cut);
+        let address = dir.address().await;
+        for refused in [
+            store.no_restore_stands().await.unwrap_err(),
+            PostgresStore::open_beside(&address).await.err().unwrap(),
+            PostgresStore::open_for_upgrade(&address)
+                .await
+                .err()
+                .unwrap(),
+            PostgresStore::open_for_check(&address).await.err().unwrap(),
+        ] {
+            assert_eq!(refused.code, ErrorCode::StoreUnavailable);
+            assert!(refused.message.contains(&marker), "{}", refused.message);
+        }
+        assert_eq!(super::take(&store).await, None);
+        // The dry run speaks of the store that comes back.
+        assert!(old_store(&config).await.unwrap().readable().is_some());
+
+        // The lock of the one that was cut ends when the server notices.
+        let end = Instant::now() + Duration::from_secs(10);
+        let next = loop {
+            match begin(&config).await {
+                Ok(next) => break next,
+                Err(_) if Instant::now() < end => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(error) => panic!("{error}"),
+            }
+        };
+        assert_eq!(schemas(&store).await, ["openseat_studio"]);
+        assert_eq!(users(&store).await, ["renamed"]);
+        assert!(take(&store).await.is_some());
+        drop(next);
+        store.close().await;
+    }
+
+    /// A mark that no restore of this store has made takes nothing away: not a
+    /// store that is served, and not for a schema that an earlier one kept.
+    #[tokio::test]
+    async fn a_mark_of_nobody_takes_no_store_away() {
+        let Some(dir) = Dir::ready() else { return };
+        let files = Files::new();
+        let config = files.config(&dir).await;
+        let store = dir.open().await.unwrap();
+        store.seed(PEOPLE).await.unwrap();
+        assert!(take(&store).await.is_some());
+        let marker = "openseat_studio_restoring_20270101t000000z";
+        let kept = "openseat_studio_before_restore_20270101t000000z";
+        store
+            .seed("CREATE SCHEMA openseat_studio_restoring_20270101t000000z")
+            .await
+            .unwrap();
+        for there in [
+            &["openseat_studio", marker][..],
+            &["openseat_studio", kept, marker],
+        ] {
+            if there.contains(&kept) {
+                store
+                    .seed("CREATE SCHEMA openseat_studio_before_restore_20270101t000000z")
+                    .await
+                    .unwrap();
+            }
+            for error in [
+                begin(&config).await.err().unwrap(),
+                old_store(&config).await.err().unwrap(),
+            ] {
+                assert_eq!(error.code, ErrorCode::RestoreRefused);
+                assert!(error.message.contains(marker), "{}", error.message);
+            }
+            assert_eq!(schemas(&store).await, there);
+            assert_eq!(users(&store).await, ["ana"]);
+        }
+
+        // Where nothing stands that it could take, the mark goes.
+        store
+            .seed("DROP SCHEMA openseat_studio_before_restore_20270101t000000z")
+            .await
+            .unwrap();
+        store
+            .seed("DROP SCHEMA openseat_studio CASCADE")
+            .await
+            .unwrap();
+        begin(&config).await.unwrap();
+        assert!(schemas(&store).await.is_empty());
+        store.close().await;
+    }
+
+    /// A restore into an empty place that was cut leaves it empty again.
+    #[tokio::test]
+    async fn a_cut_restore_into_an_empty_place_is_undone() {
+        let Some(dir) = Dir::ready() else { return };
+        let files = Files::new();
+        let config = files.config(&dir).await;
+        let store = dir.open().await.unwrap();
+        store.seed(PEOPLE).await.unwrap();
+        let any = AnyStore::Postgres(Box::new(store.clone()));
+        let backup = files.back_up(any, "backup").await;
+        store
+            .seed("DROP SCHEMA openseat_studio CASCADE")
+            .await
+            .unwrap();
+        let (marker, kept) = (
+            "openseat_studio_restoring_20270101t000000z",
+            "openseat_studio_before_restore_20270101t000000z",
+        );
+        let mut cut = begin(&config).await.unwrap();
+        cut.set_aside(marker, kept, &backup, Order::default())
+            .await
+            .unwrap();
+        let dump = std::fs::File::open(backup.snapshot()).unwrap();
+        cut.fill_from_dump(dump).await.unwrap();
+        drop(cut);
+        assert_eq!(schemas(&store).await, ["openseat_studio", marker]);
+        assert!(matches!(old_store(&config).await.unwrap(), Old::Absent));
+        let end = Instant::now() + Duration::from_secs(10);
+        while let Err(error) = begin(&config).await {
+            assert!(Instant::now() < end, "{error}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(schemas(&store).await.is_empty());
+        store.close().await;
+    }
+
+    /// DL-286, OPS-03: what is restored is what the checksum was given for, and
+    /// its manifest says what it is.
+    #[tokio::test]
+    async fn a_backup_that_changed_since_it_was_read_is_not_restored() {
+        let Some(dir) = Dir::ready() else { return };
+        let files = Files::new();
+        let config = files.config(&dir).await;
+        let store = dir.open().await.unwrap();
+        store.seed(PEOPLE).await.unwrap();
+        let any = || AnyStore::Postgres(Box::new(store.clone()));
+        store
+            .seed("UPDATE users SET name = 'mallory'")
+            .await
+            .unwrap();
+        let other = files.back_up(any(), "other").await;
+        store.seed("UPDATE users SET name = 'ana'").await.unwrap();
+        let dump = files.back_up(any(), "dump").await;
+        let lite = sqlite(&files.0.join("studio.db")).await;
+        let file = files.back_up(AnyStore::Sqlite(lite.clone()), "file").await;
+        lite.seed("UPDATE users SET name = 'mallory'")
+            .await
+            .unwrap();
+        let changed = files
+            .back_up(AnyStore::Sqlite(lite.clone()), "changed")
+            .await;
+        lite.close().await;
+
+        let mut foreign = dump.clone();
+        foreign.manifest.installation_id = openseat_studio_types::id::InstallationId::new();
+        let look = Look::at(&config, &foreign, &SystemClock).await;
+        assert_eq!(look.err().unwrap().code, ErrorCode::BackupInvalid);
+
+        std::fs::copy(other.snapshot(), dump.snapshot()).unwrap();
+        std::fs::copy(changed.snapshot(), file.snapshot()).unwrap();
+        // The file comes into an empty place, as it is of another store.
+        for (backup, left) in [(&dump, &["openseat_studio"][..]), (&file, &[])] {
+            if left.is_empty() {
+                store
+                    .seed("DROP SCHEMA openseat_studio CASCADE")
+                    .await
+                    .unwrap();
+            }
+            let restorer = begin(&config).await.unwrap();
+            let done = restorer.run(backup, Order::default(), &SystemClock).await;
+            assert_eq!(done.unwrap_err().code, ErrorCode::BackupInvalid);
+            assert_eq!(schemas(&store).await, left);
+            if !left.is_empty() {
+                assert_eq!(users(&store).await, ["ana"]);
+            }
+        }
+        store.close().await;
+    }
+
+    /// Everything of a table as text, in the order of its first column.
+    async fn text_of(store: &PostgresStore, table: &str) -> String {
+        let sql = format!(
+            "SELECT COALESCE(string_agg(t::text, '|' ORDER BY t::text), '') FROM \"{table}\" t"
+        );
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&store.readers())
+            .await
+            .unwrap()
+    }
+
+    /// AT-DEPL-04-5: a SQLite backup comes into an empty database with every
+    /// row, or with none.
+    #[tokio::test]
+    async fn a_sqlite_backup_grows_into_postgres() {
+        let Some(dir) = Dir::ready() else { return };
+        let files = Files::new();
+        let config = files.config(&dir).await;
+        let file = files.0.join("studio.db");
+        let source = sqlite(&file).await;
+        let any = AnyStore::Sqlite(source.clone());
+        let backup = files.back_up(any, "backup").await;
+        assert_eq!(backup.manifest.store_kind, StoreKind::Sqlite);
+        judge(&config, &backup).await.unwrap();
+        let restorer = begin(&config).await.unwrap();
+        let done = restorer.run(&backup, Order::default(), &SystemClock).await;
+        assert!(done.unwrap().kept.is_none());
+        let store = dir.connect().await;
+        assert_eq!(schemas(&store).await, ["openseat_studio"]);
+        for table in restore::rows::tables(&source.readers()).await.unwrap() {
+            let sql = format!("SELECT COUNT(*) FROM \"{}\"", table.name);
+            let there: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.clone()))
+                .fetch_one(&store.readers())
+                .await
+                .unwrap();
+            let here: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .fetch_one(&source.readers())
+                .await
+                .unwrap();
+            // The restore writes its event and its lease.
+            let own = i64::from(["audit_events", "leases"].contains(&table.name.as_str()));
+            assert_eq!(there, here + own, "{}", table.name);
+        }
+        assert_eq!(text_of(&store, "users").await.matches("ana").count(), 1);
+        let bytes: Vec<u8> = sqlx::query_scalar("SELECT secret_hash FROM agent_credentials")
+            .fetch_one(&store.readers())
+            .await
+            .unwrap();
+        assert_eq!(bytes, [0, 255]);
+        let order: Vec<String> = sqlx::query_scalar("SELECT id FROM session_events ORDER BY rowid")
+            .fetch_all(&store.readers())
+            .await
+            .unwrap();
+        assert_eq!(order, ["z", "a"], "the order of writing");
+        // The server takes it as any other store.
+        let lease = store.take_lease(InstanceId::new(), TTL, NOW).await.unwrap();
+        assert!(lease.is_some());
+        store.prepare(NOW).await.unwrap();
+        store.record(vec![event()], NOW).await.unwrap();
+        store.close().await;
+        source.close().await;
+    }
+
+    /// A row that Postgres cannot hold ends the restore, and nothing is there.
+    #[tokio::test]
+    async fn a_sqlite_backup_that_does_not_fit_leaves_nothing() {
+        let Some(dir) = Dir::ready() else { return };
+        let files = Files::new();
+        let config = files.config(&dir).await;
+        let source = sqlite(&files.0.join("studio.db")).await;
+        source
+            .seed("UPDATE users SET display_name = 'a' || char(0) || 'b'")
+            .await
+            .unwrap();
+        let backup = files
+            .back_up(AnyStore::Sqlite(source.clone()), "backup")
+            .await;
+        source.close().await;
+        let restorer = begin(&config).await.unwrap();
+        let error = restorer.run(&backup, Order::default(), &SystemClock).await;
+        assert_eq!(error.unwrap_err().code, ErrorCode::StoreUnavailable);
+        let store = dir.connect().await;
+        assert!(schemas(&store).await.is_empty());
+        store.close().await;
+    }
+
+    async fn sqlite(file: &Path) -> SqliteStore {
+        let store = SqliteStore::open(file, Duration::from_secs(5), NOW)
+            .await
+            .unwrap();
+        store.seed(PEOPLE).await.unwrap();
+        store
+            .seed(
+                "INSERT INTO sessions (id, owner_id, spec, backend, handle, state, state_reason,
+                   generation, intent, intent_attempts, created_at, state_changed_at, row_version)
+                 VALUES ('p1', '0199aa00-0000-7000-8000-00000000000a', '{}', 'host', 'h',
+                   'stopped', '{}', 1, 'none', 0, 1, 1, 1);
+                 INSERT INTO agent_credentials (id, session_id, generation, kind, secret_hash,
+                   lookup, expires_at) VALUES ('a1', 'p1', 1, 'agent', x'00ff', x'00', 1);
+                 INSERT INTO session_events (id, session_id, at, to_state, reason, actor_kind,
+                   generation) VALUES ('z', 'p1', 1, 'pending', 'queued', 'user', 1),
+                   ('a', 'p1', 1, 'starting', 'queued', 'user', 1);",
+            )
+            .await
+            .unwrap();
+        store.record(vec![event(), event()], NOW).await.unwrap();
+        store
+    }
+}

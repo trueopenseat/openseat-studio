@@ -420,6 +420,25 @@ pub fn offline(status: &OfflineStatus) -> String {
     format!("{list}{problem}\nmeasured {}", status.checked_at)
 }
 
+pub fn backup_status(s: &BackupStatus) -> String {
+    let Some(last) = &s.backup else {
+        return "no backup is recorded".to_owned();
+    };
+    let whole = if last.verified {
+        "yes"
+    } else {
+        "not from this host, or not in time, or its files are not what was recorded"
+    };
+    facts(&[
+        ("state of", last.created_at.to_string()),
+        ("age", format!("{} s", last.age_seconds)),
+        ("store", last.store_kind.clone()),
+        ("schema", last.schema_version.to_string()),
+        ("manifest", last.manifest_checksum.clone()),
+        ("verified", whole.to_owned()),
+    ])
+}
+
 pub fn orphans(list: &OrphanList) -> String {
     let rows: Vec<Vec<String>> = list
         .items

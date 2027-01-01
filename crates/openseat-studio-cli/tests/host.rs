@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 #[path = "host/postgres.rs"]
 mod postgres;
+#[path = "host/upkeep.rs"]
+mod upkeep;
 
 struct Host {
     dir: PathBuf,

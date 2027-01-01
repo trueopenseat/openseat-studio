@@ -54,7 +54,7 @@ pub(super) const KEY_FINGERPRINT: i64 = 4;
 pub(super) const PROGRAM: &str = env!("CARGO_PKG_VERSION");
 
 /// The version of the schema that this program writes.
-pub(super) fn own_version() -> i64 {
+pub(crate) fn own_version() -> i64 {
     MIGRATIONS.last().map_or(0, |m| m.version)
 }
 
@@ -67,7 +67,7 @@ pub(super) fn start_first() -> Error {
 
 /// Whether this program may serve a store that is newer than itself
 /// (DATA-03).
-fn newer_is_served(found: i64, oldest: &str) -> Result<()> {
+pub(crate) fn newer_is_served(found: i64, oldest: &str) -> Result<()> {
     if version(PROGRAM) < version(oldest) {
         return Err(Error::of(ErrorCode::StoreSchemaNewer)
             .with("store_version", found)
@@ -78,7 +78,7 @@ fn newer_is_served(found: i64, oldest: &str) -> Result<()> {
 }
 
 /// `1.2.3` as numbers. A version of another form is the lowest.
-fn version(text: &str) -> (u64, u64, u64) {
+pub(super) fn version(text: &str) -> (u64, u64, u64) {
     let mut parts = text.split(['.', '-', '+']).map(|p| p.parse().unwrap_or(0));
     let mut next = || parts.next().unwrap_or(0);
     (next(), next(), next())
@@ -87,6 +87,16 @@ fn version(text: &str) -> (u64, u64, u64) {
 /// Whether a command beside the server can work on the store as it is
 /// (CLI-06). It never changes the schema.
 pub(super) async fn judge(store: &Migrator) -> Result<()> {
+    judge_as(store, false).await
+}
+
+/// The same for `upgrade prepare`, which meets a store of the release before
+/// (DL-305).
+pub(super) async fn judge_for_upgrade(store: &Migrator) -> Result<()> {
+    judge_as(store, true).await
+}
+
+async fn judge_as(store: &Migrator, older: bool) -> Result<()> {
     let row = sqlx::query("SELECT version, min_binary_version FROM schema_version")
         .fetch_one(&reader(store))
         .await
@@ -94,6 +104,7 @@ pub(super) async fn judge(store: &Migrator) -> Result<()> {
     let found: i64 = row.try_get("version").map_err(db)?;
     let oldest: String = row.try_get("min_binary_version").map_err(db)?;
     match found.cmp(&own_version()) {
+        std::cmp::Ordering::Less if older => Ok(()),
         std::cmp::Ordering::Less => Err(start_first()),
         std::cmp::Ordering::Equal => Ok(()),
         std::cmp::Ordering::Greater => newer_is_served(found, &oldest),

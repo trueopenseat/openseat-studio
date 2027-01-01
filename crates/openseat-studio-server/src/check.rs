@@ -11,7 +11,7 @@ mod extend;
 mod host;
 mod offline;
 mod pam;
-mod report;
+pub(crate) mod report;
 mod runtime;
 mod settings;
 mod shares;

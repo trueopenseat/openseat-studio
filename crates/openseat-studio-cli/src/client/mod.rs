@@ -409,6 +409,13 @@ pub enum SignIns {
     },
 }
 
+/// The part of the command `backup` that reads.
+#[derive(clap::Subcommand)]
+pub enum Backup {
+    /// Show the last backup and whether it is still whole. [backup.status]
+    Status,
+}
+
 /// The part of the command `user` that reads. The other part belongs to the
 /// server host.
 #[derive(clap::Subcommand)]
@@ -653,6 +660,11 @@ pub async fn run(command: Command, options: &Options) -> Result<()> {
 }
 
 /// Runs the part of the command `user` that reads.
+pub async fn backup(command: Backup, options: &Options) -> Result<()> {
+    let Backup::Status = command;
+    list(options, "backup.status", show::backup_status).await
+}
+
 pub async fn user(command: User, options: &Options) -> Result<()> {
     match command {
         User::List {

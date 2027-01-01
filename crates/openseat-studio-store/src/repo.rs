@@ -1,6 +1,7 @@
 //! The repository traits. Every refusal is an [`Error`] with a registered
 //! code; `store.unavailable` is the store's own.
 
+use crate::backup::BackupRecord;
 use crate::model::*;
 use openseat_studio_types::audit::{Actor, AuditEvent, NewAuditEvent};
 use openseat_studio_types::error::{Error, Result};
@@ -63,6 +64,26 @@ repository! {
         /// retention has let go, in small transactions (DATA-06). Gives the
         /// number of rows by table.
         fn clean_up(retention: Retention, now: Timestamp) -> Vec<(String, u64)>;
+    }
+
+    /// What a backup and an upgrade note and ask (OPS-03, OPS-04).
+    trait Upkeep {
+        /// The last backup that was made.
+        fn last_backup() -> Option<BackupRecord>;
+        /// Remembers a backup in the place of the one before.
+        fn record_backup(backup: BackupRecord, events: Events, now: Timestamp) -> ();
+        /// The version of the program that serves the store.
+        fn serving_version() -> String;
+        /// Whether that program can go on with the store once this one has
+        /// brought it to its own version.
+        fn rolls_back() -> bool;
+        /// Lets no session start until the drain is closed. `false` where it
+        /// was open.
+        fn open_drain(events: Events, now: Timestamp) -> bool;
+        /// The reverse. `false` where it was not open.
+        fn close_drain(events: Events, now: Timestamp) -> bool;
+        /// The sessions that have an object or are about to change.
+        fn undrained() -> Vec<Undrained>;
     }
 
     /// The audit log.
@@ -364,6 +385,7 @@ repository! {
 /// The whole store.
 pub trait Store:
     Installation
+    + Upkeep
     + Audit
     + Users
     + HomeCleanups
@@ -380,6 +402,7 @@ pub trait Store:
 
 impl<
     T: Installation
+        + Upkeep
         + Audit
         + Users
         + HomeCleanups

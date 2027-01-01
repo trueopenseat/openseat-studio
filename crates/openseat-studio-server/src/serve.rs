@@ -200,7 +200,11 @@ async fn assemble(
         None => None,
     };
     let made = match &database {
-        Some(database) => database.exists().await.map_err(one)?,
+        // A restore that was cut is finished before anything is judged.
+        Some(database) => {
+            database.no_restore_stands().await.map_err(one)?;
+            database.exists().await.map_err(one)?
+        }
         None => config.store.path.try_exists().unwrap_or(true),
     };
     let keys = keys::open(&config, made).map_err(one)?;
@@ -280,7 +284,7 @@ async fn database(config: &Config, file: &Path) -> Result<PostgresStore> {
 }
 
 /// Makes a directory that only the Studio reads, where there is none.
-fn private_dir(key: &str, dir: &Path) -> Result<()> {
+pub(crate) fn private_dir(key: &str, dir: &Path) -> Result<()> {
     let made = std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -462,7 +466,7 @@ fn refused(key: &str, address: SocketAddr, cause: &std::io::Error) -> Error {
 }
 
 /// Takes the lock on the data directory, which one server uses (DL-058).
-fn lock(dir: &Path) -> Result<std::fs::File> {
+pub(crate) fn lock(dir: &Path) -> Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let unusable = |e: std::io::Error| {
         Error::new(

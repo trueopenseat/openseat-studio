@@ -71,6 +71,8 @@ pub(super) async fn probes(
     out.push(idle_policy(config, &around.catalogue, tells));
     out.push(unused_keys(config, schema(config, around).await));
     out.push(retention(config));
+    let (store, now) = (&around.store, around.clock.now());
+    out.push(crate::backup::probe(config, store, around.uid, now).await);
     out.push(surfaces(&description::document()));
 }
 

@@ -1,8 +1,11 @@
 //! The store of the kind that the configuration names.
 
+use crate::backup::{Backup, StoreKind, Target};
 use crate::{Address, PostgresStore, SqliteStore, Store};
 use openseat_studio_types::config;
 use openseat_studio_types::error::Result;
+use openseat_studio_types::time::Clock;
+use std::path::Path;
 use std::sync::Arc;
 
 /// A store of either kind, for the parts that open and close one. The rest
@@ -42,6 +45,42 @@ impl AnyStore {
                 .await
                 .map(Self::Sqlite),
         }
+    }
+
+    /// The same for `upgrade prepare`, which also takes the store of an older
+    /// release (DL-305).
+    pub async fn open_for_upgrade(config: &config::Store) -> Result<Self> {
+        match &config.url_file {
+            Some(file) => PostgresStore::open_for_upgrade(&Address::read(file)?)
+                .await
+                .map(|store| Self::Postgres(Box::new(store))),
+            None => SqliteStore::open_for_upgrade(&config.path, config.busy_timeout.std())
+                .await
+                .map(Self::Sqlite),
+        }
+    }
+
+    /// Takes a snapshot of the store and makes the backup of it and of the
+    /// configuration file. Nothing is recorded yet.
+    pub async fn back_up(
+        &self,
+        target: Target,
+        configuration: &Path,
+        secret_files: Vec<String>,
+        clock: &dyn Clock,
+    ) -> Result<Backup> {
+        let (kind, snapshot) = match self {
+            Self::Sqlite(store) => {
+                let file = target.snapshot(StoreKind::Sqlite)?;
+                (StoreKind::Sqlite, store.snapshot_into(&file, clock).await?)
+            }
+            Self::Postgres(store) => {
+                let file = target.snapshot(StoreKind::Postgres)?;
+                let snapshot = store.snapshot_into(&file, clock).await?;
+                (StoreKind::Postgres, snapshot)
+            }
+        };
+        target.finish(kind, snapshot, configuration, secret_files)
     }
 
     /// The store for the parts of the program.

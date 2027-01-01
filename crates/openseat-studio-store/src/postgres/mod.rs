@@ -29,20 +29,29 @@ mod installation;
 mod migrations;
 #[path = "../sql/pins.rs"]
 mod pins;
+mod restore;
+#[path = "../sql/restore_rules.rs"]
+mod restore_rules;
 #[path = "../sql/sessions.rs"]
 mod sessions;
 #[path = "../sql/sharing.rs"]
 mod sharing;
 #[path = "../sql/sign_ins.rs"]
 mod sign_ins;
+mod snapshot;
 #[path = "../sql/tokens.rs"]
 mod tokens;
+mod tools;
+#[path = "../sql/upkeep.rs"]
+mod upkeep;
 #[path = "../sql/users.rs"]
 mod users;
 
 use crate::repo::unavailable;
 pub use address::Address;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
+pub use restore::Restorer;
+pub(crate) use restore::{old_store, rows_of_dump};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::{Connection as _, Executor, Row, Transaction};
 use std::collections::HashSet;
@@ -57,7 +66,7 @@ use PostgresStore as Migrator;
 use common::finish;
 #[cfg(test)]
 use migrations::{MIGRATIONS, Migration, migrate_by};
-use migrations::{judge, migrate, start_first};
+use migrations::{judge, judge_for_upgrade, migrate, start_first};
 use sqlx::Postgres as Database;
 use sqlx::postgres::{PgConnection as Connection, PgRow as Record};
 
@@ -105,13 +114,19 @@ macro_rules! now_ms {
 }
 
 /// Whether a restore has not ended (OPS-04). It leaves this mark.
+macro_rules! restore_marker {
+    () => {
+        "(SELECT min(nspname::text) FROM pg_catalog.pg_namespace
+          WHERE starts_with(nspname::text, 'openseat_studio_restoring_'))"
+    };
+}
 macro_rules! restoring {
     () => {
         "EXISTS (SELECT 1 FROM pg_catalog.pg_namespace
                  WHERE starts_with(nspname::text, 'openseat_studio_restoring_'))"
     };
 }
-use {now_ms, restoring};
+use {now_ms, restore_marker, restoring};
 
 /// A failure of the database. Its text can hold values of a row, so only the
 /// log gets it, and not even the log what the address says.
@@ -171,7 +186,8 @@ pub struct PostgresStore {
 /// What stands in the database.
 struct Found {
     schema: bool,
-    restoring: bool,
+    /// The marker of a restore that has not ended.
+    restoring: Option<String>,
     may_create: bool,
 }
 
@@ -195,10 +211,10 @@ impl PostgresStore {
         let store = Self::with(options, 2).await?;
         let judged = async {
             let found = store.found().await?;
-            if found.schema {
+            if let Some(marker) = &found.restoring {
+                Err(restore_stands(marker))
+            } else if found.schema {
                 store.installation().await.map(|_| true)
-            } else if found.restoring {
-                Err(restore_stands())
             } else if found.may_create {
                 Ok(false)
             } else {
@@ -223,12 +239,30 @@ impl PostgresStore {
     /// the schema and takes no lease, so the changes that need one are
     /// refused.
     pub async fn open_beside(address: &Address) -> Result<Self> {
+        Self::open_on_host(address, false).await
+    }
+
+    /// The same for `upgrade prepare`, which also takes the store of an older
+    /// release and leaves its version as it is (DL-305).
+    pub async fn open_for_upgrade(address: &Address) -> Result<Self> {
+        Self::open_on_host(address, true).await
+    }
+
+    async fn open_on_host(address: &Address, older: bool) -> Result<Self> {
         let store = Self::with(address.options.clone(), 2).await?;
         let judged = async {
-            if !store.found().await?.schema {
+            let found = store.found().await?;
+            if let Some(marker) = &found.restoring {
+                return Err(restore_stands(marker));
+            }
+            if !found.schema {
                 return Err(start_first());
             }
-            judge(&store).await
+            if older {
+                judge_for_upgrade(&store).await
+            } else {
+                judge(&store).await
+            }
         };
         match judged.await {
             Ok(()) => Ok(store),
@@ -271,21 +305,29 @@ impl PostgresStore {
         Ok(self.found().await?.schema)
     }
 
+    /// Refuses where a restore has not ended, for a server that starts. One
+    /// that waits goes on waiting: it cannot take the lease (OPS-04).
+    pub async fn no_restore_stands(&self) -> Result<()> {
+        match self.found().await?.restoring {
+            Some(marker) => Err(restore_stands(&marker)),
+            None => Ok(()),
+        }
+    }
+
     async fn found(&self) -> Result<Found> {
         let row = sqlx::query(concat!(
             "SELECT to_regnamespace('openseat_studio') IS NOT NULL AS schema, ",
-            restoring!(),
+            restore_marker!(),
             " AS restoring,
               has_database_privilege(current_database(), 'CREATE') AS may_create"
         ))
         .fetch_one(&self.readers())
         .await
         .map_err(db)?;
-        let is = |name: &str| row.try_get(name).map_err(db);
         Ok(Found {
-            schema: is("schema")?,
-            restoring: is("restoring")?,
-            may_create: is("may_create")?,
+            schema: row.try_get("schema").map_err(db)?,
+            restoring: row.try_get("restoring").map_err(db)?,
+            may_create: row.try_get("may_create").map_err(db)?,
         })
     }
 
@@ -464,10 +506,13 @@ fn wrong_version(number: &str) -> Option<String> {
     })
 }
 
-fn restore_stands() -> Error {
+fn restore_stands(marker: &str) -> Error {
     Error::new(
         ErrorCode::StoreUnavailable,
-        "A restore of this store has not ended. Run it again to its end.",
+        format!(
+            "A restore of this store has not ended: the schema {marker} stands. Run \
+             `openseat-studio restore` again to its end."
+        ),
     )
 }
 

@@ -55,6 +55,28 @@ pub struct StoreFacts {
     pub drain_opened_at: Option<Timestamp>,
 }
 
+/// A session that stands in the way of an upgrade, as `upgrade prepare` lists
+/// it. The words are those of the store, which can be of another release.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[allow(missing_docs)]
+pub struct Undrained {
+    pub session: String,
+    pub owner_id: String,
+    /// The name of the owner, and none where the user was deleted.
+    pub owner: Option<String>,
+    pub backend: String,
+    pub state: String,
+}
+
+impl Undrained {
+    /// Whether it still runs or changes. One that failed only keeps an
+    /// object, which no start and no stop of the server needs.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        ["pending", "starting", "running", "stopping", "deleting"].contains(&self.state.as_str())
+    }
+}
+
 /// A user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]

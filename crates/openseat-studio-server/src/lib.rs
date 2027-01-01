@@ -7,6 +7,7 @@
 
 pub mod agents;
 pub mod api;
+pub mod backup;
 pub mod catalogue;
 pub mod check;
 pub mod health;
@@ -14,8 +15,10 @@ pub mod homes;
 mod keys;
 pub mod lifecycle;
 pub mod listener;
+pub mod restore;
 pub mod script;
 pub mod serve;
+pub mod upgrade;
 pub mod web;
 
 use openseat_studio_auth::{Auth, identity::Accounts};

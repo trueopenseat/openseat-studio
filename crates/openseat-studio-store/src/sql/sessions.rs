@@ -3,6 +3,7 @@
 use super::common::number;
 use super::dialect::session_type_is;
 use super::sign_ins::still_admitted;
+use super::upkeep::not_draining;
 use super::{Connection, Database, Engine, Record, db, finish, idempotency};
 use crate::model::{
     ContentCookie, Extension, Finding, IntentChange, LiveObjects, NewSession, ObjectChange, Page,
@@ -400,6 +401,7 @@ async fn change_in(
         still_admitted(&mut *tx, by, now).await?;
     }
     if resumed {
+        not_draining(&mut *tx).await?;
         // Disabling leaves a stopped session as it is, so its version does
         // not show that the owner was disabled in the meantime.
         let disabled: Option<i64> = sqlx::query_scalar(
@@ -659,6 +661,7 @@ impl Engine {
         if let Some(by) = &by {
             still_admitted(&mut tx, by, now).await?;
         }
+        not_draining(&mut tx).await?;
         if let Some(kept) = kept
             && !idempotency::keep(&mut tx, &kept, now).await?
         {

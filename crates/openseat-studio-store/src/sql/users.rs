@@ -661,35 +661,7 @@ impl Users for Engine {
                     .detail
                     .insert("home_cleanup_deadline".to_owned(), deadline.into());
             }
-            end_access(&mut tx, id, &mut events, now).await?;
-            events.extend(end_sessions_of(&mut tx, id, actor, now).await?);
-            for sql in [
-                "DELETE FROM user_roles WHERE user_id = $1",
-                "DELETE FROM login_identities WHERE user_id = $1",
-                "DELETE FROM identity_pins WHERE user_id = $1",
-                "DELETE FROM flow_steps WHERE user_id = $1",
-                "DELETE FROM device_grants WHERE approver_id = $1",
-                "DELETE FROM idempotency_keys WHERE principal_id = $1",
-                "DELETE FROM users WHERE id = $1",
-            ] {
-                sqlx::query(sql)
-                    .bind(id.to_string())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(db)?;
-            }
-            // Every right of the user to a session host, and every right to a
-            // session of the user.
-            sqlx::query(
-                "UPDATE content_cookies SET revoked_at = $1, revoked_cause = 'user_deleted'
-                 WHERE revoked_at IS NULL AND (user_id = $2
-                     OR session_id IN (SELECT id FROM sessions WHERE owner_id = $2))",
-            )
-            .bind(now.millis())
-            .bind(id.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+            erase(&mut tx, id, actor, &mut events, now).await?;
             if user.administrator && user.disabled_at.is_none() {
                 keep_an_administrator(&mut tx).await?;
             }
@@ -753,6 +725,47 @@ async fn raise_version(tx: &mut Tx, id: UserId) -> Result<()> {
         .await
         .map(drop)
         .map_err(db)
+}
+
+/// Removes a user with everything that the user could come back with
+/// (DATA-05). The caller writes the tombstone.
+pub(super) async fn erase(
+    tx: &mut Connection,
+    id: UserId,
+    actor: Actor,
+    events: &mut Events,
+    now: Timestamp,
+) -> Result<()> {
+    end_access(tx, id, events, now).await?;
+    events.extend(end_sessions_of(tx, id, actor, now).await?);
+    for sql in [
+        "DELETE FROM user_roles WHERE user_id = $1",
+        "DELETE FROM login_identities WHERE user_id = $1",
+        "DELETE FROM identity_pins WHERE user_id = $1",
+        "DELETE FROM flow_steps WHERE user_id = $1",
+        "DELETE FROM device_grants WHERE approver_id = $1",
+        "DELETE FROM idempotency_keys WHERE principal_id = $1",
+        "DELETE FROM users WHERE id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+    }
+    // Every right of the user to a session host, and every right to a
+    // session of the user.
+    sqlx::query(
+        "UPDATE content_cookies SET revoked_at = $1, revoked_cause = 'user_deleted'
+         WHERE revoked_at IS NULL AND (user_id = $2
+             OR session_id IN (SELECT id FROM sessions WHERE owner_id = $2))",
+    )
+    .bind(now.millis())
+    .bind(id.to_string())
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    Ok(())
 }
 
 /// What stays of a user who is deleted, with one cleanup entry for each
@@ -841,7 +854,7 @@ async fn tombstone(
     })
 }
 
-async fn add_tombstone(tx: &mut Connection, new: &DeletedUser) -> Result<()> {
+pub(super) async fn add_tombstone(tx: &mut Connection, new: &DeletedUser) -> Result<()> {
     let actor_kind = match new.deleting_actor.kind {
         ActorKind::Anonymous => "anonymous",
         ActorKind::Policy => "policy",

@@ -19,6 +19,11 @@ const AHEAD: &[&str] = &[
     "policy.get",
     "policy.explain",
     "offline.status",
+    "backup.status",
+    "backup.create",
+    "restore.dry_run",
+    "restore.apply",
+    "upgrade.prepare",
 ];
 
 /// An HTTP method.

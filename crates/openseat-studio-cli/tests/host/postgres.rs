@@ -7,14 +7,14 @@ use database::Database;
 use std::os::unix::fs::PermissionsExt;
 
 #[path = "database.rs"]
-mod database;
+pub mod database;
 
 /// The shortest life of a lease, so that a crash is noticed soon.
 const SHORT: &str = "[lifecycle]\nlease_ttl = \"6s\"\n";
 
 impl Database {
     /// A host of a server that keeps its state here.
-    fn host(&self, more: &str) -> Host {
+    pub fn host(&self, more: &str) -> Host {
         let mut host = Host::new();
         let file = host.dir.join("store-url");
         write_secret(&file, &self.url());

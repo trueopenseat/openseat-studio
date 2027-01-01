@@ -33,6 +33,20 @@ enum Command {
     /// Work with users.
     #[command(subcommand)]
     User(User),
+    /// Keep the state of the Studio.
+    #[command(subcommand)]
+    Backup(Backup),
+}
+
+/// The same as `user`: the status is read from the server, and a backup is
+/// made on its host.
+#[derive(clap::Subcommand)]
+enum Backup {
+    #[command(flatten)]
+    Client(client::Backup),
+    #[cfg(feature = "server")]
+    #[command(flatten)]
+    Host(host::Backup),
 }
 
 /// `user` is one command of two kinds: what reads asks the server, and what
@@ -73,6 +87,12 @@ async fn run(args: Args) -> Result<()> {
             of_this_host(options);
             host::user(command, options.json()).await
         }
+        #[cfg(feature = "server")]
+        Command::Backup(Backup::Host(command)) => {
+            of_this_host(options);
+            host::backup(command, options.json()).await
+        }
+        Command::Backup(Backup::Client(command)) => client::backup(command, options).await,
         Command::User(User::Client(command)) => client::user(command, options).await,
         Command::Client(command) => client::run(command, options).await,
     }
@@ -141,9 +161,8 @@ mod tests {
                 .rsplit_once('[')
                 .map(|(_, id)| id.trim_end_matches(']'));
             match id {
-                Some(id) => {
-                    found.insert(id.to_owned());
-                }
+                // One command can be two operations.
+                Some(ids) => found.extend(ids.split(", ").map(str::to_owned)),
                 // A command that is no operation: the server itself, and the
                 // children that look an account up and run a script.
                 None => assert!(
@@ -164,7 +183,15 @@ mod tests {
         let host_only = |id: &str| {
             let reads = ["user.list", "user.get"];
             id.starts_with("user.") && !reads.contains(&id)
-                || ["reconcile.dry_run", "check.run"].contains(&id)
+                || [
+                    "reconcile.dry_run",
+                    "check.run",
+                    "backup.create",
+                    "restore.dry_run",
+                    "restore.apply",
+                    "upgrade.prepare",
+                ]
+                .contains(&id)
         };
         let expected: BTreeSet<String> = ops::current()
             .map(|o| o.id)

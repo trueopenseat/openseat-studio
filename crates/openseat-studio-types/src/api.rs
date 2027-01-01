@@ -740,6 +740,28 @@ pub struct StoreStatus {
     pub max_connections_used: bool,
 }
 
+/// The answer of `backup.status`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct BackupStatus {
+    /// None where no backup was recorded, which is no backup of age zero.
+    pub backup: Option<LastBackup>,
+}
+
+/// The last backup, without the place that it lies in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct LastBackup {
+    pub created_at: Timestamp,
+    pub store_kind: String,
+    pub schema_version: i64,
+    pub manifest_checksum: String,
+    pub age_seconds: u64,
+    /// Whether this host can read it in some seconds and it is still what was
+    /// recorded.
+    pub verified: bool,
+}
+
 /// The answer of `orphan.list`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(missing_docs)]

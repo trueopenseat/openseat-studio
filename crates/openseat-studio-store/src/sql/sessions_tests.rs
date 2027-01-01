@@ -988,3 +988,81 @@ async fn a_row_from_before_the_start_marks_gets_one_once() {
     }
     store.close().await;
 }
+
+/// AT-DEPL-04-4: while the Studio is drained nothing starts and nothing
+/// resumes, and what runs goes on. The drain is over once a program of another
+/// version serves the store.
+#[tokio::test]
+async fn a_drain_lets_nothing_start_until_another_version_serves() {
+    use crate::repo::{Audit, Upkeep};
+    let Some(dir) = Dir::ready() else { return };
+    let store = leased(&dir).await;
+    let owner = UserId::new();
+    let running = created(&store, owner).await;
+    let system = LifecycleActor::System;
+    let running = go(
+        &store,
+        &running,
+        Transition::T2,
+        Reason::CreatingSession,
+        system,
+    )
+    .await;
+    let running = go(
+        &store,
+        &running,
+        Transition::T4,
+        Reason::Ready,
+        LifecycleActor::Agent,
+    )
+    .await;
+    assert!(store.open_drain(vec![], NOW).await.unwrap());
+    assert!(!store.open_drain(vec![], NOW).await.unwrap(), "it was open");
+    assert_eq!(store.facts().await.unwrap().drain_opened_at, Some(NOW));
+
+    let refused = store.create_session(new_session(owner, None), vec![], NOW);
+    assert_eq!(refused.await.unwrap_err().code, ErrorCode::SessionDraining);
+    let left = store.undrained().await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].session, running.id.to_string());
+    assert!(left[0].is_busy());
+
+    let owner_asks = LifecycleActor::User;
+    let stopping = go(
+        &store,
+        &running,
+        Transition::T6,
+        Reason::StopRequestedByUser,
+        owner_asks,
+    );
+    let stopping = stopping.await;
+    let stopped = go(&store, &stopping, Transition::T8, Reason::Stopped, system).await;
+    assert!(store.undrained().await.unwrap().is_empty());
+    let step = Step::Transition(Transition::T15, reason(Reason::CreatingSession));
+    let resume = change(&stopped, step, person(owner));
+    let refused = store.change_session(resume.clone(), vec![], NOW).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::SessionDraining);
+
+    // The program that served it before starts again: the drain stays.
+    let before = store.serving_version().await.unwrap();
+    store.serve_by(&before, NOW).await.unwrap();
+    assert!(store.facts().await.unwrap().drain_opened_at.is_some());
+    store.serve_by("99.0.0", NOW).await.unwrap();
+    assert_eq!(store.serving_version().await.unwrap(), "99.0.0");
+    assert_eq!(store.facts().await.unwrap().drain_opened_at, None);
+    let resumed = store.change_session(resume, vec![], NOW).await.unwrap();
+    assert!(resumed.is_some());
+    // An upgrade without a drain says nothing of one.
+    store.serve_by("99.0.1", NOW).await.unwrap();
+    let filter = crate::model::AuditFilter::default();
+    let page = Page {
+        after: None,
+        limit: 10,
+    };
+    let events = store.audit_events(filter, page).await.unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, AuditKind::UpgradePrepared);
+    assert_eq!(events[0].reason.as_deref(), Some("drain_closed"));
+    assert_eq!(events[0].actor, Actor::SYSTEM);
+    store.close().await;
+}
