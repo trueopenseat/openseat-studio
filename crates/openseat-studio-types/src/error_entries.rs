@@ -154,7 +154,7 @@ const fn text(code: ErrorCode) -> Text {
         C::AuthReauthRequired => Text(
             "The action needs a sign-in of the last five minutes, in a browser.",
             "Sign in again and repeat the action.",
-            "Nothing. A token can never do this.",
+            "If a new sign-in does not help, look whether the sign-in provider says when a person signed in (`auth_time`). Where it does not, give the administrators a password of the Studio as well. A token can never do this.",
             "Yes, after a new sign-in."),
         C::AuthSamlRefused => Text(
             "Check whether the page was reloaded or was open for long, and whether the clocks of both servers are right.",
@@ -442,10 +442,10 @@ const fn text(code: ErrorCode) -> Text {
             "Stop the other program or change `server.listen`, and run `openseat-studio check`.",
             "Yes, once the address is free."),
         C::OfflineArtefactMissing => Text(
-            "Check which file the message names, and whether the mirror was filled for this release.",
-            NOTHING_FOR_USERS,
-            "Copy the file into the mirror with the digest that the message names, and run `openseat-studio check`.",
-            "Yes, once the file is in the mirror."),
+            "Check whether a mirror of the site has what the message names, by that digest, and whether the list of the operator names it.",
+            "Choose another preset, or tell your administrator what the message names.",
+            "Put it into the mirror by its digest. Name it in `/etc/openseat-studio/artefacts.toml` with `[[artefacts]]` and below it `kind = \"image\"` or `\"extension\"`, `artefact = \"registry.example.org/name\"` or `\"publisher.name@1.2.3\"`, and `digest = \"sha256:...\"`. Then run `openseat-studio check`.",
+            "Yes, once it is in the mirror and in the list."),
         C::PamdBadRequest => Text(
             "Check that the server and the sign-in service come from the same release.",
             "Tell your administrator the request id.",
@@ -815,5 +815,18 @@ mod tests {
         let internal = ErrorCode::InternalUnexpected.entry();
         assert!(internal.likely_cause.contains("request id"));
         assert!(internal.user_action.contains("request id"));
+    }
+
+    /// OPS-06: what the operator has to write, and where, stands in the entry.
+    #[test]
+    fn a_missing_artefact_is_repaired_from_its_entry() {
+        let entry = ErrorCode::OfflineArtefactMissing.entry().operator_action;
+        for word in [
+            "/etc/openseat-studio/artefacts.toml",
+            "[[artefacts]]",
+            "digest",
+        ] {
+            assert!(entry.contains(word), "{word}: {entry}");
+        }
     }
 }

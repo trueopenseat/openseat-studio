@@ -5,6 +5,7 @@
 //! same process as its person, and a form becomes a request to that API, so
 //! the pages decide nothing that the API decides.
 
+mod admin;
 mod assets;
 mod forms;
 mod html;
@@ -15,6 +16,7 @@ mod ports;
 mod provider;
 mod proxied;
 mod refusals;
+mod saml;
 mod sessions;
 mod shared;
 mod sign_in;
@@ -30,7 +32,7 @@ pub use visit::set_session_cookie;
 
 use crate::App;
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -71,7 +73,10 @@ pub fn site(app: App, api: Router) -> Router {
         )
         .route("/auth/oidc/start", get(provider::start))
         .route("/auth/oidc/callback", get(provider::callback))
-        .route("/auth/sign-out", post(sign_in::sign_out));
+        .route("/auth/saml/start", get(saml::off))
+        .route("/auth/saml/acs", post(saml::off))
+        .route("/auth/sign-out", post(sign_in::sign_out))
+        .merge(admin::routes());
     if device_flow {
         router = router
             .route(
@@ -140,6 +145,9 @@ fn policy(config: &Config) -> HeaderValue {
 /// the answers of the API have too; they stand here as well, so that a page
 /// is never without them.
 async fn protect(State(site): State<Site>, request: Request, next: Next) -> Response {
+    if let Some(page) = request.extensions().get::<MatchedPath>() {
+        crate::telemetry::route(page.as_str());
+    }
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     let html = headers

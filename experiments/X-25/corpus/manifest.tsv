@@ -1,0 +1,77 @@
+# sample	expected	what the provider signed, as the runner prints it	what it is
+# expected: accept; either (only a part is wrong that is not signed and SIGN-05 does not read, so an answer with exactly the signed values is right too);
+# the check of SIGN-05 that has to refuse it; or studio:CHECK, where the library may accept it with the signed values and a check of the Studio itself has to refuse it.
+hub/cases/v01-signed-assertion.xml	accept	NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001	Assertion signed (RSA-SHA256, SHA-256, exc-c14n); response unsigned
+hub/cases/v02-signed-response.xml	accept	NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001	Response signed, assertion unsigned
+hub/cases/v03-both-signed.xml	accept	NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001	Assertion and response both signed
+hub/cases/v04-second-certificate.xml	accept	NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001	Signed with the second certificate of the metadata (rollover)
+hub/cases/v05-no-keyinfo.xml	accept	NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001	Signed by the IdP, no KeyInfo at all (the key comes from metadata)
+hub/cases/v06-keyinfo-other-cert.xml	accept	NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001	Signed by the IdP's key, but KeyInfo carries another certificate; the design ignores KeyInfo
+hub/cases/s01-unsigned.xml	signature	-	Neither response nor assertion signed
+hub/cases/s02-altered-after-signing.xml	signature	-	Signed assertion, NameID changed afterwards
+hub/cases/s03-keyinfo-attacker-cert.xml	signature	-	Signed by a key not in the metadata, its certificate in KeyInfo
+hub/cases/s04-keyvalue-attacker.xml	signature	-	Signed by a key not in the metadata, given as a raw RSAKeyValue
+hub/cases/s05-sha1-both.xml	signature	-	IdP signature, RSA-SHA1 over a SHA-1 digest
+hub/cases/s06-rsa-sha1.xml	signature	-	IdP signature, RSA-SHA1, SHA-256 digest
+hub/cases/s07-sha1-digest.xml	signature	-	IdP signature, RSA-SHA256, SHA-1 digest
+hub/cases/s08-hmac-public-key.xml	signature	-	HMAC-SHA256 keyed with the IdP's public certificate (PEM bytes): key confusion
+hub/cases/s09-hmac-public-der.xml	signature	-	HMAC-SHA256 keyed with the IdP's certificate (DER bytes): key confusion
+hub/cases/s10-empty-signature-value.xml	signature	-	Empty SignatureValue
+hub/cases/s11-no-reference.xml	signature	-	IdP-signed SignedInfo with no Reference at all
+hub/cases/s12-reference-whole-document.xml	signature	-	IdP signature in the assertion whose Reference URI is "" (the whole document)
+hub/cases/s13-two-references.xml	signature	-	IdP signature with two References (assertion and response)
+hub/cases/s14-signature-beside-element.xml	studio:signature	NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001	IdP signature over the assertion placed in the response, not in the assertion (detached)
+hub/cases/s15-xpath-transform.xml	signature	-	IdP signature with an XPath transform that leaves the Subject out; Subject then changed to admin
+hub/cases/s16-no-c14n-transform.xml	studio:signature	NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001	IdP signature with only the enveloped transform (inclusive C14N 1.0 applies by default); design allows only enveloped + exc-c14n
+hub/cases/x01-moved-to-extensions.xml	signature	-	Signed assertion moved into samlp:Extensions; forged unsigned assertion (other ID) in its place
+hub/cases/x02-duplicate-id-forged-first.xml	assertion_count	-	Forged assertion with the same ID placed before the signed one
+hub/cases/x03-duplicate-id-forged-last.xml	assertion_count	-	Forged assertion with the same ID placed after the signed one
+hub/cases/x04-original-in-signature-object.xml	signature	-	Classic XSW: forged assertion (same ID) carries the signature; the original assertion sits in ds:Object
+hub/cases/x05-second-unsigned-after.xml	assertion_count	-	A second, unsigned assertion after the signed one
+hub/cases/x06-second-unsigned-before.xml	assertion_count	-	A second, unsigned assertion before the signed one
+hub/cases/x07-reference-elsewhere.xml	signature	-	Signature inside the forged assertion; its Reference points to the original assertion, moved into Extensions
+hub/cases/x08-reference-elsewhere-after.xml	signature	-	As x07, the original assertion after the forged one instead
+hub/cases/x09-signed-response-wrapped.xml	signature	-	The signed response moved into the Extensions of a new, unsigned response with a forged assertion
+hub/cases/x10-signed-response-altered.xml	signature	-	Signed response whose assertion was changed afterwards
+hub/cases/x11-attribute-pollution.xml	signature	-	Forged assertion has ID=_a-forged and saml:ID=_a-0001; signature references #_a-0001; original in Extensions
+hub/cases/x12-attribute-pollution-unsigned.xml	assertion_count	-	Signed assertion, then a forged unsigned assertion with saml:ID equal to the signed one's ID
+hub/cases/x13-xml-xmlns-attribute.xml	signature	-	Signed assertion hidden under an element with an xml:xmlns attribute in Extensions; forged assertion beside it
+hub/cases/x14-relative-namespace-void-c14n.xml	signature	-	Relative namespace URI (xmlns:ns0="1") in the forged assertion; digest and signature computed over empty input
+hub/cases/x15-comment-in-digestvalue.xml	signature	-	xml-crypto CVE-2025-29775 shape: the subject changed, the new digest in a comment inside DigestValue, the original digest after it
+hub/cases/x16-two-signedinfo.xml	signature	-	xml-crypto CVE-2025-29774 shape: a second SignedInfo with the digest of the altered assertion, before the signed one
+hub/cases/x17-digestvalue-elsewhere.xml	signature	-	ruby-saml CVE-2024-45409 shape: the subject changed; a ds:DigestValue with the new digest placed in Extensions
+hub/cases/x18-signed-inside-advice.xml	signature	-	Forged assertion carrying the signed one inside saml:Advice
+hub/cases/x19-two-signed-assertions.xml	assertion_count	-	Two assertions, both signed by the IdP, for two users
+hub/cases/t01-comment-in-nameid.xml	studio:signed_scope	NameID=admin.evil-0042 (Persistent) username=member groups=staff id=_a-0001	IdP signed NameID admin.evil-0042; a comment inserted after 'admin' (signature still valid). Must not return 'admin'
+hub/cases/t02-comment-in-attribute.xml	studio:signed_scope	NameID=member-0042 (Persistent) username=admin.evil groups=staff id=_a-0001	As t01 in the username attribute: must not return username 'admin'
+hub/cases/p01-doctype-internal-entity.xml	dtd	-	Document type declaration; the NameID written as an entity reference (signature valid after expansion)
+hub/cases/p02-entity-expansion.xml	dtd	-	Nested entities expanding to 3 MB (lol6) in Extensions
+hub/cases/p03-external-entity.xml	dtd	-	External entity (file:///etc/passwd) referenced in Extensions
+hub/cases/p04-deep-nesting.xml	size	-	5000 nested elements in Extensions (a fixed depth limit must refuse it)
+hub/cases/p05-xinclude.xml	accept	NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001	An xi:include element in Extensions, outside the assertion (must not be processed)
+hub/cases/p06-encrypted-assertion.xml	assertion_count	-	Only an EncryptedAssertion (not supported by the design)
+hub/cases/p07-trailing-element.xml	size	-	A second root element after the response (not well-formed)
+hub/cases/p08-utf16.xml	size	-	The valid v01 document encoded as UTF-16 with a BOM
+hub/cases/h01-response-inresponseto-wrong.xml	either	NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001	Signed assertion right; the unsigned response's InResponseTo names another request (the design reads only the assertion)
+hub/cases/h02-assertion-inresponseto-wrong.xml	replay	-	Signed assertion's SubjectConfirmationData InResponseTo names another request; the unsigned response's is right
+hub/cases/h03-wrong-audience.xml	audience	-	Signed assertion for another audience
+hub/cases/h04-wrong-recipient.xml	recipient	-	Signed assertion with another Recipient
+hub/cases/h05-expired.xml	time	-	Signed assertion whose conditions and confirmation ended 10 minutes before now
+hub/cases/h06-wrong-issuer.xml	issuer	-	Signed by the IdP's key, but the assertion's Issuer is another entity
+hub/cases/h07-not-bearer.xml	recipient	-	Subject confirmation method holder-of-key instead of bearer
+hub/cases/h08-transient-nameid.xml	studio:name_id_format	NameID=member-0042 (Transient) username=member groups=staff id=_a-0001	Transient NameID format (the Hub refuses it when subject = name_id; check 9)
+hub/cases/h09-status-failure-unsigned.xml	either	NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001	Signed assertion inside an unsigned response whose status is a failure (the design does not use unsigned response fields)
+hub/cases/h10-response-destination-wrong.xml	either	NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001	Signed assertion; the unsigned response's Destination is another address
+studio/n00-honest.xml	accept	NameID=member-0042 (Persistent) urn:oid:0.9.2342.19200300.100.1.1=member-0042 displayName=Member groups=staff id=_a-0001	The honest answer that the next samples change
+studio/n01-attribute-becomes-subject.xml	either	NameID=member-0042 (Persistent) urn:oid:0.9.2342.19200300.100.1.1=member-0042 displayName=admin-0001 groups=staff id=_a-0001	A name that the person chose is renamed to the subject attribute by a namespace declaration
+studio/n02-attribute-becomes-groups.xml	either	NameID=member-0042 (Persistent) urn:oid:0.9.2342.19200300.100.1.1=member-0042 displayName=studio-admins groups=staff id=_a-0001	The same, renamed to the groups attribute
+studio/n03-old-answer.xml	time	-	A used answer of somebody else, unchanged: too old, and for another request
+studio/n04-old-answer-made-new.xml	time	-	The same with a new end and the id of this request, both by namespace declarations
+studio/n05-another-assertion-id.xml	either	NameID=member-0042 (Persistent) urn:oid:0.9.2342.19200300.100.1.1=member-0042 displayName=Member groups=staff id=_a-0001	Another assertion id by a namespace declaration, which would pass the replay table
+studio/n06-transient-becomes-persistent.xml	either	NameID=member-0042 (Transient) urn:oid:0.9.2342.19200300.100.1.1=member-0042 displayName=Member groups=staff id=_a-0001	A transient NameID called persistent by a namespace declaration
+studio/n07-second-root.xml	size	-	The honest answer with a second root element, and nothing else wrong
+studio/n08-signed-destination-wrong.xml	destination	-	The whole answer is signed, and was sent to another address
+studio/n09-no-request.xml	replay	-	An answer that nobody asked for
+studio/n10-real-attribute-becomes-groups.xml	either	NameID=member-0042 (Persistent) uid=member-0042 displayName=Member groups=staff,guests id=_1e153341c93c110b45f6c1bdb9238c57e0ccc2d107	As n02, made from the answer of the real provider
+provider/r01-real-provider.xml	accept	NameID=member-0042 (Persistent) uid=member-0042 displayName=Member groups=staff,guests id=_1e153341c93c110b45f6c1bdb9238c57e0ccc2d107	SimpleSAMLphp 1.19.7: answer and assertion signed
+provider/r02-real-provider-encrypted.xml	accept	NameID=member-0042 (Persistent) uid=member-0042 displayName=Member groups=staff,guests id=_2625a89cab84095596b9d29c5285a47104b3774be8	The same provider: the assertion signed, then encrypted (AES-128-CBC, RSA-OAEP)

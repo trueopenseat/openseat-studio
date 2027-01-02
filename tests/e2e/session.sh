@@ -17,8 +17,9 @@
 #   containers-host.sh, which has to have run. An image with the products and
 #   JupyterLab is made from it. AT-LNCH-04-1, -04-7, AT-IDEN-05-1, -05-3 and
 #   AT-PRXY-04-2.
-#   With KEEP=yes the server and the persons stay, for a browser. SLOW=yes is
-#   for a machine that is emulated.
+#   With KEEP=yes the server, the persons and their sessions stay, for a
+#   browser, and with KEEP=persons all but the sessions. SLOW=yes is for a
+#   machine that is emulated.
 . "$(dirname "$0")/lib.sh"
 
 [ "${OPENSEAT_STUDIO_CHANGE_THIS_HOST:-}" = yes ] ||
@@ -73,8 +74,8 @@ fi
 if [ -n "$from" ]; then
     :
 elif [ -d "$products/julia-env" ]; then
-    # Its packages are below it, so it stays where it is.
-    ln -sf "$products/julia-env/bin/julia" /usr/local/bin/julia
+    # Its packages are below it, so it stays where it is. It can be a link.
+    ln -sf "$(realpath "$products/julia-env")/bin/julia" /usr/local/bin/julia
 else
     rm -f /usr/local/bin/julia
     install -m 755 "$here/julia" /usr/local/bin/julia
@@ -136,6 +137,18 @@ chown $account $tls/studio.key $tls/content.key
 chmod 600 $tls/*.key
 
 step "the configuration"
+if [ -n "$from" ]; then
+    # A session starts from an image by its digest, and only from a listed one.
+    digest=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+        -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+        "http://${base%%/*}/v2/studio-test-products/manifests/1" |
+        tr -d '\r' | sed -n 's/^docker-content-digest: //Ip')
+    has "the digest of the image" sha256: "$digest"
+    base=${base%:*}
+    printf '[[artefacts]]\nkind = "image"\nartefact = "%s"\ndigest = "%s"\n' "$base" "$digest" \
+        >/etc/openseat-studio/artefacts.toml
+    base=$base@$digest
+fi
 cat >$config <<TOML
 [server]
 host = "studio.example.com"
@@ -261,7 +274,7 @@ if [ -z "$from" ]; then
         fail "the ports"
     fi
 fi
-[ "${KEEP:-}" != yes ] || exit 0
+[ -z "${KEEP:-}" ] || exit 0
 
 # homes.sh has the removal itself. Here the account of the home comes from a
 # session that ran.

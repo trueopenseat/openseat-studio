@@ -73,6 +73,21 @@ jobs:
           OPENSEAT_SKIP_BROWSER_TESTS: "1"
         run: cargo test --workspace --locked
 
+  # Forged SAML answers against the library (SIGN-05). It is outside the
+  # workspace, because the workspace does not use the library yet.
+  saml:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: saml
+          workspaces: experiments/X-25
+      - name: The judge of the samples
+        run: cargo test --locked --manifest-path experiments/X-25/Cargo.toml
+      - name: The samples
+        run: experiments/X-25/run.sh
+
   # The store and several servers on it, on the oldest and the newest version
   # of Postgres that is supported, and on every one once a week and by hand.
   # Without a server these tests are skipped, so here a missing one is a
@@ -104,8 +119,12 @@ jobs:
           OPENSEAT_TEST_POSTGRES_URL: postgres://postgres:throwaway@localhost:5432/postgres
           OPENSEAT_TEST_POSTGRES_REQUIRED: "1"
         run: |
+          # A backup needs pg_dump of the version of the database; the runner has 16 only.
+          sudo apt-get update -q && sudo apt-get install -y -q libpam0g-dev postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -q postgresql-client-${{ matrix.version }}
           cargo test -p openseat-studio-store --locked
-          sudo apt-get update -q && sudo apt-get install -y -q libpam0g-dev
+          cargo test -p openseat-studio-server --locked --lib -- lifecycle::tests::database::
           cargo test -p openseat-studio-cli --locked --test host -- postgres::
           cargo test -p openseat-studio-cli --locked --test several
       # The images have no TLS. This starts a server of the distribution that

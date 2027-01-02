@@ -52,7 +52,31 @@ pub struct StoreFacts {
     pub binary_schema_version: i64,
     pub min_binary_version: String,
     pub lease: Option<Lease>,
+    /// Whether that lease is the one that this store took last.
+    pub lease_is_own: bool,
     pub drain_opened_at: Option<Timestamp>,
+}
+
+/// A session that stands in the way of an upgrade, as `upgrade prepare` lists
+/// it. The words are those of the store, which can be of another release.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[allow(missing_docs)]
+pub struct Undrained {
+    pub session: String,
+    pub owner_id: String,
+    /// The name of the owner, and none where the user was deleted.
+    pub owner: Option<String>,
+    pub backend: String,
+    pub state: String,
+}
+
+impl Undrained {
+    /// Whether it still runs or changes. One that failed only keeps an
+    /// object, which no start and no stop of the server needs.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        ["pending", "starting", "running", "stopping", "deleting"].contains(&self.state.as_str())
+    }
 }
 
 /// A user.
@@ -267,7 +291,7 @@ pub enum SignedInWith {
     #[allow(missing_docs)]
     External {
         account_key: String,
-        posix_name: Option<KeptName>,
+        posix_names: Vec<KeptName>,
         proposed_uid: Option<u32>,
         proposed_gid: Option<u32>,
     },

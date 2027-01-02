@@ -3,6 +3,7 @@
 use super::common::number;
 use super::dialect::session_type_is;
 use super::sign_ins::still_admitted;
+use super::upkeep::not_draining;
 use super::{Connection, Database, Engine, Record, db, finish, idempotency};
 use crate::model::{
     ContentCookie, Extension, Finding, IntentChange, LiveObjects, NewSession, ObjectChange, Page,
@@ -400,6 +401,7 @@ async fn change_in(
         still_admitted(&mut *tx, by, now).await?;
     }
     if resumed {
+        not_draining(&mut *tx).await?;
         // Disabling leaves a stopped session as it is, so its version does
         // not show that the owner was disabled in the meantime.
         let disabled: Option<i64> = sqlx::query_scalar(
@@ -659,6 +661,7 @@ impl Engine {
         if let Some(by) = &by {
             still_admitted(&mut tx, by, now).await?;
         }
+        not_draining(&mut tx).await?;
         if let Some(kept) = kept
             && !idempotency::keep(&mut tx, &kept, now).await?
         {
@@ -849,6 +852,34 @@ impl Sessions for Engine {
         page: Page<SessionId>,
     ) -> BoxFuture<'_, Result<Vec<Session>>> {
         Box::pin(self.list_sessions(filter, page))
+    }
+    fn session_counts(&self) -> BoxFuture<'_, Result<Vec<(String, SessionState, u64)>>> {
+        Box::pin(async move {
+            let rows: Vec<(String, String, i64)> = sqlx::query_as(
+                "SELECT backend, state, count(*) FROM sessions GROUP BY backend, state",
+            )
+            .fetch_all(&self.readers())
+            .await
+            .map_err(db)?;
+            let mut counts = Vec::new();
+            for (backend, word, count) in rows {
+                let Some(state) = SessionState::from_word(&word) else {
+                    let mut told = self
+                        .unreadable
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if told.insert(format!("state {word}")) {
+                        tracing::error!(
+                            state = word,
+                            "sessions of an unknown state are not counted"
+                        );
+                    }
+                    continue;
+                };
+                counts.push((backend, state, u64::try_from(count).map_err(unavailable)?));
+            }
+            Ok(counts)
+        })
     }
     fn change_session(
         &self,

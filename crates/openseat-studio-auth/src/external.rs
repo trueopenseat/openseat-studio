@@ -1,7 +1,10 @@
 //! The sign-in methods that ask somebody else: a provider (SIGN-03) and an
 //! authenticating proxy (SIGN-06), and what both have in common.
 
-use crate::provider::{Expected, Failed, Provider, Unidentified, refused};
+use crate::ldap::Directory;
+use crate::provider::{
+    Expected, Failed, Provider, Unidentified, cannot_confirm, not_confirmed, refused,
+};
 use crate::sign_in::{attempt, outcome_of};
 use crate::throttle::{Scope, counted};
 use crate::{Auth, Browser, Origin, SignedIn};
@@ -30,6 +33,7 @@ const MAX_SECRET_FILE: u64 = 64 * 1024;
 pub struct Methods {
     provider: Option<Provider>,
     proxy_secret: Option<SecretHash>,
+    pub(crate) ldap: Option<Directory>,
     /// Seals the PKCE verifier while it waits in the store.
     sealer: Sealer,
 }
@@ -71,6 +75,7 @@ impl Methods {
         Ok(Self {
             provider,
             proxy_secret,
+            ldap: config.auth.ldap.as_ref().map(Directory::open).transpose()?,
             sealer,
         })
     }
@@ -78,7 +83,7 @@ impl Methods {
 
 /// The content of a secret file without the one line feed at its end. The
 /// message names the key and nothing of the content.
-fn read_secret(key: &str, file: &Path) -> Result<Secret> {
+pub(crate) fn read_secret(key: &str, file: &Path) -> Result<Secret> {
     let bad = |what: &str| {
         Error::new(
             ErrorCode::ConfigBadValue,
@@ -134,7 +139,10 @@ pub async fn probe_provider(config: &Config) -> Result<std::result::Result<(), F
     Ok(provider.discover().await.map(drop))
 }
 
-pub(crate) fn not_listed() -> Error {
+/// The refusal of a request for a method that `auth.methods` does not list
+/// (SIGN-01).
+#[must_use]
+pub fn not_listed() -> Error {
     Error::new(
         ErrorCode::RequestInvalid,
         "This sign-in method is not switched on.",
@@ -206,11 +214,25 @@ impl Auth {
     /// Begins a sign-in at the provider. It is no attempt yet and writes no
     /// event. Where too many of the address are on their way, the answer is
     /// `auth.rate_limited`.
-    pub async fn start_oidc(&self, next: Option<&str>, origin: Origin) -> Result<Departure> {
+    ///
+    /// With `again` the provider is asked to sign the person in anew, and the
+    /// sign-in is fresh where it says that it did. Without it the provider
+    /// may answer from a sign-in of its own, and the one here is not fresh.
+    pub async fn start_oidc(
+        &self,
+        next: Option<&str>,
+        again: bool,
+        origin: Origin,
+    ) -> Result<Departure> {
         let methods = self.methods.as_deref().ok_or_else(not_listed)?;
         let provider = methods.provider.as_ref().ok_or_else(not_listed)?;
+        if again && !provider.config.says_when() {
+            return Err(cannot_confirm());
+        }
         let (state, nonce, verifier) = (Secret::random()?, Secret::random()?, Secret::random()?);
-        let to = provider.authorize_url(&state, &nonce, &verifier).await?;
+        let to = provider
+            .authorize_url(&state, &nonce, &verifier, again)
+            .await?;
         let flow = Secret::random()?;
         let sealed = seal_cookie(
             &methods.sealer,
@@ -232,6 +254,7 @@ impl Auth {
                 "nonce": nonce.hash().to_hex(),
                 "verifier": sealed,
                 "next": next,
+                "again": again,
             }),
         };
         if let Some(seconds) = self.store.start_flow(step, MOST_FLOWS).await? {
@@ -240,6 +263,16 @@ impl Auth {
             return Err(Error::of(ErrorCode::AuthRateLimited).retry_after(seconds));
         }
         Ok(Departure { flow, to })
+    }
+
+    /// Whether the provider was asked to sign the person of this flow in anew.
+    /// It uses nothing up, and the row of a flow that is used still says it.
+    pub async fn asked_again(&self, flow: Option<&Secret>) -> bool {
+        let Some(flow) = flow.filter(|f| is_base64url(f.expose(), 43)) else {
+            return false;
+        };
+        let step = self.store.step(flow.hash()).await;
+        step.is_ok_and(|step| step.is_some_and(|step| is_again(&step)))
     }
 
     /// Ends a sign-in at the provider. Every outcome writes one event.
@@ -330,8 +363,17 @@ impl Auth {
         if !same {
             return Err(invalid().into());
         }
+        let again = is_again(&step);
         let code = back.code.filter(|code| !code.is_empty());
-        let code = code.ok_or_else(|| refused("the provider sent no code"))?;
+        let code = code.ok_or_else(|| {
+            let why = "the provider sent no code";
+            // One that cannot sign the person in anew may say so by an error.
+            if again {
+                not_confirmed(why)
+            } else {
+                refused(why)
+            }
+        })?;
         let verifier = text("verifier")
             .and_then(|sealed| open_cookie(&methods.sealer, &binding(id), sealed))
             .and_then(|plain| String::from_utf8(plain).ok());
@@ -339,6 +381,7 @@ impl Auth {
             // The keys directory was changed since the start.
             verifier: Secret::new(verifier.ok_or_else(invalid)?),
             nonce: hash("nonce").ok_or_else(invalid)?,
+            again,
         };
         let identity = provider.identity(code, &expected, &*self.clock).await?;
         Ok((identity, text("next").map(str::to_owned)))
@@ -376,6 +419,8 @@ impl Auth {
             self.record_within(event, Some(Scope::Header)).await?;
             return Err(error);
         };
+        // The proxy vouches for the person with each request.
+        person.auth_time = Some(self.clock.now());
         person.groups.sort_unstable();
         person.groups.dedup();
         let known = self.known(&person).await?;
@@ -466,6 +511,11 @@ impl Auth {
         }
         result
     }
+}
+
+/// Whether the provider was asked to sign the person in anew.
+fn is_again(step: &FlowStep) -> bool {
+    step.kind == FlowStepKind::Oidc && step.values["again"] == true
 }
 
 /// What ties a sealed verifier to its row.

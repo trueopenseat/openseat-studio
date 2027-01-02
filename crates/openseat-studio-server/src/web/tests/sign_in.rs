@@ -28,6 +28,7 @@ impl World {
             dir: self.dir.clone(),
             app: self.app.clone(),
             clock: self.clock.clone(),
+            port: self.port,
             router: self.router.clone(),
             api: self.api.clone(),
             ana: self.ana,
@@ -84,7 +85,7 @@ impl World {
             .uri("/auth/sign-in")
             .header("accept", "text/html")
             .header("cookie", format!("{FLOW_COOKIE}={step}"))
-            .header("origin", ORIGIN)
+            .header("origin", self.origin())
             .header("content-type", "application/x-www-form-urlencoded");
         self.send(request, Body::from(form)).await
     }

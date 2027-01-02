@@ -9,6 +9,7 @@ use openseat_studio_launch::Backends;
 use openseat_studio_launch::systemd::HelperClient;
 use openseat_studio_server::homes::{Cleanup, Reference, Report};
 use openseat_studio_server::lifecycle::DryRun;
+use openseat_studio_server::usage::of_person;
 use openseat_studio_server::{check, serve};
 use openseat_studio_store::model::{IdentityPin, LoginIdentity, User as StoredUser};
 use openseat_studio_store::{AnyStore, Store};
@@ -21,11 +22,16 @@ use openseat_studio_types::identity::SignInMethod;
 use openseat_studio_types::names::{CONFIG_ENV, CONFIG_FILE, HELPER_SOCKET};
 use openseat_studio_types::secret::Secret;
 use openseat_studio_types::time::{SystemClock, Timestamp};
+use openseat_studio_types::usage::{ResourceUse, Unread};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+mod upkeep;
+
+pub use upkeep::{Backup, backup};
 
 #[derive(clap::Args)]
 pub struct ConfigFile {
@@ -69,6 +75,8 @@ pub enum Command {
     /// Work with the storage that deleted users left.
     #[command(subcommand)]
     Storage(Storage),
+    #[command(flatten)]
+    Upkeep(upkeep::Command),
     /// Look up one account for the server.
     #[command(hide = true)]
     ResolveIdentity {
@@ -299,6 +307,7 @@ pub async fn run(command: Command, json: bool) -> Result<()> {
             studio.opened.close().await;
             done
         }
+        Command::Upkeep(command) => upkeep::run(command, form).await,
         Command::ScriptWorker => unreachable!("main runs it, before there is a thread"),
         Command::ResolveIdentity { name } => {
             // The name service may block this process. The parent ends it.
@@ -396,6 +405,36 @@ fn homes(report: &Report) -> String {
     text
 }
 
+/// The configuration of a command that opens the store.
+fn configured(file: &ConfigFile) -> Result<Config> {
+    let config = Config::load(&file.config).map_err(Failure::Local)?;
+    if let Some(file) = &config.store.url_file {
+        check_secret_file("store.url_file", file, rustix::process::geteuid().as_raw())?;
+    }
+    Ok(config)
+}
+
+/// Refuses a command that changes the store of another account: files of
+/// another owner beside the store would shut out the server. For a command
+/// that makes the store the owner of its directory counts.
+fn owned_by_this_account(config: &Config, makes: bool) -> Result<()> {
+    if config.store.url_file.is_some() {
+        return Ok(());
+    }
+    let path = config.store.path.as_path();
+    let place = match path.parent() {
+        Some(parent) if makes && !path.exists() => parent,
+        _ => path,
+    };
+    match std::fs::metadata(place).map(|m| m.uid()) {
+        Ok(owner) if owner != rustix::process::geteuid().as_raw() => Err(Failure::usage(format!(
+            "run this command as the account that owns {} (uid {owner}), which is that of the server",
+            place.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// The store of this host, beside a server that may run.
 struct Studio {
     config: Arc<Config>,
@@ -406,23 +445,8 @@ struct Studio {
 
 impl Studio {
     async fn open(file: &ConfigFile) -> Result<Self> {
-        let config = Config::load(&file.config).map_err(Failure::Local)?;
-        // Files of another owner beside the store would shut out the server.
-        let path = &config.store.path;
-        if config.store.url_file.is_none()
-            && let Ok(owner) = std::fs::metadata(path).map(|m| m.uid())
-            && owner != rustix::process::geteuid().as_raw()
-        {
-            return Err(Failure::usage(format!(
-                "run this command as the account that owns {} (uid {owner}), which is that of the server",
-                path.display()
-            )));
-        }
-        for (key, file) in config.secret_files() {
-            if key == "store.url_file" {
-                check_secret_file(key, file, rustix::process::geteuid().as_raw())?;
-            }
-        }
+        let config = configured(file)?;
+        owned_by_this_account(&config, false)?;
         let opened = AnyStore::open_beside(&config.store).await?;
         let store = opened.shared();
         let config = Arc::new(config);
@@ -527,6 +551,12 @@ impl Studio {
     /// A user in the form of the API.
     async fn view(&self, user: StoredUser, pins: Vec<IdentityPin>) -> Result<UserView> {
         let identities = self.store.login_identities(user.id).await?;
+        // The server measures, and this command does not ask it. So it names
+        // what runs and gives no number.
+        let used = of_person(&*self.store, user.id, |session| {
+            ResourceUse::unknown(session.spec.backend.clone(), Unread::NotSampled)
+        })
+        .await?;
         let mut roles = BTreeSet::from([Role::User]);
         if user.administrator {
             roles.insert(Role::Administrator);
@@ -553,6 +583,7 @@ impl Studio {
             created_at: user.created_at,
             login_identities: identities.into_iter().map(identity).collect(),
             identity_pins: pins.into_iter().map(pin).collect(),
+            resource_use: Some(used),
         })
     }
 

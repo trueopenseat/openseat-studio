@@ -7,14 +7,14 @@ use database::Database;
 use std::os::unix::fs::PermissionsExt;
 
 #[path = "database.rs"]
-mod database;
+pub mod database;
 
 /// The shortest life of a lease, so that a crash is noticed soon.
 const SHORT: &str = "[lifecycle]\nlease_ttl = \"6s\"\n";
 
 impl Database {
     /// A host of a server that keeps its state here.
-    fn host(&self, more: &str) -> Host {
+    pub fn host(&self, more: &str) -> Host {
         let mut host = Host::new();
         let file = host.dir.join("store-url");
         write_secret(&file, &self.url());
@@ -230,6 +230,27 @@ async fn at_depl_03_1_a_weak_connection_is_told() {
         assert!(!said.contains("sslmood"), "{said}");
         database.is_not_in(&said);
     }
+}
+
+/// With two connections reads wait for changes, and the start and `check` say
+/// so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_of_connections_that_makes_reads_wait_is_told() {
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let mut host = database.host("");
+    host.store.push_str("\nmax_connections = 2");
+    host.configure("");
+    host.serve();
+    let told = "reads wait for changes";
+    assert!(log(&host).contains(told), "{}", log(&host));
+    stop(&mut host, rustix::process::Signal::TERM);
+    let output = host.run(&["check", "--json"]);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let probe = probe(&report, "CHK-CFG-07");
+    assert_eq!(probe["outcome"], "warning", "{probe}");
+    assert!(probe["message"].as_str().unwrap().contains(told), "{probe}");
 }
 
 /// AT-DEPL-05-7 on Postgres.

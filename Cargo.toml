@@ -46,11 +46,19 @@ hyper = { version = "1", default-features = false, features = ["http1", "server"
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 # Checks the ID tokens of a sign-in provider, over ring.
 jsonwebtoken = { version = "9", default-features = false }
+ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
 listenfd = "1"
 # Its account lookup tells a failure of the name service from an unknown name;
 # uzers answers `None` to both.
 nix = { version = "0.32", default-features = false, features = ["user"] }
 nonstick = { version = "=0.1.2", default-features = false, features = ["link"] }
+# One set, moved together. The first gives the names and the version of the
+# conventions; gRPC is the wire form that a file without a choice means.
+opentelemetry = "0.33"
+opentelemetry-appender-tracing = "0.33"
+opentelemetry-otlp = { version = "0.33", features = ["grpc-tonic", "reqwest-client", "tls-ring", "tls-roots"] }
+opentelemetry-semantic-conventions = "0.33"
+opentelemetry_sdk = "0.33"
 pty-process = { version = "0.5", features = ["async"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream"] }

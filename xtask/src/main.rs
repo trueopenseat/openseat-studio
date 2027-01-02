@@ -18,6 +18,7 @@ const NOT_IN_THE_CLIENT: &[&str] = &[
     "ldap3",
     "libsqlite3-sys",
     "nonstick",
+    "opentelemetry",
     "pam-client",
     "pty-process",
     "russh",

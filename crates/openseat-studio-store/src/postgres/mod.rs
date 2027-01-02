@@ -29,20 +29,29 @@ mod installation;
 mod migrations;
 #[path = "../sql/pins.rs"]
 mod pins;
+mod restore;
+#[path = "../sql/restore_rules.rs"]
+mod restore_rules;
 #[path = "../sql/sessions.rs"]
 mod sessions;
 #[path = "../sql/sharing.rs"]
 mod sharing;
 #[path = "../sql/sign_ins.rs"]
 mod sign_ins;
+mod snapshot;
 #[path = "../sql/tokens.rs"]
 mod tokens;
+mod tools;
+#[path = "../sql/upkeep.rs"]
+mod upkeep;
 #[path = "../sql/users.rs"]
 mod users;
 
 use crate::repo::unavailable;
 pub use address::Address;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
+pub use restore::Restorer;
+pub(crate) use restore::{old_store, rows_of_dump};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::{Connection as _, Executor, Row, Transaction};
 use std::collections::HashSet;
@@ -57,7 +66,7 @@ use PostgresStore as Migrator;
 use common::finish;
 #[cfg(test)]
 use migrations::{MIGRATIONS, Migration, migrate_by};
-use migrations::{judge, migrate, start_first};
+use migrations::{judge, judge_for_upgrade, migrate, start_first};
 use sqlx::Postgres as Database;
 use sqlx::postgres::{PgConnection as Connection, PgRow as Record};
 
@@ -71,6 +80,9 @@ const ACQUIRE: Duration = Duration::from_secs(5);
 /// How long the whole of one step on the lease may take. The holder counts
 /// its own time besides.
 const LEASE_STEP: Duration = Duration::from_secs(10);
+/// How long the connection of the lease is asked whether it is still there.
+/// A short lease has less time for it.
+const PING: Duration = Duration::from_secs(1);
 const CLOSE_WAIT: Duration = Duration::from_secs(10);
 
 /// Begins a change, and waits for the change before it. A key of 64 bits has
@@ -105,13 +117,19 @@ macro_rules! now_ms {
 }
 
 /// Whether a restore has not ended (OPS-04). It leaves this mark.
+macro_rules! restore_marker {
+    () => {
+        "(SELECT min(nspname::text) FROM pg_catalog.pg_namespace
+          WHERE starts_with(nspname::text, 'openseat_studio_restoring_'))"
+    };
+}
 macro_rules! restoring {
     () => {
         "EXISTS (SELECT 1 FROM pg_catalog.pg_namespace
                  WHERE starts_with(nspname::text, 'openseat_studio_restoring_'))"
     };
 }
-use {now_ms, restoring};
+use {now_ms, restore_marker, restoring};
 
 /// A failure of the database. Its text can hold values of a row, so only the
 /// log gets it, and not even the log what the address says.
@@ -152,8 +170,13 @@ struct Pools {
 #[derive(Clone)]
 pub struct PostgresStore {
     options: PgConnectOptions,
-    max_connections: u32,
+    /// How many connections the two pools have together.
+    pooled: u32,
     pools: Arc<RwLock<Pools>>,
+    /// The connection of the lease, which a store that takes none has not. A
+    /// long step of the schema and readers that have every other connection
+    /// would else cost the lease.
+    lease: Arc<tokio::sync::Mutex<Option<Connection>>>,
     /// The epoch of the lease that this store took, and 0 for none.
     epoch: Arc<AtomicI64>,
     /// Rung when a change found another epoch.
@@ -171,7 +194,8 @@ pub struct PostgresStore {
 /// What stands in the database.
 struct Found {
     schema: bool,
-    restoring: bool,
+    /// The marker of a restore that has not ended.
+    restoring: Option<String>,
     may_create: bool,
 }
 
@@ -181,8 +205,31 @@ impl PostgresStore {
     /// where there is none, and
     /// [`prepare`](crate::repo::Installation::prepare) brings an old one to
     /// the version of this program.
+    ///
+    /// One of the connections is for the lease alone. Where only one is
+    /// allowed there are two all the same: the lease could not be kept
+    /// while that one is at work. It is made here, beside another one, so that
+    /// an account that may have fewer than two is told so at the start.
     pub async fn connect(address: &Address, max_connections: u32) -> Result<Self> {
-        Self::with(address.options.clone(), max_connections).await
+        let pooled = max_connections.saturating_sub(1);
+        Self::with(address.options.clone(), pooled, true).await
+    }
+
+    /// What a small `store.max_connections` costs, for the log of the start and
+    /// for `check`.
+    #[must_use]
+    pub fn narrow(max_connections: u32) -> Option<&'static str> {
+        match max_connections {
+            0 | 1 => Some(
+                "store.max_connections = 1 opens two connections, one of them for the lease \
+                 alone, and reads wait for changes; from 3 on they do not",
+            ),
+            2 => Some(
+                "with store.max_connections = 2 reads wait for changes, because one connection \
+                 is for the lease alone; from 3 on they do not",
+            ),
+            _ => None,
+        }
     }
 
     /// Reaches the database for `check` and the dry run: it reads only, and
@@ -192,13 +239,13 @@ impl PostgresStore {
             .options
             .clone()
             .options([("default_transaction_read_only", "on")]);
-        let store = Self::with(options, 2).await?;
+        let store = Self::with(options, 2, false).await?;
         let judged = async {
             let found = store.found().await?;
-            if found.schema {
+            if let Some(marker) = &found.restoring {
+                Err(restore_stands(marker))
+            } else if found.schema {
                 store.installation().await.map(|_| true)
-            } else if found.restoring {
-                Err(restore_stands())
             } else if found.may_create {
                 Ok(false)
             } else {
@@ -223,12 +270,30 @@ impl PostgresStore {
     /// the schema and takes no lease, so the changes that need one are
     /// refused.
     pub async fn open_beside(address: &Address) -> Result<Self> {
-        let store = Self::with(address.options.clone(), 2).await?;
+        Self::open_on_host(address, false).await
+    }
+
+    /// The same for `upgrade prepare`, which also takes the store of an older
+    /// release and leaves its version as it is (DL-305).
+    pub async fn open_for_upgrade(address: &Address) -> Result<Self> {
+        Self::open_on_host(address, true).await
+    }
+
+    async fn open_on_host(address: &Address, older: bool) -> Result<Self> {
+        let store = Self::with(address.options.clone(), 2, false).await?;
         let judged = async {
-            if !store.found().await?.schema {
+            let found = store.found().await?;
+            if let Some(marker) = &found.restoring {
+                return Err(restore_stands(marker));
+            }
+            if !found.schema {
                 return Err(start_first());
             }
-            judge(&store).await
+            if older {
+                judge_for_upgrade(&store).await
+            } else {
+                judge(&store).await
+            }
         };
         match judged.await {
             Ok(()) => Ok(store),
@@ -239,25 +304,29 @@ impl PostgresStore {
         }
     }
 
-    async fn with(options: PgConnectOptions, max_connections: u32) -> Result<Self> {
+    async fn with(options: PgConnectOptions, pooled: u32, leases: bool) -> Result<Self> {
         // By itself first: a pool tries a wrong address again and again, and
         // then says only that it took too long.
         let first = async {
             let mut connection = Connection::connect_with(&options).await.map_err(db)?;
             let fit = fitness(&mut connection).await;
+            let lease = match fit {
+                Ok(()) if leases => second(&options).await.map(Some),
+                fit => fit.map(|()| None),
+            };
             drop(connection.close().await);
-            fit
+            lease
         };
-        match tokio::time::timeout(ACQUIRE * 2, first).await {
-            Ok(fit) => fit?,
-            Err(_) => return Err(unavailable("the database did not answer in time")),
-        }
+        let lease = tokio::time::timeout(ACQUIRE * 2, first)
+            .await
+            .unwrap_or_else(|_| Err(unavailable("the database did not answer in time")))?;
         let since = Arc::new(Mutex::new(Instant::now()));
-        let pools = pools(&options, max_connections, &since, 0);
+        let pools = pools(&options, pooled, &since, 0);
         Ok(Self {
             options,
-            max_connections,
+            pooled,
             pools: Arc::new(RwLock::new(pools)),
+            lease: Arc::new(tokio::sync::Mutex::new(lease)),
             epoch: Arc::new(AtomicI64::new(0)),
             refused: Arc::default(),
             unreadable: Arc::default(),
@@ -271,28 +340,41 @@ impl PostgresStore {
         Ok(self.found().await?.schema)
     }
 
+    /// Refuses where a restore has not ended, for a server that starts. One
+    /// that waits goes on waiting: it cannot take the lease (OPS-04).
+    pub async fn no_restore_stands(&self) -> Result<()> {
+        match self.found().await?.restoring {
+            Some(marker) => Err(restore_stands(&marker)),
+            None => Ok(()),
+        }
+    }
+
     async fn found(&self) -> Result<Found> {
         let row = sqlx::query(concat!(
             "SELECT to_regnamespace('openseat_studio') IS NOT NULL AS schema, ",
-            restoring!(),
+            restore_marker!(),
             " AS restoring,
               has_database_privilege(current_database(), 'CREATE') AS may_create"
         ))
         .fetch_one(&self.readers())
         .await
         .map_err(db)?;
-        let is = |name: &str| row.try_get(name).map_err(db);
         Ok(Found {
-            schema: is("schema")?,
-            restoring: is("restoring")?,
-            may_create: is("may_create")?,
+            schema: row.try_get("schema").map_err(db)?,
+            restoring: row.try_get("restoring").map_err(db)?,
+            may_create: row.try_get("may_create").map_err(db)?,
         })
     }
 
     /// Closes every connection.
     pub async fn close(&self) {
         let (writer, readers) = (self.current().1, self.readers());
-        let closing = async { tokio::join!(readers.close(), writer.close()) };
+        let lease = async {
+            if let Some(connection) = self.lease.lock().await.take() {
+                drop(connection.close().await);
+            }
+        };
+        let closing = async { tokio::join!(readers.close(), writer.close(), lease) };
         // A connection to a database that is away does not answer.
         drop(tokio::time::timeout(CLOSE_WAIT, closing).await);
     }
@@ -379,29 +461,73 @@ impl PostgresStore {
         }
         done
     }
+
+    /// The connection of the lease, which was `kept` from the last time, or a
+    /// new one where that is gone.
+    ///
+    /// The whole takes at most a quarter of the `life` of the lease. A holder
+    /// renews after one third and stops after two, and where a connection goes
+    /// dead without a word it needs the answer over a new one before that.
+    async fn lease_connection(
+        &self,
+        kept: Option<Connection>,
+        life: Duration,
+    ) -> Result<Connection> {
+        if let Some(mut kept) = kept {
+            match tokio::time::timeout(PING.min(life / 12), kept.ping()).await {
+                Ok(Ok(())) => return Ok(kept),
+                Ok(Err(_)) => {}
+                // The others went the same way, and each would cost a wait.
+                Err(_) => self.replace(self.current().0),
+            }
+        }
+        let new = async {
+            let mut new = Connection::connect_with(&self.options).await?;
+            set_up(&mut new).await?;
+            Ok(new)
+        };
+        tokio::time::timeout(ACQUIRE.min(life / 6), new)
+            .await
+            .map_err(|_| unavailable("the database gave no new connection in time"))?
+            .map_err(db)
+    }
+}
+
+/// The connection of the lease, while the first one is open.
+async fn second(options: &PgConnectOptions) -> Result<Connection> {
+    /// The database has no connection left, or none for this account.
+    const TOO_MANY: &str = "53300";
+    let made = async {
+        let mut made = Connection::connect_with(options).await?;
+        set_up(&mut made).await?;
+        Ok(made)
+    };
+    made.await.map_err(|error: sqlx::Error| {
+        let code = error.as_database_error().and_then(|e| e.code());
+        if code.as_deref() != Some(TOO_MANY) {
+            return db(error);
+        }
+        Error::new(
+            ErrorCode::StoreUnavailable,
+            "The database does not give its account two connections at once, and the Studio \
+             needs at least two.",
+        )
+    })
 }
 
 fn pools_of(store: &PostgresStore, number: u64) -> Pools {
-    pools(&store.options, store.max_connections, &store.since, number)
+    pools(&store.options, store.pooled, &store.since, number)
 }
 
-/// The two pools, which together have no more connections than the operator
-/// allows. With one connection they are one pool.
+/// The two pools, which together have no more connections than `most`. With
+/// one connection they are one pool.
 fn pools(options: &PgConnectOptions, most: u32, since: &Arc<Mutex<Instant>>, number: u64) -> Pools {
     let pool = |connections: u32| {
         let since = since.clone();
         PgPoolOptions::new()
             .max_connections(connections)
             .acquire_timeout(ACQUIRE)
-            .after_connect(|connection, _| {
-                Box::pin(async move {
-                    // The database can be another one since the start.
-                    fitness(connection)
-                        .await
-                        .map_err(|e| sqlx::Error::Protocol(e.message.to_string()))?;
-                    connection.execute(SET_UP).await.map(drop)
-                })
-            })
+            .after_connect(|connection, _| Box::pin(set_up(connection)))
             .before_acquire(move |_, about| {
                 let since = *since.lock().unwrap_or_else(PoisonError::into_inner);
                 Box::pin(std::future::ready(Ok(about.age < since.elapsed())))
@@ -418,6 +544,15 @@ fn pools(options: &PgConnectOptions, most: u32, since: &Arc<Mutex<Instant>>, num
         writer,
         readers,
     }
+}
+
+/// What comes first on every connection.
+async fn set_up(connection: &mut Connection) -> sqlx::Result<()> {
+    // The database can be another one since the start.
+    fitness(connection)
+        .await
+        .map_err(|e| sqlx::Error::Protocol(e.message.to_string()))?;
+    connection.execute(SET_UP).await.map(drop)
 }
 
 /// Whether the Studio can work with this server, which has to be one of the
@@ -464,10 +599,13 @@ fn wrong_version(number: &str) -> Option<String> {
     })
 }
 
-fn restore_stands() -> Error {
+fn restore_stands(marker: &str) -> Error {
     Error::new(
         ErrorCode::StoreUnavailable,
-        "A restore of this store has not ended. Run it again to its end.",
+        format!(
+            "A restore of this store has not ended: the schema {marker} stands. Run \
+             `openseat-studio restore` again to its end."
+        ),
     )
 }
 

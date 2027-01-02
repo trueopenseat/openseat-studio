@@ -55,7 +55,7 @@ impl Host {
         host
     }
 
-    fn catalogue(&self, more: &str) -> Catalogue {
+    pub(crate) fn catalogue(&self, more: &str) -> Catalogue {
         let products = Products::in_path(self.path());
         Catalogue::over(config(more), self.0.join("types"), products)
     }
@@ -637,8 +637,14 @@ async fn both_products_of_jupyter_have_to_be_in_range() {
 async fn an_image_has_its_own_products() {
     let host = Host::new();
     let boxes = "[[backends]]\nname = \"boxes\"\nkind = \"container\"\n";
-    let image = "[[presets]]\nname = \"image\"\nbase = \"registry.example/team/ide:1\"\nresource_profiles = [\"small\"]\nsession_types = [\"code-server\"]\n";
+    let image = "[[presets]]\nname = \"image\"\nbase = \"registry.example/team/ide@DIGEST\"\nresource_profiles = [\"small\"]\nsession_types = [\"code-server\"]\n";
+    let digest = format!("sha256:{}", "1".repeat(64));
+    let image = image.replace("DIGEST", &digest);
+    let list = host.dir().join("artefacts.toml");
+    let entry = "[[artefacts]]\nkind = \"image\"\nartefact = \"registry.example/team/ide\"\n";
+    std::fs::write(&list, format!("{entry}digest = \"{digest}\"\n")).unwrap();
     let catalogue = host.catalogue(&format!("{ENABLED}{boxes}{image}"));
+    let catalogue = catalogue.with_artefacts(list);
     let ana = caller("ana", &[], false);
     let on = |preset: &str, backend: &str| {
         let mut request = start(preset, Some("code-server"), Some("small"));

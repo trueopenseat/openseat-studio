@@ -57,7 +57,7 @@ pub async fn sign_in(
     let person = person(rules, &users, &groups).map(|mut person| {
         // A header that stands twice names nobody.
         if let ([one], Some(from)) = (names.as_slice(), name_from) {
-            person.posix_name = kept_name(from, printable(one));
+            person.posix_names.extend(kept_name(from, printable(one)));
         }
         person
     });
@@ -109,9 +109,11 @@ fn person(
             .filter(|group| !group.is_empty())
             .map(str::to_owned)
             .collect(),
-        posix_name: None,
+        posix_names: Vec::new(),
         proposed_uid: None,
         proposed_gid: None,
+        // The Studio reads the time when it takes the word of the proxy.
+        auth_time: None,
     })
 }
 

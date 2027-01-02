@@ -37,6 +37,7 @@ use openseat_studio_types::ssh::{STREAM_HEADER, SUBPROTOCOL};
 use openseat_studio_types::time::{Clock, SystemClock};
 use rustix::process::Signal;
 use serde_json::{Value, json};
+use sqlx::{Connection, Executor, PgConnection};
 use std::net::SocketAddr;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -1136,7 +1137,14 @@ async fn at_depl_05_4_a_former_holder_signs_nobody_in() {
     let (second, _) = world.holder(TTL * 4).await;
     assert_ne!(second, 0);
     let written = world.written(second).await;
+    // Its renewal is answered late, and all that it reads at once.
+    let mut slow = PgConnection::connect(&world.database.url()).await.unwrap();
+    slow.execute("BEGIN; LOCK TABLE openseat_studio.leases IN SHARE MODE")
+        .await
+        .unwrap();
     world.servers[0].signal(Signal::CONT);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    slow.close().await.unwrap();
     refused(asked).await;
     world.until_waiting(0).await;
     tokio::time::sleep(TTL / 2).await;
@@ -1149,7 +1157,9 @@ async fn at_depl_05_4_a_former_holder_signs_nobody_in() {
             .map(drop)
     });
     command.await.unwrap();
-    // The same requests are good where the lease is.
+    // The same requests are good where the lease is. A database that stood
+    // still for some seconds may have moved it once more.
+    let (second, _) = world.holder(TTL * 2).await;
     let address = world.servers[second].address().unwrap();
     let mut answers = Vec::new();
     for request in world.writes(address) {

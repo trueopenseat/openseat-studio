@@ -18,6 +18,15 @@ pub(super) fn of_step(sql: &str) -> String {
     sql.replace(" TEXT", " TEXT COLLATE \"C\"")
 }
 
+/// With these codes the database ends a statement that has waited too long
+/// for a table, or that waited for somebody who waited for it. Nothing is
+/// wrong with the statement.
+pub(super) const WAITED: &[&str] = &["55P03", "40P01"];
+
+/// Takes the tables of the events for a change that will write one. Who waits
+/// for them waits here, before the change has done anything.
+pub(super) const HOLD_EVENTS: &str = "LOCK TABLE audit_events, audit_seq IN ROW EXCLUSIVE MODE";
+
 /// The names of people in events (DATA-05), with the kinds that hold them.
 ///
 /// The detail is changed as text. A name can hold a zero character, which no

@@ -96,6 +96,17 @@ impl ProtectionState {
         matches!(self.established, Established::Tested | Established::Derived)
     }
 
+    /// What shows it, as every surface names it. What an external backend
+    /// says of itself is a claim (OPS-02), also where it gives no evidence.
+    #[must_use]
+    pub fn shown_by(&self, kind: BackendKind) -> String {
+        match (kind, self.evidence.as_str()) {
+            (BackendKind::External, "") => "Claim of the backend, without evidence".to_owned(),
+            (BackendKind::External, evidence) => format!("Claim of the backend: {evidence}"),
+            (_, evidence) => evidence.to_owned(),
+        }
+    }
+
     /// A protection that only an attempt can show, before one has.
     #[must_use]
     pub fn not_shown(what: &str) -> Self {
@@ -105,6 +116,13 @@ impl ProtectionState {
             detail: format!("not shown: {what}"),
         }
     }
+}
+
+/// The evidence of a protection and what it leaves open, on one line.
+#[must_use]
+pub fn evidence_and_detail(evidence: &str, detail: &str) -> String {
+    let both = [evidence, detail].into_iter().filter(|t| !t.is_empty());
+    both.collect::<Vec<_>>().join("; ")
 }
 
 /// The answer of `capabilities`.

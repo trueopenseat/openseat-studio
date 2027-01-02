@@ -14,6 +14,12 @@ pub(super) fn of_step(sql: &str) -> String {
     sql.to_owned()
 }
 
+/// One process has the file, so no step of the schema waits for a table.
+pub(super) const WAITED: &[&str] = &[];
+
+/// A change has the whole file already.
+pub(super) const HOLD_EVENTS: &str = "SELECT 1";
+
 /// The names of people in events (DATA-05), with the kinds that hold them.
 pub(super) const FORGET_NAMES: &str = "UPDATE audit_events
     SET detail = json_replace(detail, '$.name', NULL, '$.account_key', NULL, '$.ssh_user', NULL)

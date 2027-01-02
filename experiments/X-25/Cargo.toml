@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "x-25"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# The newest release of the minor version that DL-059 names.
+[dependencies]
+saml-rs = { version = "=0.8.5", default-features = false, features = ["crypto-rustcrypto"] }
+base64 = "0.22"

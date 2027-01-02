@@ -1,0 +1,168 @@
+same	cli/.devcontainer/devcontainer.json		environment.forbidden_property privileged
+same	cli/example-usage/workspace/.devcontainer/devcontainer.json		environment.forbidden_property privileged
+same order, with Compose	cli/src/test/configs/compose-Dockerfile-alpine/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+refused by the Studio	cli/src/test/configs/compose-Dockerfile-with-features/.devcontainer/devcontainer.json	environment.feature_not_allowed: A Feature has a name in none of the known forms. {"feature":"codspace/myfeatures/helloworld"}	environment.compose_unsupported dockerComposeFile
+refused by the Studio	cli/src/test/configs/compose-Dockerfile-with-target/.devcontainer/devcontainer.json	environment.feature_not_allowed: A Feature has a name in none of the known forms. {"feature":"codspace/myfeatures/helloworld"}	environment.compose_unsupported dockerComposeFile
+same order, with Compose	cli/src/test/configs/compose-Dockerfile-without-features/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+refused by the Studio	cli/src/test/configs/compose-image-with-features/.devcontainer/devcontainer.json	environment.feature_not_allowed: A Feature has a name in none of the known forms. {"feature":"codspace/myfeatures/helloworld"}	environment.compose_unsupported dockerComposeFile
+same order, with Compose	cli/src/test/configs/compose-image-with-mounts/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same order, with Compose	cli/src/test/configs/compose-image-without-features-minimal/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same order, with Compose	cli/src/test/configs/compose-image-without-features/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same order, with Compose	cli/src/test/configs/compose-with-name-and-custom-yaml/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same order, with Compose	cli/src/test/configs/compose-with-name-using-env-var/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same order, with Compose	cli/src/test/configs/compose-with-name/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same order, with Compose	cli/src/test/configs/compose-without-name/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	cli/src/test/configs/disallowed-features/.devcontainer/allowed/devcontainer.json		a session
+refused by both	cli/src/test/configs/disallowed-features/.devcontainer/disallowed/devcontainer.json	environment.feature_not_allowed: A Feature was not found by the resolver. | "[2026-12-31T22:24:09.045Z] Could not resolve Feature 'ghcr.io/devcontainers/features/disallowed-feature:latest'.  Ensure the Feature is published and accessible from your current environment."	environment.feature_not_allowed a Feature
+same order, with Compose	cli/src/test/configs/docker-arg-compose/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	cli/src/test/configs/docker-arg-dockerfile/.devcontainer.json		a session
+same	cli/src/test/configs/dockerfile-with-features/.devcontainer.json		environment.forbidden_property privileged
+same	cli/src/test/configs/dockerfile-with-parallel-commands/.devcontainer.json		a session
+refused by the Studio	cli/src/test/configs/dockerfile-with-syntax/.devcontainer.json	environment.feature_not_allowed: A Feature has a name in none of the known forms. {"feature":"codspace/myfeatures/helloworld"}	environment.feature_not_allowed a Feature
+refused by the Studio	cli/src/test/configs/dockerfile-with-target/.devcontainer.json	environment.feature_not_allowed: A Feature has a name in none of the known forms. {"feature":"codspace/myfeatures/helloworld"}	environment.feature_not_allowed a Feature
+same	cli/src/test/configs/dockerfile-without-features/.devcontainer.json		a session
+same	cli/src/test/configs/dockerfile-without-features/.devcontainer/subfolder/devcontainer.json		a session
+same	cli/src/test/configs/example/.devcontainer.json		a session
+refused by the Studio	cli/src/test/configs/image/.devcontainer.json	environment.forbidden_property: The variable ${localEnv} would read the environment of a local machine, and there is none. {"property":"remoteEnv","property_source":"file","variable":"localEnv"}	environment.forbidden_property ${localEnv}
+same order, with Compose	cli/src/test/configs/image-containerEnv-issue/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	cli/src/test/configs/image-metadata-containerEnv/.devcontainer/devcontainer.json		a session
+refused by the tool	cli/src/test/configs/image-metadata/.devcontainer/devcontainer.json	"[2026-12-31T22:24:49.625Z] Error fetching image details: No manifest found for docker.io/library/image-metadata-test-base."	environment.forbidden_property privileged
+same	cli/src/test/configs/image-with-features/.devcontainer.json		environment.forbidden_property privileged
+same	cli/src/test/configs/image-with-git-feature/.devcontainer.json		a session
+refused by both	cli/src/test/configs/image-with-local-feature/.devcontainer.json	environment.feature_not_allowed: A Feature has a name in none of the known forms. | "[2026-12-31T22:24:52.319Z] Legacy feature 'myfeature' not supported. Please check https://containers.dev/features for replacements."	environment.feature_not_allowed a Feature
+same	cli/src/test/configs/image-with-mounts/.devcontainer/devcontainer.json		a session
+same	cli/src/test/configs/image-with-parallel-initialize-command/.devcontainer.json		a session
+same	cli/src/test/configs/poetry-example/.devcontainer.json		a session
+same	cli/src/test/configs/updateUID/.devcontainer.json		a session
+refused by the Studio	cli/src/test/configs/updateUIDOnly/.devcontainer.json	environment.forbidden_property: The variable ${localEnv} would read the environment of a local machine, and there is none. {"property":"build","property_source":"file","variable":"localEnv"}	environment.forbidden_property ${localEnv}
+same	cli/src/test/configs/updateUIDamd64/.devcontainer.json		a session
+same	cli/src/test/configs/updateUIDamd64-platform-option/.devcontainer.json		environment.forbidden_property build.options
+same	cli/src/test/configs/updateUIDarm64/.devcontainer.json		a session
+same	cli/src/test/configs/updateUIDarm64-platform-option/.devcontainer.json		environment.forbidden_property build.options
+same	cli/src/test/configs/updateUIDarm64v8/.devcontainer.json		a session
+same	cli/src/test/configs/updateUIDarm64v8-platform-option/.devcontainer.json		environment.forbidden_property build.options
+same	cli/src/test/container-features/configs/dockerfile-with-v2-local-features-config-inside-dev-container-folder/.devcontainer/devcontainer.json		a session
+same	cli/src/test/container-features/configs/dockerfile-with-v2-local-features-config-outside-dev-container-folder/.devcontainer.json		a session
+refused by the Studio	cli/src/test/container-features/configs/dockerfile-with-v2-oci-features/.devcontainer.json	environment.feature_not_allowed: A Feature has a name in none of the known forms. {"feature":"terraform"}	environment.feature_not_allowed a Feature
+same	cli/src/test/container-features/configs/example-installsAfter/.devcontainer.json		a session
+same	cli/src/test/container-features/configs/example-legacyIds/.devcontainer.json		a session
+same	cli/src/test/container-features/configs/example-legacyIds-2/.devcontainer.json		a session
+refused by both	cli/src/test/container-features/configs/feature-dependencies/dependsOn-and-installsAfter/a/.devcontainer.json	environment.feature_not_allowed: A Feature was not found by the resolver. | "[2026-12-31T22:26:15.509Z] [httpOci] 401: Failed to fetch bearer token for 'ghcr.io': {\"errors\":[{\"code\":\"UNAUTHORIZED\",\"message\":\"authentication required\"}]}"	environment.feature_not_allowed a Feature
+same	cli/src/test/container-features/configs/feature-dependencies/dependsOn-and-installsAfter/local-simple/.devcontainer/devcontainer.json		a session
+refused by both	cli/src/test/container-features/configs/feature-dependencies/dependsOn/invalid-circular/.devcontainer/devcontainer.json	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:26:15.978Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	cli/src/test/container-features/configs/feature-dependencies/dependsOn/local-simple/.devcontainer/devcontainer.json		a session
+same	cli/src/test/container-features/configs/feature-dependencies/dependsOn/local-with-options/.devcontainer/devcontainer.json		a session
+same	cli/src/test/container-features/configs/feature-dependencies/dependsOn/oci-ab/.devcontainer/devcontainer.json		a session
+refused by both	cli/src/test/container-features/configs/feature-dependencies/dependsOn/oci-fgh/.devcontainer/devcontainer.json	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:26:21.757Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	cli/src/test/container-features/configs/feature-dependencies/dependsOn/oci-ij/.devcontainer/devcontainer.json		a session
+same	cli/src/test/container-features/configs/feature-dependencies/dependsOn/tgz-ab/.devcontainer/devcontainer.json		a session
+refused by both	cli/src/test/container-features/configs/feature-dependencies/installsAfter/invalid-circular/.devcontainer/devcontainer.json	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:26:22.362Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	cli/src/test/container-features/configs/feature-dependencies/installsAfter/local-simple/.devcontainer/devcontainer.json		a session
+refused by the Studio	cli/src/test/container-features/configs/feature-dependencies/overrideFeatureInstallOrder/image-with-v1-features-with-overrideFeatureInstallOrder/.devcontainer/devcontainer.json	environment.feature_not_allowed: A Feature has a name in none of the known forms. {"feature":"terraform"}	environment.feature_not_allowed a Feature
+same	cli/src/test/container-features/configs/feature-dependencies/overrideFeatureInstallOrder/image-with-v2-features-with-overrideFeatureInstallOrder/.devcontainer/devcontainer.json		environment.forbidden_property privileged
+same	cli/src/test/container-features/configs/feature-dependencies/overrideFeatureInstallOrder/local-intermediate/.devcontainer/devcontainer.json		a session
+same	cli/src/test/container-features/configs/feature-dependencies/overrideFeatureInstallOrder/local-roundPriority/.devcontainer/devcontainer.json		a session
+same	cli/src/test/container-features/configs/feature-dependencies/overrideFeatureInstallOrder/local-simple/.devcontainer/devcontainer.json		a session
+same	cli/src/test/container-features/configs/feature-dependencies/overrideFeatureInstallOrder/mixed/.devcontainer/devcontainer.json		a session
+refused by the Studio	cli/src/test/container-features/configs/image-with-v1-features-node-python-local-cache/.devcontainer.json	environment.feature_not_allowed: A Feature has a name in none of the known forms. {"feature":"node"}	environment.feature_not_allowed a Feature
+same	cli/src/test/container-features/configs/image-with-v2-tarball/.devcontainer.json		environment.forbidden_property privileged
+refused by both	cli/src/test/container-features/configs/invalid-configs/dockerfile-with-v2-local-features-no-dev-container-folder/.devcontainer.json	environment.feature_not_allowed: A Feature has a name in none of the known forms. | "[2026-12-31T22:26:38.839Z] Local file path parse error. Resolved path must be a child of the .devcontainer/ folder.  Parsed: /root/x18/corpus/cli/src/test/container-features/configs/invalid-configs/dockerfile-with-v2-local-features-no-dev-container-folder/local-features/localFeatureA"	environment.feature_not_allowed a Feature
+refused by both	cli/src/test/container-features/configs/invalid-configs/invalid-v1-features/.devcontainer.json	environment.feature_not_allowed: A Feature has a name in none of the known forms. | "[2026-12-31T22:26:40.326Z] (!) ERR: Failed to fetch feature: (!) Failed to fetch tarball for myfakefeature_0_github-repo after attempting 2 possibilities. "	environment.feature_not_allowed a Feature
+refused by both	cli/src/test/container-features/configs/invalid-configs/invalid-v2-features/.devcontainer.json	environment.feature_not_allowed: A Feature was not found by the resolver. | "[2026-12-31T22:26:40.022Z] [httpOci] 403: Failed to fetch bearer token for 'ghcr.io': {\"errors\":[{\"code\":\"DENIED\",\"message\":\"requested access to the resource is denied\"}]}"	environment.feature_not_allowed a Feature
+same	cli/src/test/container-features/configs/lifecycle-hooks-advanced/.devcontainer/devcontainer.json		a session
+same	cli/src/test/container-features/configs/lifecycle-hooks-inline-commands/.devcontainer/devcontainer.json		a session
+same	cli/src/test/container-features/configs/lifecycle-hooks-resume-existing-container/.devcontainer/devcontainer.json		a session
+same	cli/src/test/container-features/configs/lockfile/.devcontainer.json		a session
+same	cli/src/test/container-features/configs/lockfile-dependson/.devcontainer.json		a session
+same	cli/src/test/container-features/configs/lockfile-frozen/.devcontainer.json		a session
+same	cli/src/test/container-features/configs/lockfile-frozen-no-lockfile/.devcontainer.json		a session
+same	cli/src/test/container-features/configs/lockfile-generate-from-empty-file-frozen/.devcontainer/devcontainer.json		a session
+same	cli/src/test/container-features/configs/lockfile-generate-from-empty-file/.devcontainer/devcontainer.json		a session
+same	cli/src/test/container-features/configs/lockfile-no-lockfile/.devcontainer.json		a session
+same	cli/src/test/container-features/configs/lockfile-oci-integrity/.devcontainer.json		a session
+same	cli/src/test/container-features/configs/lockfile-outdated/.devcontainer.json		a session
+refused by both	cli/src/test/container-features/configs/lockfile-outdated-command/.devcontainer.json	environment.feature_not_allowed: A Feature has a name in none of the known forms. | "[2026-12-31T22:27:03.007Z] Local file path parse error. Resolved path must be a child of the .devcontainer/ folder.  Parsed: /root/x18/corpus/cli/src/test/container-features/configs/lockfile-outdated-command/features/mylocalfeature2"	environment.feature_not_allowed a Feature
+same	cli/src/test/container-features/configs/lockfile-tarball-integrity/.devcontainer.json		environment.forbidden_property privileged
+same	cli/src/test/container-features/configs/lockfile-upgrade-command/.devcontainer.json		a session
+refused by the Studio	cli/src/test/container-features/configs/registry-compatibility/azure-anonymous/.devcontainer.json	environment.feature_not_allowed: A Feature was not found by the resolver. {"feature":"devcontainercli.azurecr.io/features/color:1"}	environment.feature_not_allowed a Feature
+refused by both	cli/src/test/container-features/configs/registry-compatibility/azure-registry-scoped/.devcontainer.json	environment.feature_not_allowed: A Feature was not found by the resolver. | "[2026-12-31T22:27:04.768Z] [httpOci] 401: Failed to fetch bearer token for 'privatedevcontainercli.azurecr.io': {\"errors\":[{\"code\":\"UNAUTHORIZED\",\"message\":\"authentication required, visit https://aka.ms/acr/authorization for more information. CorrelationId: 782fb915-8f80-494b-8d68-d510f5c13671\"}]}"	environment.feature_not_allowed a Feature
+same	cli/src/test/container-features/configs/registry-compatibility/github-anonymous/.devcontainer.json		a session
+refused by both	cli/src/test/container-features/configs/registry-compatibility/github-private/.devcontainer.json	environment.feature_not_allowed: A Feature was not found by the resolver. | "[2026-12-31T22:27:06.846Z] [httpOci] 401: Failed to fetch bearer token for 'ghcr.io': {\"errors\":[{\"code\":\"UNAUTHORIZED\",\"message\":\"authentication required\"}]}"	environment.feature_not_allowed a Feature
+same	cli/src/test/container-templates/example-templates-sets/simple/src/alpine/.devcontainer.json		a session
+same	cli/src/test/container-templates/example-templates-sets/simple/src/cpp/.devcontainer/devcontainer.json		environment.forbidden_property capAdd
+same	cli/src/test/container-templates/example-templates-sets/simple/src/mytemplate/.devcontainer/devcontainer.json		environment.forbidden_property privileged
+same order, with Compose	cli/src/test/container-templates/example-templates-sets/simple/src/node-mongo/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	features/.devcontainer/devcontainer.json		environment.forbidden_property privileged
+same	images/.devcontainer/devcontainer.json		environment.forbidden_property privileged
+same	images/src/anaconda/.devcontainer/devcontainer.json		a session
+same	images/src/base-alpine/.devcontainer/devcontainer.json		a session
+same	images/src/base-debian/.devcontainer/devcontainer.json		a session
+same	images/src/base-ubuntu/.devcontainer/devcontainer.json		a session
+same	images/src/cpp/.devcontainer/devcontainer.json		environment.forbidden_property capAdd
+same	images/src/dotnet/.devcontainer/devcontainer.json		a session
+same	images/src/go/.devcontainer/devcontainer.json		environment.forbidden_property capAdd
+same	images/src/java-8/.devcontainer/devcontainer.json		a session
+same	images/src/java/.devcontainer/devcontainer.json		a session
+same	images/src/javascript-node/.devcontainer/devcontainer.json		a session
+same	images/src/jekyll/.devcontainer/devcontainer.json		a session
+same	images/src/miniconda/.devcontainer/devcontainer.json		a session
+same	images/src/php/.devcontainer/devcontainer.json		a session
+same	images/src/python/.devcontainer/devcontainer.json		a session
+same	images/src/ruby/.devcontainer/devcontainer.json		a session
+same	images/src/rust/.devcontainer/devcontainer.json		environment.forbidden_property capAdd
+same	images/src/typescript-node/.devcontainer/devcontainer.json		a session
+same	images/src/universal/.devcontainer/devcontainer.json		environment.forbidden_property privileged
+same	templates/.devcontainer/devcontainer.json		environment.forbidden_property privileged
+same	templates/src/alpine/.devcontainer/devcontainer.json		a session
+same order, with Compose	templates/src/anaconda-postgres/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	templates/src/anaconda/.devcontainer/devcontainer.json		a session
+same order, with Compose	templates/src/cpp-mariadb/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	templates/src/cpp/.devcontainer/devcontainer.json		environment.forbidden_property capAdd
+same	templates/src/debian/.devcontainer/devcontainer.json		a session
+same order, with Compose	templates/src/docker-existing-docker-compose/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+refused by the tool	templates/src/docker-existing-dockerfile/.devcontainer/devcontainer.json	"[2026-12-31T22:28:19.030Z] @devcontainers/cli 0.93.0. Node.js v22.24.0. linux 6.8.0-155-generic x64."	a session
+same	templates/src/docker-in-docker/.devcontainer/devcontainer.json		environment.forbidden_property privileged
+same order, with Compose	templates/src/docker-outside-of-docker-compose/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	templates/src/docker-outside-of-docker/.devcontainer/devcontainer.json		environment.forbidden_property securityOpt
+same	templates/src/dotnet-fsharp/.devcontainer/devcontainer.json		a session
+same order, with Compose	templates/src/dotnet-mssql/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same order, with Compose	templates/src/dotnet-postgres/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	templates/src/dotnet/.devcontainer/devcontainer.json		a session
+same order, with Compose	templates/src/go-postgres/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	templates/src/go/.devcontainer/devcontainer.json		environment.forbidden_property capAdd
+same order, with Compose	templates/src/java-postgres/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	templates/src/java/.devcontainer/devcontainer.json		a session
+same order, with Compose	templates/src/javascript-node-mongo/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same order, with Compose	templates/src/javascript-node-postgres/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	templates/src/javascript-node/.devcontainer/devcontainer.json		a session
+same	templates/src/jekyll/.devcontainer/devcontainer.json		a session
+same	templates/src/kubernetes-helm-minikube/.devcontainer/devcontainer.json		environment.forbidden_property privileged
+refused by the Studio	templates/src/kubernetes-helm/.devcontainer/devcontainer.json	environment.forbidden_property: The variable ${env} would read the environment of a local machine, and there is none. {"property":"mounts","property_source":"file","variable":"env"}	environment.forbidden_property ${env}
+same	templates/src/markdown/.devcontainer/devcontainer.json		a session
+same order, with Compose	templates/src/miniconda-postgres/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	templates/src/miniconda/.devcontainer/devcontainer.json		a session
+same order, with Compose	templates/src/php-mariadb/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	templates/src/php/.devcontainer/devcontainer.json		a session
+same order, with Compose	templates/src/postgres/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+refused by the tool	templates/src/powershell/.devcontainer/devcontainer.json	"[2026-12-31T22:28:49.094Z] Error fetching image details: No manifest found for docker.io/mcr.microsoft.com/powershell:lts-debian-12."	a session
+same	templates/src/python/.devcontainer/devcontainer.json		a session
+same order, with Compose	templates/src/ruby-rails-postgres/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	templates/src/ruby/.devcontainer/devcontainer.json		a session
+same order, with Compose	templates/src/rust-postgres/.devcontainer/devcontainer.json		environment.compose_unsupported dockerComposeFile
+same	templates/src/rust/.devcontainer/devcontainer.json		environment.forbidden_property capAdd
+same	templates/src/typescript-node/.devcontainer/devcontainer.json		a session
+same	templates/src/ubuntu/.devcontainer/devcontainer.json		a session
+same	templates/src/universal/.devcontainer/devcontainer.json		environment.forbidden_property privileged
+
+{"refused by both": 12, "refused by the Studio": 12, "refused by the tool": 3, "same": 101, "same order, with Compose": 27}, several Features in the same order: 49
+What a start of each would get: {
+    "a session": 77,
+    "environment.compose_unsupported dockerComposeFile": 30,
+    "environment.feature_not_allowed a Feature": 18,
+    "environment.forbidden_property ${env}": 1,
+    "environment.forbidden_property ${localEnv}": 2,
+    "environment.forbidden_property build.options": 3,
+    "environment.forbidden_property capAdd": 7,
+    "environment.forbidden_property privileged": 16,
+    "environment.forbidden_property securityOpt": 1,
+}

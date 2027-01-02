@@ -1,7 +1,9 @@
 //! The repository traits. Every refusal is an [`Error`] with a registered
 //! code; `store.unavailable` is the store's own.
 
+use crate::backup::BackupRecord;
 use crate::model::*;
+use crate::watch::Watched;
 use openseat_studio_types::audit::{Actor, AuditEvent, NewAuditEvent};
 use openseat_studio_types::error::{Error, Result};
 use openseat_studio_types::id::{
@@ -11,14 +13,14 @@ use openseat_studio_types::id::{
 use openseat_studio_types::identity::SignInMethod;
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::{ApiTokenId, SecretHash};
-use openseat_studio_types::session::{Session, SessionEvent};
+use openseat_studio_types::session::{Session, SessionEvent, SessionState};
 use openseat_studio_types::{Handle, Timestamp};
 
 /// The events of a change.
 pub type Events = Vec<NewAuditEvent>;
 
 /// Declares a trait whose methods give boxed futures, so that a store can
-/// stand behind `Arc<dyn Store>`.
+/// stand behind `Arc<dyn Store>`, and has a [`Watched`] store pass each call on.
 macro_rules! repository {
     ($( $(#[$tdoc:meta])* trait $trait:ident {
         $( $(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $out:ty; )*
@@ -26,6 +28,12 @@ macro_rules! repository {
         $(#[$tdoc])*
         pub trait $trait: Send + Sync {
             $( $(#[$doc])* fn $name(&self, $($arg: $ty),*) -> BoxFuture<'_, Result<$out>>; )*
+        }
+
+        impl $trait for Watched {
+            $( fn $name(&self, $($arg: $ty),*) -> BoxFuture<'_, Result<$out>> {
+                self.measured(stringify!($name), $trait::$name(self.store(), $($arg),*))
+            } )*
         }
     )* };
 }
@@ -46,7 +54,10 @@ repository! {
         /// Puts another fingerprint in the place of `old`, for the holder of
         /// the lease. `false` where that is not there any more.
         fn replace_key_fingerprint(old: Option<String>, new: String) -> bool;
-        /// Takes the lease where nobody holds it. `None` is `store.lease_held`.
+        /// Takes the lease where nobody holds it, or where this holder does
+        /// and does not know it, because the answer was lost. So nothing that
+        /// needs the lease may run in this process. The epoch is a new one
+        /// each time. `None` is `store.lease_held`.
         fn take_lease(holder: InstanceId, ttl: std::time::Duration, now: Timestamp) -> Option<Lease>;
         /// Takes the lease from a holder that has stopped without a word,
         /// while the row is still as it was `seen`. `None` where it moved.
@@ -63,6 +74,26 @@ repository! {
         /// retention has let go, in small transactions (DATA-06). Gives the
         /// number of rows by table.
         fn clean_up(retention: Retention, now: Timestamp) -> Vec<(String, u64)>;
+    }
+
+    /// What a backup and an upgrade note and ask (OPS-03, OPS-04).
+    trait Upkeep {
+        /// The last backup that was made.
+        fn last_backup() -> Option<BackupRecord>;
+        /// Remembers a backup in the place of the one before.
+        fn record_backup(backup: BackupRecord, events: Events, now: Timestamp) -> ();
+        /// The version of the program that serves the store.
+        fn serving_version() -> String;
+        /// Whether that program can go on with the store once this one has
+        /// brought it to its own version.
+        fn rolls_back() -> bool;
+        /// Lets no session start until the drain is closed. `false` where it
+        /// was open.
+        fn open_drain(events: Events, now: Timestamp) -> bool;
+        /// The reverse. `false` where it was not open.
+        fn close_drain(events: Events, now: Timestamp) -> bool;
+        /// The sessions that have an object or are about to change.
+        fn undrained() -> Vec<Undrained>;
     }
 
     /// The audit log.
@@ -261,6 +292,10 @@ repository! {
         /// Sessions, the newest first. A row that cannot be read is left out
         /// and reported once in the log, so that it stops no other session.
         fn sessions(filter: SessionFilter, page: Page<SessionId>) -> Vec<Session>;
+        /// How many sessions each backend has in each state, by the name of
+        /// the backend. A pair without a session is left out, and so are rows
+        /// whose state is unknown, which are reported once in the log.
+        fn session_counts() -> Vec<(String, SessionState, u64)>;
         /// Moves a session. `None` where its row changed since it was read:
         /// the caller reads and decides again.
         fn change_session(change: SessionChange, events: Events, now: Timestamp) -> Option<Session>;
@@ -364,6 +399,7 @@ repository! {
 /// The whole store.
 pub trait Store:
     Installation
+    + Upkeep
     + Audit
     + Users
     + HomeCleanups
@@ -380,6 +416,7 @@ pub trait Store:
 
 impl<
     T: Installation
+        + Upkeep
         + Audit
         + Users
         + HomeCleanups

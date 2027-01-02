@@ -18,6 +18,13 @@ const AHEAD: &[&str] = &[
     "storage.cleanup",
     "policy.get",
     "policy.explain",
+    "offline.status",
+    "backup.status",
+    "backup.create",
+    "restore.dry_run",
+    "restore.apply",
+    "upgrade.prepare",
+    "telemetry.status",
 ];
 
 /// An HTTP method.

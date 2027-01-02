@@ -184,9 +184,6 @@ fn text_that_is_not_toml_is_one_error() {
 #[test]
 fn a_part_of_a_later_stage_is_refused_by_name() {
     for (more, stage) in [
-        ("[auth]\nmethods = [\"local\", \"saml\"]", 6),
-        ("[auth]\nmethods = [\"ldap\"]", 6),
-        ("[telemetry]\notlp_endpoint = \"http://localhost:4317\"", 6),
         ("[repositories]\nenabled = true", 5),
         ("[agent]\nurl = \"https://studio.example.com\"", 4),
         (
@@ -218,6 +215,54 @@ fn the_ssh_section_is_read_and_has_ranges() {
         "auth_timeout = \"11m\"",
     ] {
         assert_eq!(only(&format!("[ssh]\n{more}")).0, ErrorCode::ConfigBadValue);
+    }
+}
+
+/// OPS-05: without the key nothing is exported, and a wrong address or word is
+/// refused before the start.
+#[test]
+fn the_telemetry_section_is_read() {
+    let read = |more: &str| Config::parse(&format!("{SMALL}{more}")).unwrap();
+    let telemetry = read("").telemetry;
+    assert_eq!(telemetry.otlp_endpoint, None);
+    assert_eq!(telemetry.protocol, OtlpProtocol::Grpc);
+    let telemetry = read(
+        "[telemetry]\notlp_endpoint = \"http://collector.example.net:4318\"\nprotocol = \"http\"",
+    )
+    .telemetry;
+    let endpoint = telemetry.otlp_endpoint.as_deref();
+    assert_eq!(endpoint, Some("http://collector.example.net:4318"));
+    assert_eq!(telemetry.protocol, OtlpProtocol::Http);
+    for endpoint in [
+        "http://[::1]:4317",
+        "https://[2001:db8::1]",
+        "http://127.0.0.1:65535/x?key=a:b",
+        "http://otel_collector/",
+        "https://Collector-1.example.net:4318/a/b",
+    ] {
+        let telemetry = read(&format!("[telemetry]\notlp_endpoint = \"{endpoint}\"")).telemetry;
+        assert_eq!(telemetry.otlp_endpoint.as_deref(), Some(endpoint));
+    }
+    for more in [
+        "protocol = \"http/json\"",
+        "otlp_endpoint = \"collector:4317\"",
+        "otlp_endpoint = \"http://name:word@collector.example.net\"",
+        "otlp_endpoint = \"http://[::1\"",
+        "otlp_endpoint = \"http://[::1]x:4317\"",
+        "otlp_endpoint = \"http://[host]:4317\"",
+        "otlp_endpoint = \"http://ho_st%zz\"",
+        "otlp_endpoint = \"http://ho\\\\st\"",
+        "otlp_endpoint = \"http://ho|st\"",
+        "otlp_endpoint = \"http://:4317\"",
+        "otlp_endpoint = \"http://host:\"",
+        "otlp_endpoint = \"http://host:0\"",
+        "otlp_endpoint = \"http://host:+80\"",
+        "otlp_endpoint = \"http://host:99999\"",
+        "otlp_endpoint = \"http://host:1:2\"",
+    ] {
+        let (code, text) = only(&format!("[telemetry]\n{more}"));
+        assert_eq!(code, ErrorCode::ConfigBadValue, "{more}");
+        assert!(!text.contains("word@"), "{text}");
     }
 }
 
@@ -669,6 +714,50 @@ fn pam_is_read_with_its_rules() {
     assert_eq!(code, ErrorCode::ConfigUnknownKey);
 }
 
+/// X-25 failed, so its fallback holds: the method is refused, and the message
+/// says what to use instead. The keys below it add nothing to that.
+#[test]
+fn saml_is_refused_and_the_message_names_the_way_out() {
+    for methods in ["\"saml\"", "\"local\", \"saml\"", "\"oidc\", \"saml\""] {
+        let oidc = if methods.contains("oidc") {
+            OIDC.split_once("[auth.oidc]").unwrap().1
+        } else {
+            ""
+        };
+        let (code, text) = only(&format!(
+            "[auth]\nmethods = [{methods}]\n[auth.saml]\nidp_metadata = \"/etc/idp.xml\"\n[auth.oidc]{oidc}"
+        ));
+        assert_eq!(code, ErrorCode::ConfigBadValue, "{methods}");
+        for word in ["auth.methods", "\"saml\"", "\"oidc\""] {
+            assert!(text.contains(word), "{methods}: {text}");
+        }
+        assert!(!text.contains("stage"), "{methods}: {text}");
+    }
+}
+
+/// No message sends anybody to a method that is then refused.
+#[test]
+fn no_message_offers_saml() {
+    for word in ["Saml", "nope"] {
+        let (_, text) = only(&format!("[auth]\nmethods = [\"{word}\"]"));
+        assert!(text.contains("\"oidc\""), "{text}");
+        assert!(!text.contains("\"saml\""), "{text}");
+    }
+    let (code, text) = only(
+        "[[identity.mapping]]\nmethod = \"saml\"\nsubject = \"https://idp.example.com|1\"\naccount = \"ada\"",
+    );
+    assert_eq!(code, ErrorCode::ConfigBadValue);
+    for word in [
+        "identity.mapping[1].method",
+        "\"saml\"",
+        "broker",
+        "\"oidc\"",
+    ] {
+        assert!(text.contains(word), "{text}");
+    }
+    assert!(!text.contains("does not list"), "{text}");
+}
+
 /// DL-074: the table of a method that is off keeps the names of its keys, and
 /// nothing else of it counts.
 #[test]
@@ -1063,4 +1152,21 @@ fn a_type_of_the_operator_is_known_by_its_file() {
         );
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// SIGN-13.
+#[test]
+fn a_key_of_a_host_account_begins_with_its_number() {
+    for (key, good) in [
+        ("1500|ana", true),
+        ("0|root", true),
+        ("ana|1500", false),
+        ("01500|ana", false),
+        ("+1500|ana", false),
+        ("4294967296|ana", false),
+        ("1500|", false),
+        ("|ana", false),
+    ] {
+        assert_eq!(SignInMethod::Pam.is_account_key(key), good, "{key}");
+    }
 }

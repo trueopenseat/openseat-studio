@@ -1,0 +1,181 @@
+same	every property		environment.forbidden_property forwardPorts
+same	a label with one object		environment.forbidden_property forwardPorts
+same	an entry that stands twice		environment.forbidden_property forwardPorts
+same	no label		environment.forbidden_property forwardPorts
+same	nothing		a session
+same	values that stand for nothing		environment.forbidden_property forwardPorts
+same	what a label has no say in		environment.forbidden_property workspaceMount
+same	the last mount for a target		a session
+same	variables		environment.config_invalid containerEnv
+same	host requirements		a session
+same	a gpu that is needed		environment.forbidden_property hostRequirements.gpu
+same	a chain of needs		a session
+same	the same twice		a session
+same	options of every kind		a session
+same	names as people sort them		a session
+same	an old name in installsAfter		a session
+same	a new name in installsAfter		a session
+same	two names of one Feature		a session
+same	tags of one Feature		a session
+same	an order that the file asks for		a session
+refused by both	a circle	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:06.305Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	a folder below		a session
+same	a file at the root		a session
+same	chance 0		a session
+same	chance 1		a session
+refused by both	chance 2	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:09.716Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 3		a session
+refused by both	chance 4	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:11.138Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 5	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:11.851Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 6		a session
+same	chance 7		a session
+same	chance 8		a session
+same	chance 9		a session
+refused by both	chance 10	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:16.437Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 11	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:17.254Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 12		a session
+same	chance 13		a session
+same	chance 14		a session
+same	chance 15		a session
+same	chance 16		a session
+refused by both	chance 17	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:22.480Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 18		a session
+same	chance 19		a session
+same	chance 20		a session
+refused by both	chance 21	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:26.548Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 22	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:27.271Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 23		a session
+same	chance 24		a session
+same	chance 25		a session
+refused by both	chance 26	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:32.804Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 27	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:37.004Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 28	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:38.144Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 29		a session
+same	chance 30		a session
+same	chance 31		a session
+same	chance 32		a session
+same	chance 33		a session
+same	chance 34		a session
+same	chance 35		a session
+refused by both	chance 36	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:49.032Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 37	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:49.643Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 38		a session
+same	chance 39		a session
+refused by both	chance 40	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:51.779Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 41		a session
+same	chance 42		a session
+refused by both	chance 43	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:53.559Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 44		a session
+same	chance 45		a session
+same	chance 46		a session
+same	chance 47		a session
+same	chance 48		a session
+refused by both	chance 49	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:41:57.773Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 50		a session
+same	chance 51		a session
+same	chance 52		a session
+refused by both	chance 53	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:00.360Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 54		a session
+refused by both	chance 55	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:02.226Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 56		a session
+refused by both	chance 57	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:03.183Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 58		a session
+same	chance 59		a session
+refused by both	chance 60	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:07.371Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 61		a session
+same	chance 62		a session
+same	chance 63		a session
+same	chance 64		a session
+same	chance 65		a session
+refused by both	chance 66	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:12.328Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 67		a session
+refused by both	chance 68	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:13.906Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 69		a session
+same	chance 70		a session
+refused by both	chance 71	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:16.904Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 72		a session
+refused by both	chance 73	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:18.904Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 74		a session
+refused by both	chance 75	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:20.793Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 76		a session
+same	chance 77		a session
+same	chance 78		a session
+refused by both	chance 79	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:24.230Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 80		a session
+same	chance 81		a session
+same	chance 82		a session
+refused by both	chance 83	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:26.839Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 84		a session
+refused by both	chance 85	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:28.124Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 86	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:28.517Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 87		a session
+refused by both	chance 88	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:30.426Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 89		a session
+refused by both	chance 90	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:31.678Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 91		a session
+refused by both	chance 92	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:32.758Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 93		a session
+same	chance 94		a session
+refused by both	chance 95	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:35.289Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 96	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:35.707Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 97	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:36.099Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 98		a session
+refused by both	chance 99	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:37.329Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 100		a session
+same	chance 101		a session
+same	chance 102		a session
+same	chance 103		a session
+refused by both	chance 104	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:40.296Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 105		a session
+same	chance 106		a session
+same	chance 107		a session
+same	chance 108		a session
+refused by both	chance 109	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:43.128Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 110		a session
+same	chance 111		a session
+same	chance 112		a session
+refused by both	chance 113	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:47.086Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 114		a session
+same	chance 115		a session
+refused by both	chance 116	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:48.345Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 117	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:48.698Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 118	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:49.064Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 119	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:49.425Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 120		a session
+refused by both	chance 121	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:42:50.324Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 122		a session
+same	chance 123		a session
+same	chance 124		a session
+same	chance 125		a session
+same	chance 126		a session
+same	chance 127		a session
+same	chance 128		a session
+same	chance 129		a session
+same	chance 130		a session
+same	chance 131		a session
+refused by both	chance 132	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:43:02.575Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 133		a session
+refused by both	chance 134	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:43:05.538Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 135	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:43:06.223Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 136		a session
+same	chance 137		a session
+refused by both	chance 138	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:43:18.113Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 139		a session
+same	chance 140		a session
+refused by both	chance 141	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:43:22.809Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+refused by both	chance 142	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:43:23.237Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 143		a session
+same	chance 144		a session
+refused by both	chance 145	environment.feature_not_allowed: A Feature is part of a circle: each waits for another. | "[2026-12-31T22:43:26.072Z] Circular dependency detected!"	environment.feature_not_allowed a Feature
+same	chance 146		a session
+same	chance 147		a session
+same	chance 148		a session
+same	chance 149		a session
+
+{"refused by both": 52, "same": 121}, several Features in the same order: 107
+    "environment.config_invalid containerEnv": 1,
+    "environment.feature_not_allowed a Feature": 52,
+    "environment.forbidden_property forwardPorts": 5,
+    "environment.forbidden_property hostRequirements.gpu": 1,
+    "environment.forbidden_property workspaceMount": 1,
+}

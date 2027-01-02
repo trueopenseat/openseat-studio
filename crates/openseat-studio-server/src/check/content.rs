@@ -37,7 +37,7 @@ pub(super) async fn probes(
         ),
     ));
     out.push(html(config));
-    out.extend(extensions(config, external).await);
+    out.extend(extensions(config, around, external).await);
 }
 
 pub(super) const fn level_word(level: Level) -> &'static str {
@@ -294,7 +294,7 @@ fn html(config: &Config) -> Probe {
 
 /// CHK-STYP-04. The list and the address are judged when the file is read.
 /// What the mirror holds is another host's business and needs the flag.
-async fn extensions(config: &Config, external: bool) -> Option<Probe> {
+async fn extensions(config: &Config, around: &Surroundings, external: bool) -> Option<Probe> {
     const ID: &str = "CHK-STYP-04";
     let list = &config.extensions.allow_list;
     let Some(url) = &config.extensions.gallery_url else {
@@ -307,7 +307,7 @@ async fn extensions(config: &Config, external: bool) -> Option<Probe> {
     if !external {
         return None;
     }
-    let errors = mirror::compare(url, list).await;
+    let errors = mirror::compare(url, list, &around.catalogue.inventory()).await;
     let line = format!("extensions: mirror {url}, {} allow-listed", list.len());
     if errors.is_empty() {
         return Some(Probe::ok(ID, Area::SessionTypes, line));

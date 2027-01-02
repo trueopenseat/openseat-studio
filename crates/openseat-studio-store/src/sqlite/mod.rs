@@ -24,14 +24,20 @@ mod installation;
 mod migrations;
 #[path = "../sql/pins.rs"]
 mod pins;
+mod restore;
+#[path = "../sql/restore_rules.rs"]
+mod restore_rules;
 #[path = "../sql/sessions.rs"]
 mod sessions;
 #[path = "../sql/sharing.rs"]
 mod sharing;
 #[path = "../sql/sign_ins.rs"]
 mod sign_ins;
+mod snapshot;
 #[path = "../sql/tokens.rs"]
 mod tokens;
+#[path = "../sql/upkeep.rs"]
+mod upkeep;
 #[path = "../sql/users.rs"]
 mod users;
 
@@ -57,7 +63,10 @@ use SqliteStore as Engine;
 use common::finish;
 #[cfg(test)]
 use migrations::{MIGRATIONS, Migration, migrate_by};
-use migrations::{judge, migrate, start_first};
+use migrations::{judge, judge_for_upgrade, migrate, start_first};
+pub(crate) use migrations::{newer_is_served as may_serve, own_version};
+pub use restore::Restorer;
+pub(crate) use restore::{LOOKED_AT, old_store, open_snapshot, tables_of};
 use sqlx::sqlite::{SqliteConnection as Connection, SqliteRow as Record};
 use sqlx::{Sqlite as Database, SqlitePool as Migrator};
 
@@ -151,6 +160,16 @@ impl SqliteStore {
     /// the server (DL-305). It never makes the file, never changes the schema
     /// and takes no lease, so the changes that need one are refused.
     pub async fn open_beside(path: &Path, busy_timeout: Duration) -> Result<Self> {
+        Self::open_on_host(path, busy_timeout, false).await
+    }
+
+    /// The same for `upgrade prepare`, which also takes the store of an older
+    /// release and leaves its version as it is (DL-305).
+    pub async fn open_for_upgrade(path: &Path, busy_timeout: Duration) -> Result<Self> {
+        Self::open_on_host(path, busy_timeout, true).await
+    }
+
+    async fn open_on_host(path: &Path, busy_timeout: Duration, older: bool) -> Result<Self> {
         if !path.is_file() {
             return Err(start_first());
         }
@@ -161,7 +180,12 @@ impl SqliteStore {
             .busy_timeout(busy_timeout);
         // The second connection serves a read beside an open change.
         let store = Self::open_existing(options, 2).await?;
-        match judge(&store.writer).await {
+        let judged = if older {
+            judge_for_upgrade(&store.writer).await
+        } else {
+            judge(&store.writer).await
+        };
+        match judged {
             Ok(()) => Ok(store),
             Err(error) => {
                 store.close().await;

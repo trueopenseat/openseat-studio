@@ -13,10 +13,11 @@ use axum::Json;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, StatusCode, header};
-use openseat_studio_auth::{Admitted, Browser, Origin, SignIn, SignedIn};
+use openseat_studio_auth::{Admitted, Browser, CANNOT_CONFIRM, Origin, SignIn, SignedIn};
 use openseat_studio_store::model::DeviceGrant;
 use openseat_studio_types::api::{Me, Problem};
 use openseat_studio_types::authz::Scope;
+use openseat_studio_types::config::Oidc;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::identity::SignInMethod;
 use openseat_studio_types::names::{ERROR_HEADER, FLOW_COOKIE, SESSION_COOKIE};
@@ -127,7 +128,10 @@ fn no_form(error: &Error) -> Html {
 pub struct SignInForm<'a> {
     pub local: bool,
     pub pam: bool,
+    pub ldap: bool,
     pub provider: bool,
+    /// Whether the provider can say that a sign-in was just now.
+    pub provider_says_when: bool,
     pub next: Option<&'a str>,
     pub again: bool,
     /// The form that was sent, with the name in it.
@@ -142,59 +146,91 @@ impl SignInForm<'_> {
         Self {
             local: auth.lists(SignInMethod::Local),
             pam: auth.lists(SignInMethod::Pam),
+            ldap: auth.lists(SignInMethod::Ldap),
             provider: auth.lists(SignInMethod::Oidc),
+            provider_says_when: auth.oidc.as_ref().is_some_and(Oidc::says_when),
             ..Self::default()
         }
     }
 
-    const fn is_any(&self) -> bool {
+    fn is_any(&self) -> bool {
         self.has_form() || self.provider
     }
 
-    const fn has_form(&self) -> bool {
-        self.local || self.pam
+    fn has_form(&self) -> bool {
+        self.forms().next().is_some()
+    }
+
+    /// The ways that ask for a password here, in the order of the page.
+    fn forms(&self) -> impl Iterator<Item = SignInMethod> {
+        [
+            (self.pam, SignInMethod::Pam),
+            (self.ldap, SignInMethod::Ldap),
+            (self.local, SignInMethod::Local),
+        ]
+        .into_iter()
+        .filter_map(|(on, method)| on.then_some(method))
+    }
+
+    /// The link to the provider, or why it is of no use here.
+    fn to_provider(&self) -> Html {
+        if self.again && !self.provider_says_when {
+            return html!(r#"<p class="note">{why}</p>"#, why = CANNOT_CONFIRM);
+        }
+        let members = [
+            self.again.then(|| "again=1".to_owned()),
+            self.next.map(|next| format!("next={}", encode(next))),
+        ];
+        let members: Vec<_> = members.into_iter().flatten().collect();
+        let mark = if members.is_empty() { "" } else { "?" };
+        html!(
+            r#"<div class="actions"><a class="btn wide{first}" href="/auth/oidc/start{members}">Sign in with your organisation</a></div>"#,
+            first = if self.has_form() { "" } else { " p" },
+            members = format!("{mark}{}", members.join("&")),
+        )
     }
 
     pub fn page(&self) -> Html {
         let body = html!(
             r#"<h1>Sign in</h1>
 {why}{refused}
-{provider}{pam}{local}"#,
+{provider}{forms}"#,
             why = self.again.then(|| html!(
-                r#"<p class="note">For your protection, what you asked for needs a sign-in of the last five minutes. Sign in again, then repeat it.</p>"#
+                r#"<p class="note">For your protection, what you asked for needs a sign-in of the last five minutes.{then}</p>"#,
+                // Not where nothing on this page can do it.
+                then = (self.has_form() || self.provider_says_when)
+                    .then(|| Html::fixed(" Sign in again, then repeat it.")),
             )),
             refused = self.refused.map(refusal),
-            provider = self.provider.then(|| html!(
-                r#"<div class="actions"><a class="btn wide{first}" href="/auth/oidc/start{next}">Sign in with your organisation</a></div>"#,
-                first = if self.has_form() { "" } else { " p" },
-                next = self.next.map(|next| format!("?next={}", encode(next))).unwrap_or_default(),
-            )),
-            pam = self.pam.then(|| self.password_form(SignInMethod::Pam)),
-            local = self.local.then(|| self.password_form(SignInMethod::Local)),
+            provider = self.provider.then(|| self.to_provider()),
+            forms = self
+                .forms()
+                .enumerate()
+                .map(|(at, method)| self.password_form(at, method))
+                .collect::<Html>(),
         );
         plain("Sign in", &Html::default(), &body)
     }
 
-    /// A form for a name and a password. The browser of a person who has both
-    /// keeps the two apart by the title.
-    fn password_form(&self, method: SignInMethod) -> Html {
-        let host = method == SignInMethod::Pam;
-        let first = host || !self.pam;
+    /// The form at this place of the page for a name and a password. A person
+    /// who has several keeps them apart by the title.
+    fn password_form(&self, at: usize, method: SignInMethod) -> Html {
+        let first = at == 0;
         let sent = self.sent.filter(|(of, _)| *of == method);
         let name = sent.map_or("", |(_, name)| name);
-        let title = match (self.local && self.pam, host) {
-            (false, _) => None,
-            (true, true) => Some("With your account on this server"),
-            (true, false) => Some("With a password of the Studio"),
-        };
+        let title = (self.forms().count() > 1).then_some(match method {
+            SignInMethod::Pam => "With your account on this server",
+            SignInMethod::Ldap => "With your account of your organisation",
+            _ => "With a password of the Studio",
+        });
         // An id stands once on a page.
-        let (id, password) = if first {
-            ("name", "password")
-        } else {
-            ("name-2", "password-2")
-        };
+        let (id, password) = [
+            ("name", "password"),
+            ("name-2", "password-2"),
+            ("name-3", "password-3"),
+        ][at.min(2)];
         html!(
-            r#"<form method="post" action="/auth/sign-in">{title}<input type="hidden" name="method" value="{method}">{next}
+            r#"<form method="post" action="/auth/sign-in">{title}<input type="hidden" name="method" value="{method}">{next}{again}
 <div class="field"><label for="{id}">Name</label><input id="{id}" name="name" value="{name}" required maxlength="{longest}" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"{on_name}></div>
 {password}
 <div class="actions"><button class="{primary}wide">Sign in</button></div></form>"#,
@@ -204,9 +240,18 @@ impl SignInForm<'_> {
                 r#"<input type="hidden" name="next" value="{next}">"#,
                 next = next
             )),
+            // A refusal brings the same page back, with its link to the
+            // provider.
+            again = self
+                .again
+                .then(|| Html::fixed(r#"<input type="hidden" name="again" value="1">"#)),
             id = id,
             name = name,
-            longest = if host { "64" } else { "256" },
+            longest = if method == SignInMethod::Pam {
+                "64"
+            } else {
+                "256"
+            },
             on_name = (self.sent.is_none() && first).then(|| Html::fixed(" autofocus")),
             password = password_field(
                 password,
@@ -271,9 +316,9 @@ const fn typed(code: ErrorCode) -> bool {
     )
 }
 
-/// The same for the password of a host account. The person can act on all
-/// that the host says of it, or try again.
-const fn typed_for_host(code: ErrorCode) -> bool {
+/// The same for the password of an account of the host or of a directory. The
+/// person can act on all that is said of it there, or try again.
+const fn typed_elsewhere(code: ErrorCode) -> bool {
     typed(code)
         || matches!(
             code,
@@ -329,6 +374,7 @@ async fn signed_in(visit: &Visit, request: Request) -> Page {
     let method = match fields.get("method") {
         Some("local") if methods.local => SignInMethod::Local,
         Some("pam") if methods.pam => SignInMethod::Pam,
+        Some("ldap") if methods.ldap => SignInMethod::Ldap,
         _ => {
             return Err(Error::new(
                 ErrorCode::RequestInvalid,
@@ -351,14 +397,19 @@ async fn signed_in(visit: &Visit, request: Request) -> Page {
     };
     let auth = &visit.site.app.auth;
     let (password, origin) = (Secret::new(password), visit.origin());
-    let done = if method == SignInMethod::Pam {
-        let done = auth.sign_in_pam(name, password, browser, origin).await;
-        done.map(SignIn::Done)
-    } else {
-        auth.sign_in_local(name, password, browser, origin).await
+    let done = match method {
+        SignInMethod::Pam => auth
+            .sign_in_pam(name, password, browser, origin)
+            .await
+            .map(SignIn::Done),
+        SignInMethod::Ldap => auth
+            .sign_in_ldap(name, password, browser, origin)
+            .await
+            .map(SignIn::Done),
+        _ => auth.sign_in_local(name, password, browser, origin).await,
     };
     let shown = match method {
-        SignInMethod::Pam => typed_for_host,
+        SignInMethod::Pam | SignInMethod::Ldap => typed_elsewhere,
         _ => typed,
     };
     match done {
@@ -371,6 +422,7 @@ async fn signed_in(visit: &Visit, request: Request) -> Page {
         Err(error) if shown(error.code) => {
             let form = SignInForm {
                 next: next.as_deref(),
+                again: fields.get("again").is_some(),
                 sent: Some((method, name)),
                 refused: Some(&error),
                 ..methods
@@ -718,7 +770,8 @@ pub async fn device_token(State(site): State<Site>, visit: Visit, request: Reque
 fn error_object(visit: &Visit, error: &Error, word: Option<&str>) -> Response {
     let shown = Problem::new(error, visit.request_id);
     if shown.status >= 500 {
-        tracing::error!(request_id = %visit.request_id, code = error.code.as_str(), "{}", error.message);
+        let request_id = crate::telemetry::logged(visit.request_id);
+        tracing::error!(request_id, code = error.code.as_str(), "{}", error.message);
     }
     let mut body = json!({"code": shown.code, "fault": shown.fault, "message": shown.detail});
     if let Some(word) = word {

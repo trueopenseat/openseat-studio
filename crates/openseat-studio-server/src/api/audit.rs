@@ -6,7 +6,7 @@ use super::standing::Standing;
 use super::{Answer, Call, json};
 use crate::App;
 use bytes::Bytes;
-use http::{HeaderValue, header};
+use http::{HeaderValue, Uri, header};
 use openseat_studio_store::Store;
 use openseat_studio_store::model::{AuditFilter, Page};
 use openseat_studio_types::audit::{AuditEvent, AuditKind, Outcome};
@@ -80,6 +80,12 @@ fn filter(query: &Query) -> Result<AuditFilter> {
     })
 }
 
+/// Refuses the address of an export that the operation would refuse, for the
+/// step of the pages before it.
+pub fn check_export(uri: &Uri) -> Result<()> {
+    filter(&Query::read(uri, &FILTER, &["kind"])?).map(drop)
+}
+
 async fn list(app: &App, call: &Call) -> Result<Answer> {
     let mut names = FILTER.to_vec();
     names.extend(["order", "cursor", "limit"]);
@@ -135,7 +141,8 @@ async fn export(app: &App, call: &Call) -> Result<Answer> {
     let request_id = call.request_id;
     tokio::spawn(async move {
         if let Err(e) = send(&store, &filter, first, &lines).await {
-            tracing::error!(%request_id, "an export ended before its end: {e}");
+            let request_id = crate::telemetry::logged(request_id);
+            tracing::error!(request_id, "an export ended before its end: {e}");
             // An error of the body cuts the connection, so the client does
             // not take the part for the whole.
             let _ = lines.send(Err(std::io::Error::other("cut"))).await;

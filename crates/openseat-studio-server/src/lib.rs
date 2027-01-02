@@ -7,6 +7,7 @@
 
 pub mod agents;
 pub mod api;
+pub mod backup;
 pub mod catalogue;
 pub mod check;
 pub mod health;
@@ -14,8 +15,12 @@ pub mod homes;
 mod keys;
 pub mod lifecycle;
 pub mod listener;
+pub mod restore;
 pub mod script;
 pub mod serve;
+pub mod telemetry;
+pub mod upgrade;
+pub mod usage;
 pub mod web;
 
 use openseat_studio_auth::{Auth, identity::Accounts};
@@ -60,6 +65,10 @@ pub struct App {
     pub lifecycle: Arc<lifecycle::Lifecycle>,
     /// The session hosts.
     pub proxy: Arc<Proxy>,
+    /// What goes to the collector of the operator, if there is one.
+    pub telemetry: telemetry::Telemetry,
+    /// What the sessions of this host use.
+    pub usage: Arc<usage::Usage>,
     /// What the health listener says.
     pub health: Arc<health::Health>,
     /// The lock on the data directory, where this server took it at its
@@ -148,6 +157,7 @@ impl App {
             }
         });
         let auth = Auth::new(config.clone(), store.clone(), clock.clone());
+        let usage = Arc::new(usage::Usage::new(clock.clone()));
         Self {
             config,
             store,
@@ -159,6 +169,8 @@ impl App {
             agents,
             lifecycle,
             proxy,
+            telemetry: telemetry::Telemetry::default(),
+            usage,
             health: Arc::default(),
             lock: None,
             running: api::request::Running::default(),

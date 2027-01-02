@@ -1,7 +1,7 @@
 //! The state of the installation, for administrators.
 
 use super::{Answer, Call, json};
-use crate::App;
+use crate::{App, backup};
 use openseat_studio_types::api::StoreStatus;
 use openseat_studio_types::authz::Target;
 use openseat_studio_types::error::{Error, Result};
@@ -12,7 +12,10 @@ pub async fn answer(app: &App, call: Call) -> Result<Answer> {
     call.query(&[], &[])?;
     match call.operation.id {
         "store.status" => json(&store_status(app).await?),
+        "offline.status" => json(&app.catalogue.offline(app.clock.now())),
+        "backup.status" => json(&backup::status(&*app.store, app.clock.now()).await?),
         "orphan.list" => json(&app.lifecycle.orphans().await?),
+        "telemetry.status" => json(&app.telemetry.status(&app.config)),
         id => Err(Error::unfinished(&format!("The operation {id}"))),
     }
 }

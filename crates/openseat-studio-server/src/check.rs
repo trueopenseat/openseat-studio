@@ -9,8 +9,9 @@ mod backends;
 mod content;
 mod extend;
 mod host;
+mod offline;
 mod pam;
-mod report;
+pub(crate) mod report;
 mod runtime;
 mod settings;
 mod shares;
@@ -235,11 +236,18 @@ async fn examine(config: &Arc<Config>, around: &Surroundings, external: bool) ->
     shares::probes(config, around, &mut probes).await;
     ssh::probes(config, &around.catalogue, &mut probes);
     extend::probes(config, around, &mut probes).await;
+    probes.push(offline::probe(config, &around.catalogue.inventory()));
     let mut external_not_run = Vec::new();
     if !external {
         external_not_run.extend(["CHK-LIFE-03", "CHK-LIFE-04"]);
+        if config.telemetry.otlp_endpoint.is_some() {
+            external_not_run.push("CHK-CFG-08");
+        }
         if config.auth.oidc.is_some() {
             external_not_run.push("CHK-SIGN-02");
+        }
+        if config.auth.ldap.is_some() {
+            external_not_run.push("CHK-SIGN-07");
         }
         if config.content.domain.is_some() {
             external_not_run.push("CHK-ORIG-02");

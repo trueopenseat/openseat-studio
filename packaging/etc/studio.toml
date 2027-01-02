@@ -133,8 +133,14 @@
 #max_processes = 4096
 
 #[extensions]
-# A gallery that you run, in place of Open VSX for code-server, and the only
-# extensions that may be installed from it. An empty list allows all.
+# A gallery that you run, in place of Open VSX for code-server, and the
+# extensions that it may have. `check --probe-external` reports any other.
+# Their digests stand in /etc/openseat-studio/artefacts.toml, with those of
+# the images of presets. No session starts from an image that is not there:
+#   [[artefacts]]
+#   kind = "image"                  # or "extension"
+#   artefact = "registry.example.org/ide"  # or "publisher.name@1.2.3"
+#   digest = "sha256:..."
 #gallery_url = "https://gallery.example.org"
 #allow_list = []
 
@@ -176,11 +182,20 @@
 
 # Sign-in at a provider: methods = ["local", "oidc"]. Register the address
 # https://<server.host>/auth/oidc/callback there.
+# Administrators are sent there to sign in again before some actions, such as
+# making a token with the scope "admin". That needs the claim auth_time in the
+# ID token. Where the provider does not send it, and with mode = "oauth2", keep
+# "local" in methods and give each administrator a password of the Studio:
+#   openseat-studio user add NAME --admin
+# docs/provider-sign-in.md of the source says more.
+# A provider that speaks only SAML needs an OpenID Connect broker in front of
+# it: this version refuses the method "saml".
 #[auth.oidc]
 #issuer = "https://idp.example.org"
 #client_id = "openseat-studio"
 #client_secret_file = "/etc/openseat-studio/oidc-client-secret"
 #scopes = ["openid", "profile"]
+# The claim with the groups: a list, or the name of one group.
 #groups_claim = "groups"
 # An empty list admits everybody whom the provider signs in.
 #allow_groups = []
@@ -192,6 +207,28 @@
 #http_timeout = "10s"
 # The people of this group are administrators.
 #[[auth.oidc.group_map]]
+#group = "studio-admins"
+#role = "administrator"
+
+# Sign-in with the passwords of an LDAP directory: methods = ["local", "ldap"].
+# Where this host has the accounts of the directory, "pam" is the better way.
+#[auth.ldap]
+# The host name is a part of what a user is known by, so take one that lasts.
+#url = "ldaps://ldap.example.org"
+# The authorities of its certificate, where the host does not trust them.
+#ca_cert = "/etc/openseat-studio/ldap-ca.pem"
+#bind_dn = "cn=studio,ou=services,dc=example,dc=org"
+#bind_password_file = "/etc/openseat-studio/ldap-password"
+#user_base = "ou=people,dc=example,dc=org"
+#user_filter = "(&(objectClass=inetOrgPerson)(uid={username}))"
+# "search" looks below group_base with group_filter, as "(member={dn})".
+#groups_from = "memberof"
+#allow_groups = []
+#provision = "on_first_sign_in"
+#posix_name_attribute = "uid"
+#timeout = "10s"
+# The people of this group are administrators.
+#[[auth.ldap.group_map]]
 #group = "studio-admins"
 #role = "administrator"
 
@@ -285,6 +322,10 @@
 # ?sslrootcert= names the authority that signed it.
 #url_file = "/etc/openseat-studio/store-url"
 #busy_timeout = "5s"
+# For "postgres". One connection is for the lease alone, and a value of 1 opens
+# two all the same. With 1 or 2, reads wait for changes, and a change that takes
+# long makes the server not ready. From 3 on, reads have connections of their
+# own.
 #max_connections = 10
 
 #[retention]
@@ -297,7 +338,16 @@
 #[log]
 #level = "info"
 #format = "text"
+# The id of the request in each line, which its answer has too, and the id of
+# its trace where [telemetry] is on.
 #request_id = true
+
+# Metrics, traces and this log for an OpenTelemetry collector of yours. Without
+# an address nothing is sent anywhere. "grpc" usually has port 4317 and "http"
+# port 4318. See docs/telemetry.md.
+#[telemetry]
+#otlp_endpoint = "http://localhost:4317"
+#protocol = "grpc"
 
 # Who may launch what, decided after every other check. With this section every
 # launch needs a rule with "permit" that matches, and one "forbid" that matches

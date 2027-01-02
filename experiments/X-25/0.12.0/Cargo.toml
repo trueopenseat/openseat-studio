@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "x-25-new"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "x-25-new"
+path = "main.rs"
+
+# The newest release on 2027-01-01.
+[dependencies]
+saml-rs = { version = "=0.12.0", default-features = false, features = ["crypto-rustcrypto"] }
+base64 = "0.22"

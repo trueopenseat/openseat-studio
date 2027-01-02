@@ -16,6 +16,7 @@
 //!   that would do,
 //! - `run` holds the lease and keeps all of this going.
 
+mod boot_clock;
 mod dry_run;
 mod helper_events;
 mod hooks;
@@ -40,11 +41,11 @@ pub(crate) use requests::with_decision;
 
 use crate::agents::Agents;
 use crate::catalogue::Catalogue;
-pub(crate) use lease::Keeper;
+pub(crate) use lease::{Held, Keeper};
 use openseat_studio_auth::identity::Accounts;
 use openseat_studio_launch::{Backends, Capabilities};
 use openseat_studio_store::Store;
-use openseat_studio_store::model::{Finding, Lease, Page, SessionChange, SessionFilter, Step};
+use openseat_studio_store::model::{Finding, Page, SessionChange, SessionFilter, Step};
 use openseat_studio_types::agent::PortListener;
 use openseat_studio_types::api::PolicyWarning;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
@@ -138,7 +139,7 @@ pub struct Lifecycle {
     lost: Notify,
     /// How the start asks for the lease, and the one that it took, until the
     /// run goes on with them.
-    begun: Mutex<Option<(Keeper, Option<Lease>)>>,
+    begun: Mutex<Option<(Keeper, Option<Held>)>>,
     /// Who is told of a session that runs no more.
     left_running: OnceLock<Box<dyn Fn(SessionId) + Send + Sync>>,
     memory: Mutex<Memory>,
@@ -282,8 +283,8 @@ impl Lifecycle {
     /// Goes on as the start has begun, with the lease where it has taken it
     /// (DATA-03). A store that several servers reach needs it before anything
     /// reads the store.
-    pub(crate) fn go_on_with(&self, keeper: Keeper, lease: Option<Lease>) {
-        *lock(&self.begun) = Some((keeper, lease));
+    pub(crate) fn go_on_with(&self, keeper: Keeper, held: Option<Held>) {
+        *lock(&self.begun) = Some((keeper, held));
     }
 
     /// Whether this instance holds the lease. While it does not, nothing of

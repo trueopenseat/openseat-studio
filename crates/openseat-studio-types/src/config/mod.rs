@@ -7,6 +7,7 @@
 
 mod extend;
 mod keys;
+mod ldap;
 mod reader;
 mod sign_in;
 
@@ -19,6 +20,7 @@ use crate::policy::Policy;
 use crate::session_type::{is_defined, is_type_name};
 use crate::sharing::{Ceiling, Sharing};
 use crate::units::{Duration, Size};
+pub use ldap::{Ldap, LdapMode, LdapSearch, MAX_LDAP_SUBJECT, Protection, USERNAME};
 use reader::Document;
 pub use sign_in::{Auth, External, Mapping, NameFrom, Oidc, OidcMode, ProxyHeader};
 use std::collections::HashSet;
@@ -33,6 +35,7 @@ pub struct Config {
     pub server: Server,
     pub store: Store,
     pub log: Log,
+    pub telemetry: Telemetry,
     /// Never empty, and exactly one is the default.
     pub backends: Vec<Backend>,
     pub content: Content,
@@ -148,6 +151,34 @@ pub struct Log {
     pub level: String,
     pub json: bool,
     pub request_id: bool,
+}
+
+/// `[telemetry]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct Telemetry {
+    /// The collector. Without it nothing is exported.
+    pub otlp_endpoint: Option<String>,
+    pub protocol: OtlpProtocol,
+}
+
+/// The wire form of `telemetry.protocol`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum OtlpProtocol {
+    Grpc,
+    Http,
+}
+
+impl OtlpProtocol {
+    /// The word of the key.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Grpc => "grpc",
+            Self::Http => "http",
+        }
+    }
 }
 
 /// One entry of `[[backends]]`.
@@ -361,6 +392,13 @@ impl Config {
                 json: d.text("log.format") == "json",
                 request_id: d.flag("log.request_id"),
             },
+            telemetry: Telemetry {
+                otlp_endpoint: d.opt_text("telemetry.otlp_endpoint"),
+                protocol: match d.text("telemetry.protocol").as_str() {
+                    "http" => OtlpProtocol::Http,
+                    _ => OtlpProtocol::Grpc,
+                },
+            },
             backends: backends(&mut d),
             content: content(&mut d),
             auth: sign_in::auth(&mut d),
@@ -460,6 +498,12 @@ impl Config {
                 h.proxy_secret_file.as_path(),
             )
         });
+        let ldap = self.auth.ldap.iter().filter_map(|l| match &l.mode {
+            LdapMode::Search {
+                bind_password_file, ..
+            } => Some(("auth.ldap.bind_password_file", bind_password_file.as_path())),
+            LdapMode::Template { .. } => None,
+        });
         let store = self
             .store
             .url_file
@@ -470,6 +514,7 @@ impl Config {
             .chain(content)
             .chain(auth)
             .chain(header)
+            .chain(ldap)
             .collect()
     }
 
@@ -490,6 +535,9 @@ impl Config {
         }
         if self.server.allow_insecure_cookies {
             out.push("server.allow_insecure_cookies is true: cookies are set over plain HTTP, for development only");
+        }
+        if self.auth.ldap.as_ref().is_some_and(|l| l.allow_insecure) {
+            out.push("auth.ldap.allow_insecure_ldap is true: passwords may cross the network to the directory as clear text, for development only");
         }
         out
     }

@@ -5,7 +5,7 @@
 //! request sent by its host to the Studio or to the proxy of the session
 //! hosts, or refused.
 
-use crate::{App, Client, api, web};
+use crate::{App, Client, api, telemetry, web};
 use axum::Router;
 use axum::body::Body;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, header};
@@ -379,8 +379,18 @@ impl Site {
 
     /// Answers one request, whatever its host.
     async fn handle(&self, request: Request<Incoming>, conn: Connection) -> Response<Body> {
-        let started = Instant::now();
         let request_id = RequestId::new();
+        let asked = self.app.telemetry.request(request_id, request.method());
+        asked.answer(self.answer(request, conn, request_id)).await
+    }
+
+    async fn answer(
+        &self,
+        request: Request<Incoming>,
+        conn: Connection,
+        request_id: RequestId,
+    ) -> Response<Body> {
+        let started = Instant::now();
         let method = request.method().clone();
         let page = web::wants_page(request.headers());
         let trusted = &self.app.config.server.trusted_proxies;
@@ -389,7 +399,14 @@ impl Site {
         let host = asked_host(request.headers(), client.trusted, studio, |host| {
             host == studio || self.app.proxy.serves(host)
         });
-        let span = tracing::info_span!("request", %request_id);
+        if host.as_deref() == Some(studio) {
+            telemetry::serves();
+        }
+        let span = tracing::info_span!(
+            "request",
+            request_id = telemetry::logged(request_id),
+            trace_id = telemetry::trace_id()
+        );
         let answer = async {
             // After a violation nothing on the connection can be trusted.
             if let Some(violation) = conn.framing.violation() {

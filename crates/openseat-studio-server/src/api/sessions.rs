@@ -20,7 +20,10 @@ use openseat_studio_types::authz::{Access, ReadKind, Target, read_is_audited};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::{SessionId, UserId};
 use openseat_studio_types::session::{Session, SessionState};
+use openseat_studio_types::usage::ResourceUse;
 use serde_json::{Value, json as object};
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -70,7 +73,28 @@ async fn view(app: &App, session: &Session) -> Result<SessionView> {
     let signals = app.lifecycle.signals(session);
     view.last_activity_at = signals.last_activity_at;
     view.warnings = signals.warnings;
+    view.resource_use = Some(usage_of(app, session));
     Ok(view)
+}
+
+/// What a session uses, by the kind of its backend.
+pub(super) fn usage_of(app: &App, session: &Session) -> ResourceUse {
+    let mut backends = app.config.backends.iter();
+    let backend = backends.find(|b| b.name == session.spec.backend);
+    app.usage.of(session, backend.map(|b| b.kind))
+}
+
+/// The names of the owners, for an administrator who sees the sessions of
+/// others and whose read is written down.
+async fn name_owners(app: &App, views: &mut [SessionView]) -> Result<()> {
+    let mut names = BTreeMap::new();
+    for view in views {
+        if let Entry::Vacant(new) = names.entry(view.owner) {
+            new.insert(app.store.user(view.owner).await?.map(|user| user.name));
+        }
+        view.owner_name = names[&view.owner].clone();
+    }
+    Ok(())
 }
 
 async fn list(app: &App, call: &Call) -> Result<Answer> {
@@ -131,6 +155,9 @@ async fn list(app: &App, call: &Call) -> Result<Answer> {
     for session in &answer.items {
         items.push(view(app, session).await?);
     }
+    if everything {
+        name_owners(app, &mut items).await?;
+    }
     json(&object!({ "items": items, "next_cursor": answer.next_cursor }))
 }
 
@@ -168,7 +195,10 @@ async fn get(app: &App, call: &Call) -> Result<Answer> {
     };
     call.query(&[], &[])?;
     let session = known(session)?;
-    let body = view(app, &session).await?;
+    let mut body = view(app, &session).await?;
+    if who.caller.administrator {
+        name_owners(app, std::slice::from_mut(&mut body)).await?;
+    }
     if read_is_audited(&who.caller, target) {
         let event = call
             .event(AuditKind::SessionViewed, Outcome::Success)

@@ -3,7 +3,6 @@
 
 use crate::sign_in::{attempt, outcome_of};
 use crate::{Auth, Browser, Origin, SignedIn};
-use openseat_studio_store::model::ThrottleKind;
 use openseat_studio_types::audit::Actor;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::identity::{ExternalIdentity, SignInMethod};
@@ -59,9 +58,10 @@ impl Auth {
                 method: SignInMethod::Pam,
                 account_key: format!("{}|{}", account.uid, account.name),
                 groups: account.groups,
-                posix_name: None,
+                posix_names: Vec::new(),
                 proposed_uid: None,
                 proposed_gid: None,
+                auth_time: Some(self.clock.now()),
             };
             let key = &identity.account_key;
             let holder = self
@@ -104,24 +104,16 @@ impl Auth {
                 ),
             ));
         }
-        let now = self.clock.now();
         // Many directories take a name in any case, so all of them are one.
-        let counters =
-            self.password_counters(SignInMethod::Pam, &name.to_ascii_lowercase(), origin);
-        self.reserve(&counters, now).await?;
-        if name.is_empty() || password.expose().is_empty() {
-            return Err(Error::of(ErrorCode::AuthInvalidCredentials));
-        }
-        let address = origin.address.to_canonical().to_string();
-        let result = self.broker.authenticate(name, password, address).await;
-        if !matches!(&result, Err(e) if e.code == ErrorCode::AuthInvalidCredentials) {
-            self.store.undo_attempt(counters.clone(), now).await?;
-        }
-        if result.is_ok()
-            && let Some(pair) = counters.into_iter().find(|c| c.kind == ThrottleKind::Pair)
-        {
-            self.store.clear_failures(pair.kind, pair.subject).await?;
-        }
-        result
+        let counted = name.to_ascii_lowercase();
+        let judge = async {
+            if name.is_empty() || password.expose().is_empty() {
+                return Err(Error::of(ErrorCode::AuthInvalidCredentials));
+            }
+            let address = origin.address.to_canonical().to_string();
+            self.broker.authenticate(name, password, address).await
+        };
+        self.count_password(SignInMethod::Pam, &counted, origin, judge)
+            .await
     }
 }

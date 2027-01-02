@@ -3,6 +3,7 @@
 
 use crate::error::{Error, ErrorCode, Result};
 use crate::names::is_account_name;
+use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -112,18 +113,22 @@ pub struct ExternalIdentity {
     pub account_key: String,
     /// The groups that the method reports.
     pub groups: Vec<String>,
-    /// The name of a host account that it proposes.
-    pub posix_name: Option<KeptName>,
+    /// The names of a host account that it proposes, each from another place.
+    pub posix_names: Vec<KeptName>,
     /// A uid that the method proposes, for a directory mode.
     pub proposed_uid: Option<u32>,
     /// The gid with it.
     pub proposed_gid: Option<u32>,
+    /// When the person last proved who they are, where the method knows it.
+    /// Without it the sign-in is good and not fresh (SIGN-08).
+    pub auth_time: Option<Timestamp>,
 }
 
 /// The name of a host account as a claim or a header gave it (SIGN-13).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeptName {
-    /// The claim or the header. The value counts only while the
+    /// The claim, the header or the attribute, and `{username}` for the name
+    /// that a person typed to a directory. The value counts only while the
     /// configuration names the same one.
     pub from: String,
     /// The value as it came.

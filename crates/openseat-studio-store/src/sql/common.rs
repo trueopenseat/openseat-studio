@@ -11,6 +11,7 @@ use super::migrations::{KEY_FINGERPRINT, own_version};
 use super::{Database, Engine, Record, Tx, audit, db};
 use crate::model::{Lease, StoreFacts};
 use crate::repo::{Events, unavailable};
+use crate::watch::Told;
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::InstanceId;
@@ -77,8 +78,11 @@ impl Engine {
 /// Ends a change with its audit events. They are written last, so that the
 /// order of their numbers is the order of the commits.
 pub(super) async fn finish(mut tx: Tx, events: Events, now: Timestamp) -> Result<()> {
+    let told = Told::of(&events);
     audit::append(&mut tx, events, now).await?;
-    tx.commit().await.map_err(db)
+    tx.commit().await.map_err(db)?;
+    told.written();
+    Ok(())
 }
 
 /// The columns of the row of the lease.
@@ -151,12 +155,15 @@ impl Engine {
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
+        let lease = held.as_ref().map(lease_of).transpose()?;
+        let own = self.epoch.load(Ordering::SeqCst);
         let drain: Option<i64> = row.try_get("drain_opened_at").map_err(db)?;
         Ok(StoreFacts {
             schema_version: row.try_get("version").map_err(db)?,
             binary_schema_version: own_version(),
             min_binary_version: row.try_get("min_binary_version").map_err(db)?,
-            lease: held.as_ref().map(lease_of).transpose()?,
+            lease_is_own: lease.as_ref().is_some_and(|lease| lease.epoch == own),
+            lease,
             drain_opened_at: drain.map(Timestamp::from_millis),
         })
     }

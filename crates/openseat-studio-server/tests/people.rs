@@ -15,6 +15,7 @@ use openseat_studio_types::id::{RequestId, UserId};
 use openseat_studio_types::identity::{ExternalIdentity, SignInMethod};
 use openseat_studio_types::names::SESSION_COOKIE;
 use openseat_studio_types::secret::Secret;
+use openseat_studio_types::time::Clock;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tower::ServiceExt;
@@ -115,15 +116,16 @@ impl People {
         }
     }
 
-    /// Signs `ana` in as a provider with these groups does.
+    /// Signs `ana` in as a provider with these groups does that asked her anew.
     async fn external(&self, groups: &[&str]) -> (UserId, By_) {
         let identity = ExternalIdentity {
             method: SignInMethod::Oidc,
             account_key: "https://idp.example.org|1".to_owned(),
             groups: groups.iter().map(|&g| g.to_owned()).collect(),
-            posix_name: None,
+            posix_names: Vec::new(),
             proposed_uid: None,
             proposed_gid: None,
+            auth_time: Some(self.studio.time.now()),
         };
         let auth = &self.studio.app.auth;
         let done = auth

@@ -86,6 +86,19 @@ impl ContainerLauncher {
                 ImageState::Present => return Ok(()),
                 ImageState::Failed => {
                     let reason = answer.reason.unwrap_or_default();
+                    if reason == helper::NOT_IN_REGISTRY {
+                        return Err(Error::new(
+                            ErrorCode::OfflineArtefactMissing,
+                            format!(
+                                "The image {} is not in its registry {}.",
+                                wanted.image,
+                                wanted.image.registry()
+                            ),
+                        )
+                        .with("kind", "image")
+                        .with("artefact", wanted.image.as_str())
+                        .with("mirror", wanted.image.registry()));
+                    }
                     return Err(refused(format!(
                         "The image {} could not be brought: {reason}.",
                         wanted.image
@@ -348,6 +361,24 @@ mod tests {
             assert!(error.message.contains(IMAGE));
             assert_eq!(names(&asked), ["check_host", "pull_image"]);
         }
+    }
+
+    /// AT-DEPL-07-2: the list named an image that the registry does not have.
+    /// Another try would not find it either.
+    #[tokio::test]
+    async fn at_depl_07_2_an_image_that_the_registry_lacks_is_named() {
+        let (request, material) = launch();
+        let (launcher, _) = launcher(|operation| {
+            Ok(match operation {
+                Operation::CheckHost(_) => facts(),
+                _ => json!({"state": "failed", "reason": helper::NOT_IN_REGISTRY}),
+            })
+        });
+        let error = launcher.start(request, material, later()).await;
+        let error = error.unwrap_err();
+        assert_eq!(error.code, ErrorCode::OfflineArtefactMissing);
+        assert_eq!(error.detail["artefact"], IMAGE);
+        assert!(error.message.contains(IMAGE));
     }
 
     /// The image of a repository session is an id, which no registry has.

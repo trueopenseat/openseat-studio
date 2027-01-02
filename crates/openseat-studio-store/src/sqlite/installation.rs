@@ -1,5 +1,6 @@
 //! The installation and its lease.
 
+use super::migrations::PROGRAM;
 use super::{SqliteStore, db};
 use crate::model::{Lease, Retention, StoreFacts};
 use crate::repo::Installation;
@@ -18,9 +19,9 @@ impl Installation for SqliteStore {
         Box::pin(self.read_facts())
     }
 
-    /// The open did it: no other process has the file.
-    fn prepare(&self, _now: Timestamp) -> BoxFuture<'_, Result<()>> {
-        Box::pin(std::future::ready(Ok(())))
+    /// The open brought the schema here: no other process has the file.
+    fn prepare(&self, now: Timestamp) -> BoxFuture<'_, Result<()>> {
+        Box::pin(self.serve_by(PROGRAM, now))
     }
 
     fn key_fingerprint(&self) -> BoxFuture<'_, Result<Option<String>>> {
@@ -47,7 +48,7 @@ impl Installation for SqliteStore {
                  VALUES ('active_instance', ?1, 1, ?2, ?3)
                  ON CONFLICT (name) DO UPDATE SET holder = excluded.holder, epoch = leases.epoch + 1,
                      acquired_at = excluded.acquired_at, expires_at = excluded.expires_at
-                 WHERE leases.expires_at <= ?2
+                 WHERE leases.expires_at <= ?2 OR leases.holder = excluded.holder
                  RETURNING holder, epoch, acquired_at, expires_at",
             )
             .bind(holder.to_string())

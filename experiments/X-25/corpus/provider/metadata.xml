@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="https://idp.example.test/metadata">
+  <md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
+    <md:KeyDescriptor use="signing">
+      <ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+        <ds:X509Data>
+          <ds:X509Certificate>MIICxDCCAaygAwIBAgIUInm01DWOc4nNkzg5iUdTMUH2uA8wDQYJKoZIhvcNAQELBQAwGzEZMBcGA1UEAwwQaWRwLmV4YW1wbGUudGVzdDAgFw0yNjAxMDEwMDAwMDBaGA8yMDU1MTIyNTAwMDAwMFowGzEZMBcGA1UEAwwQaWRwLmV4YW1wbGUudGVzdDCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAL6X3UIC1AMC0C/YZmnjnjVbKusvEbySwibeJBoZpeSjK6feQy/RWjQjHG4bq8VLxPtVyE5WPPWw8tgI6bQgzHQVnhF/215Mzb2RL08eeNJNLU9yNsUhK9mQbLHJB72fUgvyx27ahBHvDFR/oTi4Q5qaZW/k3ldk2YGn5oK9DzgGdinAYCT1YCLthpR2qq1pxN/5tkywGK5hDkpIGx+/zM6EwHpQeBPywUy+YxnyrS621UuTfVXkiuYgO+GRZ2hkh76X8ODyNZkjmcWTXi+zS6M8HQjZrYNWrUXCJM1QLY0E8v2Al3pljakNoNiU1yz4R/U7WAj7W0qNIrdjjPc90MMCAwEAATANBgkqhkiG9w0BAQsFAAOCAQEAoBAWN55Bzmlmw5dd/bn1xngNbjn2l7xrr6M7zEMTseUmmwBZT0vJaI7SwRtdNrEgrtXhK4av/fWlSo8ULBHoXPyfuQ29MS9TgGeLe8JODid44/PVO6+HByOvoBSVTgOA8lM8eQE4162h9YIzwK7fXqWiqGtpKvpq6NhGW4+j9fajuRQ+zmR5GBPZXTIiOBLDlhNmIc5J8uyb2mjwA2V9CmkLFVDze5cHJ7hb7Bg5KdvnZVT0iNJjyUJGQGMHPo/edmG2Tmgj3dden8T1Fm94b4bufouozIKLRiN1o+zvk/UMGL57Vp512awLEDZs2Xz8fgwOrYew5mePoY8ptyJBBw==</ds:X509Certificate>
+        </ds:X509Data>
+      </ds:KeyInfo>
+    </md:KeyDescriptor>
+    <md:KeyDescriptor use="encryption">
+      <ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+        <ds:X509Data>
+          <ds:X509Certificate>MIICxDCCAaygAwIBAgIUInm01DWOc4nNkzg5iUdTMUH2uA8wDQYJKoZIhvcNAQELBQAwGzEZMBcGA1UEAwwQaWRwLmV4YW1wbGUudGVzdDAgFw0yNjAxMDEwMDAwMDBaGA8yMDU1MTIyNTAwMDAwMFowGzEZMBcGA1UEAwwQaWRwLmV4YW1wbGUudGVzdDCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAL6X3UIC1AMC0C/YZmnjnjVbKusvEbySwibeJBoZpeSjK6feQy/RWjQjHG4bq8VLxPtVyE5WPPWw8tgI6bQgzHQVnhF/215Mzb2RL08eeNJNLU9yNsUhK9mQbLHJB72fUgvyx27ahBHvDFR/oTi4Q5qaZW/k3ldk2YGn5oK9DzgGdinAYCT1YCLthpR2qq1pxN/5tkywGK5hDkpIGx+/zM6EwHpQeBPywUy+YxnyrS621UuTfVXkiuYgO+GRZ2hkh76X8ODyNZkjmcWTXi+zS6M8HQjZrYNWrUXCJM1QLY0E8v2Al3pljakNoNiU1yz4R/U7WAj7W0qNIrdjjPc90MMCAwEAATANBgkqhkiG9w0BAQsFAAOCAQEAoBAWN55Bzmlmw5dd/bn1xngNbjn2l7xrr6M7zEMTseUmmwBZT0vJaI7SwRtdNrEgrtXhK4av/fWlSo8ULBHoXPyfuQ29MS9TgGeLe8JODid44/PVO6+HByOvoBSVTgOA8lM8eQE4162h9YIzwK7fXqWiqGtpKvpq6NhGW4+j9fajuRQ+zmR5GBPZXTIiOBLDlhNmIc5J8uyb2mjwA2V9CmkLFVDze5cHJ7hb7Bg5KdvnZVT0iNJjyUJGQGMHPo/edmG2Tmgj3dden8T1Fm94b4bufouozIKLRiN1o+zvk/UMGL57Vp512awLEDZs2Xz8fgwOrYew5mePoY8ptyJBBw==</ds:X509Certificate>
+        </ds:X509Data>
+      </ds:KeyInfo>
+    </md:KeyDescriptor>
+    <md:SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.test/simplesaml/saml2/idp/SingleLogoutService.php"/>
+    <md:NameIDFormat>urn:oasis:names:tc:SAML:2.0:nameid-format:transient</md:NameIDFormat>
+    <md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.test/simplesaml/saml2/idp/SSOService.php"/>
+  </md:IDPSSODescriptor>
+  <md:ContactPerson contactType="technical">
+    <md:EmailAddress>mailto:nobody@example.test</md:EmailAddress>
+  </md:ContactPerson>
+</md:EntityDescriptor>

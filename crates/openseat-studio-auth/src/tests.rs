@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering::SeqCst};
 
 mod flows;
+mod ldap;
 mod people;
 mod review;
 mod sign_ins;

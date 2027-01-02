@@ -4,6 +4,7 @@
 
 mod agent;
 mod crash;
+mod database;
 mod extend;
 mod homes;
 mod hooks;

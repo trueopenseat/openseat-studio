@@ -1,0 +1,11 @@
+[package]
+name = "x18-compare"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+openseat-studio-types = { path = "../../../crates/openseat-studio-types" }
+serde_json = "1"

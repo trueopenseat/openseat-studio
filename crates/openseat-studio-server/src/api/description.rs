@@ -44,6 +44,7 @@ fn codes(operation: &str) -> &'static [ErrorCode] {
             C::LauncherProtectionMissing,
             C::LauncherStartFailed,
             C::LauncherUnavailable,
+            C::OfflineArtefactMissing,
             C::RequestIdempotencyConflict,
         ],
         "session.resume" => &[
@@ -57,6 +58,7 @@ fn codes(operation: &str) -> &'static [ErrorCode] {
             C::LauncherProtectionMissing,
             C::LauncherStartFailed,
             C::LauncherUnavailable,
+            C::OfflineArtefactMissing,
         ],
         "session.stop" | "session.delete" | "session.force_delete" => &[
             C::SessionInvalidTransition,
@@ -115,6 +117,7 @@ fn codes(operation: &str) -> &'static [ErrorCode] {
         ],
         "session_type.status" => &[C::SessionTypeUnknown, C::LauncherUnavailable],
         "store.status" => &[C::StoreSchemaNewer],
+        "offline.status" => &[C::OfflineArtefactMissing],
         _ => &[],
     }
 }

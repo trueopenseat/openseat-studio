@@ -4,11 +4,13 @@
 //! Needs Node with Playwright and its Chromium. Without them the test fails;
 //! `OPENSEAT_SKIP_BROWSER_TESTS=1` skips it and says so.
 
+use super::admin::scene;
 use super::{Api, World, fill, tokens};
 use crate::Client;
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::routing::post;
+use openseat_studio_auth::NewUser;
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::id::RequestId;
 use openseat_studio_types::names::SESSION_COOKIE;
@@ -74,19 +76,61 @@ async fn control(
     axum::Json(changes.iter().map(shown).collect())
 }
 
+fn skipped() -> bool {
+    let skip = std::env::var(SKIP).is_ok_and(|v| v == "1");
+    if skip {
+        eprintln!("SKIPPED: {SKIP}=1, so nothing was checked in a browser.");
+    }
+    skip
+}
+
+async fn listener() -> (TcpListener, u16) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
 /// AT-INTF-01-1 to -4 in a browser: with and without scripts, with the
 /// keyboard alone, in the light and in the dark, and on a small screen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn at_intf_01_the_pages_in_a_browser() {
-    if std::env::var(SKIP).is_ok_and(|v| v == "1") {
-        eprintln!("SKIPPED: {SKIP}=1, so nothing was checked in a browser.");
+    if skipped() {
         return;
     }
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let (listener, port) = listener().await;
     let world = World::on(port).await;
     let sessions = fill(&world);
     tokens(&world);
+    let limit = Error::of(ErrorCode::SessionLimitReached);
+    let limit = openseat_studio_types::api::Problem::new(&limit, RequestId::new());
+    let more = json!({"sessions": sessions, "limit": limit});
+    drive(&world, listener, "pages.cjs", more, 12).await;
+}
+
+/// AT-INTF-03 in a browser: every page of the administrators in both
+/// schemes and on small screens, the keyboard, and a change without a script.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn at_intf_03_the_pages_of_administrators_in_a_browser() {
+    if skipped() {
+        return;
+    }
+    let (listener, port) = listener().await;
+    let world = World::on(port).await;
+    // One browser is signed in just now, the other long ago.
+    let new = NewUser {
+        administrator: true,
+        ..NewUser::local("adm")
+    };
+    let world = world.person(new).await;
+    let scene = scene(&world);
+    let more = json!({"bob": scene.bob, "event": scene.event, "sessions": scene.sessions,
+        "stale": "c".repeat(43)});
+    drive(&world, listener, "admin.cjs", more, 9).await;
+}
+
+/// Serves the pages of a world and runs a script against them.
+async fn drive(world: &World, listener: TcpListener, script: &str, more: Value, steps: usize) {
+    let port = listener.local_addr().unwrap().port();
     let client = Client {
         address: "192.0.2.7".parse().unwrap(),
         https: true,
@@ -110,14 +154,13 @@ async fn at_intf_01_the_pages_in_a_browser() {
             .await
             .unwrap();
     });
-    let limit = Error::of(ErrorCode::SessionLimitReached);
-    let limit = openseat_studio_types::api::Problem::new(&limit, RequestId::new());
-    let input = json!({
+    let mut input = json!({
         "origin": format!("https://{HOST}:{port}"), "host": HOST,
-        "cookie": {"name": SESSION_COOKIE, "value": world.cookie},
-        "sessions": sessions, "control": control_at, "limit": limit,
+        "cookie": {"name": SESSION_COOKIE, "value": world.cookie}, "control": control_at,
     });
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/browser/pages.cjs");
+    let more = more.as_object().unwrap().clone();
+    input.as_object_mut().unwrap().extend(more);
+    let script = format!("{}/tests/browser/{script}", env!("CARGO_MANIFEST_DIR"));
     let run = tokio::process::Command::new("node")
         .arg(script)
         .env("OPENSEAT_BROWSER_TEST", input.to_string())
@@ -135,5 +178,5 @@ async fn at_intf_01_the_pages_in_a_browser() {
     assert_eq!(seen["ok"], true, "{seen:#}");
     // A page that the policy refuses a part of says so on the console.
     assert_eq!(seen["complaints"], json!([]), "{seen:#}");
-    assert_eq!(seen["steps"].as_array().unwrap().len(), 12, "{seen:#}");
+    assert_eq!(seen["steps"].as_array().unwrap().len(), steps, "{seen:#}");
 }

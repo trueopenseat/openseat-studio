@@ -12,6 +12,7 @@ use openseat_studio_auth::{Browser, Origin, SignIn};
 use openseat_studio_launch::Backends;
 use openseat_studio_launch::fake::FakeHost;
 use openseat_studio_proxy::ladder::SuffixList;
+use openseat_studio_server::telemetry::Telemetry;
 use openseat_studio_server::{App, Client, api, serve, web};
 use openseat_studio_store::model::{AuditFilter, Page};
 use openseat_studio_store::{SqliteStore, Store};
@@ -83,7 +84,8 @@ impl Studio {
         let store = SqliteStore::open(&config.store.path, Duration::from_secs(5), clock.now())
             .await
             .unwrap();
-        let shared: Arc<dyn Store> = Arc::new(store.clone());
+        let telemetry = Telemetry::start(&config).unwrap();
+        let shared: Arc<dyn Store> = telemetry.watched(Arc::new(store.clone()));
         let installation = shared.installation_id().await.unwrap();
         let host = FakeHost::new(time.clone());
         let mut backends = Backends::default();
@@ -104,6 +106,7 @@ impl Studio {
         let mut app = App::with_suffixes(config, shared, clock, accounts, backends, &suffixes);
         app.auth = app.auth.with_broker(broker);
         app.catalogue.assume_installed();
+        app.telemetry = telemetry;
         Self {
             app,
             store,

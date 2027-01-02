@@ -3,10 +3,12 @@
 //! is a command of the agent, because the agent is on every host and runs in
 //! every image.
 
+use openseat_studio_types::helper::NOT_IN_REGISTRY;
 use openseat_studio_types::image::ImageRef;
 use openseat_studio_types::names::{AGENT_PROGRAM, READY_IMAGE, podman_options};
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
 
 const COMMAND: &str = "pull-image";
 const PODMAN: &str = "/usr/bin/podman";
@@ -86,6 +88,32 @@ fn commands(job: &Job) -> [Vec<String>; 3] {
     ]
 }
 
+/// Whether Podman says with this line that the registry has no such image. It
+/// ends every failure with the same status.
+fn says_missing(line: &str) -> bool {
+    line.trim_end().ends_with(": manifest unknown")
+}
+
+/// Runs Podman, and hands on what it says. The second value is whether the
+/// registry did not have the image.
+fn run(mut podman: Command) -> std::io::Result<(ExitStatus, bool)> {
+    let mut child = podman
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut is_missing = false;
+    if let Some(said) = child.stderr.take() {
+        for line in BufReader::new(said).split(b'\n') {
+            let line = line?;
+            let line = String::from_utf8_lossy(&line);
+            is_missing |= says_missing(&line);
+            eprintln!("{line}");
+        }
+    }
+    Ok((child.wait()?, is_missing))
+}
+
 /// Does the job where the arguments ask for it. What Podman says goes to the
 /// journal of the unit.
 pub fn main(args: &[String]) -> Option<ExitCode> {
@@ -98,16 +126,20 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         return Some(ExitCode::from(2));
     };
     for args in commands(&job) {
-        let done = Command::new(PODMAN)
+        let mut podman = Command::new(PODMAN);
+        podman
             .arg("--log-level=error")
             .args(podman_options(&job.root, &job.run_root))
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .status();
-        match done {
-            Ok(status) if status.success() => {}
-            Ok(_) => return Some(ExitCode::FAILURE),
+            .args(&args);
+        match run(podman) {
+            Ok((status, _)) if status.success() => {}
+            Ok((_, is_missing)) => {
+                // The helper takes the last line for the reason.
+                if is_missing {
+                    eprintln!("{NOT_IN_REGISTRY}");
+                }
+                return Some(ExitCode::FAILURE);
+            }
             Err(e) => {
                 eprintln!("{PODMAN} cannot be run: {e}");
                 return Some(ExitCode::FAILURE);
@@ -150,6 +182,20 @@ mod tests {
         assert_eq!(read(&args(&words)), None);
         assert!(main(&args(&["--version"])).is_none());
         assert!(main(&args(&[COMMAND, "--all"])).is_some());
+    }
+
+    /// AT-DEPL-07-2: the two answers of Podman 4.9, and of a shell in its place.
+    #[test]
+    fn a_registry_without_the_image_is_told_from_one_that_fails() {
+        let missing = "Error: initializing source docker://registry.example/a@sha256:00: reading manifest sha256:00 in registry.example/a: manifest unknown";
+        let down = "Error: initializing source docker://registry.example/a@sha256:00: pinging container registry registry.example: connection refused";
+        for (said, expected) in [(missing, true), (down, false)] {
+            assert_eq!(says_missing(said), expected);
+            let mut shell = Command::new("/bin/sh");
+            shell.args(["-c", "echo \"$1\" >&2; exit 125", "sh", said]);
+            let (status, is_missing) = run(shell).unwrap();
+            assert_eq!((status.code(), is_missing), (Some(125), expected));
+        }
     }
 
     #[test]

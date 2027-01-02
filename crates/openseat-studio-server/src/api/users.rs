@@ -4,8 +4,10 @@
 
 use super::account::{allowed, replayed, value};
 use super::request::{once, with_version};
+use super::sessions::usage_of;
 use super::{Answer, Call, json};
 use crate::App;
+use crate::usage::of_person;
 use http::StatusCode;
 use openseat_studio_auth::identity::Clearer;
 use openseat_studio_auth::{Admitted, By, NewUser};
@@ -121,6 +123,7 @@ fn view(user: User) -> UserView {
         created_at: user.created_at,
         login_identities: Vec::new(),
         identity_pins: Vec::new(),
+        resource_use: None,
     }
 }
 
@@ -149,6 +152,7 @@ async fn full(app: &App, user: User) -> Result<UserView> {
             pinned_at: pin.pinned_at,
         })
         .collect();
+    view.resource_use = Some(of_person(&*app.store, view.id, |s| usage_of(app, s)).await?);
     Ok(view)
 }
 
@@ -167,7 +171,10 @@ async fn list(app: &App, call: &Call) -> Result<Answer> {
         .store
         .users(name, query.parse("disabled")?, paging.page.clone())
         .await?;
-    let answer = paging.list(users, |user| user.name.clone(), view);
+    let mut answer = paging.list(users, |user| user.name.clone(), view);
+    for user in &mut answer.items {
+        user.resource_use = Some(of_person(&*app.store, user.id, |s| usage_of(app, s)).await?);
+    }
     // The event never holds a name that somebody searched for (DL-308).
     let mut filter = query.filter();
     if filter.get("name").is_some() {

@@ -4,6 +4,7 @@
 in between and the looks at the units need it."""
 
 import base64
+import contextlib
 import html
 import http.client
 import json
@@ -56,7 +57,8 @@ def show(unit, *names):
 
 
 def events(kind, subject):
-    with sqlite3.connect(f"{DATABASE}?mode=ro", uri=True) as store:
+    # Python closes it late by itself, and a restore refuses a store that is open.
+    with contextlib.closing(sqlite3.connect(f"{DATABASE}?mode=ro", uri=True)) as store:
         rows = store.execute(
             "SELECT outcome FROM audit_events WHERE kind = ? AND subject_id = ?", (kind, subject)
         )
@@ -211,13 +213,15 @@ class Browser:
 
 
 class Session:
-    def __init__(self, browser, kind, preset="standard"):
+    def __init__(self, browser, kind, preset="standard", backend=None, profile="small"):
         self.browser = browser
         body = {
             "session_type": kind,
             "environment": {"kind": "preset", "name": preset},
-            "resource_profile": "small",
+            "resource_profile": profile,
         }
+        if backend:
+            body["backend"] = backend
 
         def begins():
             answer = browser.ask("POST", "/api/v1/sessions", body)

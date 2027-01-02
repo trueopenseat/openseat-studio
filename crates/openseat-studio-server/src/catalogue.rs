@@ -6,11 +6,13 @@
 //! of the product changed.
 
 pub mod mirror;
+pub mod offline;
 pub mod operator;
 pub mod products;
 
 use crate::lifecycle::Limits;
 use crate::script::{self, Scripts, Workers};
+use offline::Inventory;
 use openseat_studio_types::api::{
     BackendView, PresetView, ProfileView, SessionTypeView, StartSession,
 };
@@ -26,7 +28,8 @@ use openseat_studio_types::image::ImageRef;
 use openseat_studio_types::launcher::{
     BackendKind, HomeSpec, Plan, Protection, protection_missing,
 };
-use openseat_studio_types::names;
+use openseat_studio_types::names::{self, ARTEFACTS_FILE};
+use openseat_studio_types::offline::OfflineStatus;
 use openseat_studio_types::policy::{Fact, Facts};
 use openseat_studio_types::scripted::{Context, Returned};
 use openseat_studio_types::session::{Environment, SessionSpec};
@@ -34,6 +37,7 @@ use openseat_studio_types::session_type::{
     BUILT_IN, CONTRACT_ONLY, DEFINITIONS_DIR, Definition, Idle, ListenerForm, Resolution, Signal,
     gallery_value, host_local_state, is_defined,
 };
+use openseat_studio_types::time::Timestamp;
 use operator::{Folder, Found, Own, Script};
 use products::{Installed, Products};
 use std::borrow::Cow;
@@ -132,6 +136,8 @@ pub struct Catalogue {
     refusals: Mutex<Refusals>,
     scripts: Arc<dyn Scripts>,
     products: Products,
+    /// What the operator wrote down about the mirrors.
+    artefacts: PathBuf,
 }
 
 /// The refused definitions of the operator, of which the audit log hears once
@@ -179,6 +185,7 @@ impl Catalogue {
             refusals: Mutex::default(),
             scripts,
             products,
+            artefacts: ARTEFACTS_FILE.into(),
         };
         for (name, text) in BUILT_IN {
             let read = catalogue.read(name, text);
@@ -204,6 +211,31 @@ impl Catalogue {
             }
         }
         catalogue
+    }
+
+    /// The same with another list of what the mirrors have.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_artefacts(mut self, file: PathBuf) -> Self {
+        self.artefacts = file;
+        self
+    }
+
+    /// What the operator wrote down about the mirrors, as it stands now.
+    #[must_use]
+    pub fn inventory(&self) -> Inventory {
+        Inventory::read(&self.artefacts)
+    }
+
+    /// The answer of `offline.status` (OPS-06).
+    #[must_use]
+    pub fn offline(&self, now: Timestamp) -> OfflineStatus {
+        let inventory = self.inventory();
+        OfflineStatus {
+            items: inventory.needed(&self.config),
+            problem: inventory.problem(),
+            checked_at: now,
+        }
     }
 
     /// What the directory of the operator held at the start.
@@ -504,6 +536,7 @@ impl Catalogue {
                 backend.name
             )));
         }
+        self.inventory().admit(backend.kind, &preset.base)?;
         // What an image or another host holds is not known before the person
         // has it. The start brings it, and fails where the product is missing.
         if backend.kind == BackendKind::Systemd {

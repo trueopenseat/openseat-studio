@@ -4,7 +4,7 @@ use super::lease::{Keeper, is_final};
 use super::worker::{Next, Progress};
 use super::{Lifecycle, Memory};
 use futures_util::FutureExt;
-use openseat_studio_store::model::{Lease, Retention};
+use openseat_studio_store::model::Retention;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::{Error, Result};
 use openseat_studio_types::id::SessionId;
@@ -69,13 +69,13 @@ impl Lifecycle {
         loop {
             // One that the start took may be some seconds old.
             let still = match begun.take() {
-                Some(lease) if self.renewed(&keeper, &lease).await => Some(lease),
-                _ => None,
+                Some(held) => keeper.renewed(held).await,
+                None => None,
             };
-            let lease = match still {
-                Some(lease) => lease,
+            let held = match still {
+                Some(held) => held,
                 None => match keeper.take(self.ended()).await? {
-                    Some(lease) => lease,
+                    Some(held) => held,
                     None => return Ok(()),
                 },
             };
@@ -88,7 +88,9 @@ impl Lifecycle {
                 Ok(())
             };
             let end = tokio::select! {
-                () = keeper.hold(&lease, &self.lost) => End::Lost,
+                // Before the run goes on after a standstill.
+                biased;
+                () = keeper.hold(&held, &self.lost) => End::Lost,
                 ran = run => match ran {
                     Ok(()) => End::Asked,
                     Err(error) => End::Failed(error),
@@ -102,7 +104,7 @@ impl Lifecycle {
                 );
             }
             // This touches the lease only while it is still this one.
-            if let Err(error) = keeper.release(lease).await {
+            if let Err(error) = keeper.release(held).await {
                 tracing::warn!(%error, "the lease was not released and has to expire");
             }
             match end {
@@ -118,12 +120,6 @@ impl Lifecycle {
                 }
             }
         }
-    }
-
-    async fn renewed(&self, keeper: &Keeper, lease: &Lease) -> bool {
-        let store = &self.parts.store;
-        let renewal = store.renew_lease(lease.clone(), keeper.ttl, self.now());
-        matches!(renewal.await, Ok(true))
     }
 
     /// Ends [`Self::run`]: no step begins any more, the calls in flight get a

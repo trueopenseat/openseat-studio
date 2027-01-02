@@ -2,6 +2,7 @@
 //! and keeps what it was asked. The cases over the real parts are in
 //! `tests/`.
 
+mod admin;
 mod browser;
 mod open;
 mod sign_in;
@@ -111,6 +112,8 @@ struct World {
     dir: Arc<Dir>,
     app: App,
     clock: Arc<FakeClock>,
+    /// Where a browser would find it.
+    port: u16,
     router: Router,
     api: Api,
     ana: UserId,
@@ -236,11 +239,17 @@ impl World {
             dir,
             app,
             clock,
+            port,
             router,
             api,
             ana,
             cookie: "c".repeat(43),
         }
+    }
+
+    /// The address that a browser has for the Studio.
+    fn origin(&self) -> String {
+        format!("https://studio.example.org:{}", self.port)
     }
 
     fn csrf(&self) -> String {
@@ -295,10 +304,11 @@ impl World {
             .iter()
             .map(|(name, value)| format!("{}={}", encode(name), encode(value)))
             .collect();
+        let origin = self.origin();
         let request = self
             .request("POST", path)
-            .header("origin", ORIGIN)
-            .header("referer", format!("{ORIGIN}{from}"))
+            .header("referer", format!("{origin}{from}"))
+            .header("origin", origin)
             .header("content-type", "application/x-www-form-urlencoded");
         self.send(request, Body::from(body.join("&"))).await
     }
@@ -659,6 +669,19 @@ async fn at_intf_01_3_detail() {
         "?log=agent",
         "belongs to someone else",
     ]);
+    // Without a word of the API about its use nothing is made up.
+    other.has(&["<dt>CPU</dt><dd>unknown</dd>", "not measured yet"]);
+    let mut used = sessions[0].clone();
+    used["resource_use"] = json!({"cpu": 1250, "memory": 340 << 20, "processes": 12,
+        "source_backend": "host", "sampled_at": ago(12), "stale": false});
+    world.add(&used);
+    let other = world.page(&format!("/sessions/{id}")).await;
+    other.has(&[
+        "<dt>CPU</dt><dd>1.25</dd>",
+        "<dt>Memory</dt><dd>340 MiB</dd>",
+        "<dt>Processes</dt><dd>12</dd>",
+        "<dt>Measured on</dt><dd>host, <time",
+    ]);
     other.lacks(&[
         "?log=runtime",
         "ProxyCommand",
@@ -877,6 +900,45 @@ async fn at_intf_01_4_forms() {
     again.has(&["Sign in again"]);
 }
 
+/// A page needs nothing from outside, holds nothing inline, and each of its
+/// fields has a label.
+fn stands_alone(got: &Got, path: &str) {
+    let policy = got.headers["content-security-policy"].to_str().unwrap();
+    assert_eq!(
+        policy,
+        "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; \
+         connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; \
+         form-action 'self' https://*.sessions.example.net:8490",
+        "{path}"
+    );
+    assert_eq!(got.headers["cache-control"], "no-store");
+    assert_eq!(got.headers["referrer-policy"], "same-origin");
+    got.has(&["<html lang=\"en\">", "<h1", "<title>"]);
+    got.lacks(&["style=", "onclick", "<style", "http://", "&amp;lt;"]);
+    // Every address is one of the Studio itself.
+    for part in got.text.split(['<', '>']) {
+        for name in ["src=\"", "href=\"", "action=\""] {
+            if let Some((_, rest)) = part.split_once(name) {
+                let inside = rest.starts_with(['/', '#']) && !rest.starts_with("//");
+                assert!(inside, "{path}: {part}");
+            }
+        }
+    }
+    // Each field that a person fills in has its label.
+    for field in got.text.split("<input ").skip(1) {
+        let field = field.split('>').next().unwrap();
+        if ["hidden", "radio", "checkbox"]
+            .iter()
+            .any(|kind| field.contains(&format!("type=\"{kind}\"")))
+        {
+            continue;
+        }
+        let id = field.split("id=\"").nth(1).unwrap();
+        let id = id.split('"').next().unwrap();
+        got.has(&[&format!("<label for=\"{id}\">")]);
+    }
+}
+
 /// AT-INTF-01-4: no page loads anything from outside, and none has a style
 /// or a script of its own that the policy would refuse.
 #[tokio::test]
@@ -897,40 +959,7 @@ async fn at_intf_01_4_every_page_stands_alone() {
         "/nothing".to_owned(),
     ] {
         let got = world.page(&path).await;
-        let policy = got.headers["content-security-policy"].to_str().unwrap();
-        assert_eq!(
-            policy,
-            "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; \
-             connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; \
-             form-action 'self' https://*.sessions.example.net:8490",
-            "{path}"
-        );
-        assert_eq!(got.headers["cache-control"], "no-store");
-        assert_eq!(got.headers["referrer-policy"], "same-origin");
-        got.has(&["<html lang=\"en\">", "<h1", "<title>"]);
-        got.lacks(&["style=", "onclick", "<style", "http://", "&amp;lt;"]);
-        // Every address is one of the Studio itself.
-        for part in got.text.split(['<', '>']) {
-            for name in ["src=\"", "href=\"", "action=\""] {
-                if let Some((_, rest)) = part.split_once(name) {
-                    let inside = rest.starts_with(['/', '#']) && !rest.starts_with("//");
-                    assert!(inside, "{path}: {part}");
-                }
-            }
-        }
-        // Each field that a person fills in has its label.
-        for field in got.text.split("<input ").skip(1) {
-            let field = field.split('>').next().unwrap();
-            if ["hidden", "radio", "checkbox"]
-                .iter()
-                .any(|kind| field.contains(&format!("type=\"{kind}\"")))
-            {
-                continue;
-            }
-            let id = field.split("id=\"").nth(1).unwrap();
-            let id = id.split('"').next().unwrap();
-            got.has(&[&format!("<label for=\"{id}\">")]);
-        }
+        stands_alone(&got, &path);
     }
     let css = world.page(super::assets::STYLES.path()).await;
     let kept = css.headers["cache-control"].to_str().unwrap();

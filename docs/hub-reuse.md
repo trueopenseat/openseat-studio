@@ -236,7 +236,7 @@ The crate depends on `openseat-dispatch`, so **D** as a dependency. By file:
 
 | Hub module | Lines | Decision |
 |---|---|---|
-| `openseat-telemetry` | 3,625 | **B now, A later**, Stage 6 (Stage 1 needs only `tracing-subscriber`). A true leaf, but `metrics.rs` creates every Hub instrument (`openseat.instances`, `openseat.slots.*` and more) and `SCOPE` is a constant, so the Studio would carry the Hub's metric names. Change wanted in the Hub: `metrics.rs` moves out, the scope becomes a field of `TelemetryConfig`. `request_id.rs` (99) can be copied today; `export.rs` and `logtail.rs` are good as they are |
+| `openseat-telemetry` | 3,625 | **B now, A later**, Stage 6 (Stage 1 needs only `tracing-subscriber`). A true leaf, but `metrics.rs` creates every Hub instrument (`openseat.instances`, `openseat.slots.*` and more) and `SCOPE` is a constant, so the Studio would carry the Hub's metric names. Change wanted in the Hub: `metrics.rs` moves out, the scope becomes a field of `TelemetryConfig`. `request_id.rs` (99) can be copied today; `export.rs` and `logtail.rs` are good as they are. **Done in Stage 6**: the queues of `export.rs` are copied; the rest is written in the Studio, see row 440 of `spec-findings.md` |
 | `openseat-hub` | 186,707 | **D** as a dependency. **C**: `listener.rs` (graceful close after a refusal, limits before parsing), start-up order, the route table test |
 | `dashboard/` | 6,821 of TypeScript | **B** in Stage 1: `build.mjs`, `dom.ts`, `api.ts`, `session.ts`, tokens, and the CI check that built files are current. The screens are **D** |
 | `docs/dashboard-accessibility.md`, `browsers.yml` | | **B**. axe and Playwright in CI |
@@ -474,6 +474,9 @@ all 61, but is an alpha. `gamlastan`, the named fallback, accepted forged
 subjects by default (Hub spec `sign-in-libraries.md`, Q5). *Change:* write
 `StrictRsaSha2` and "the signature is a child of what it signs" into SIGN-05,
 use the 61 cases as X-25, and replace the fallback by `saml`.
+*Since then* `saml-rs` 0.8.0 failed on samples of the Studio's own and was
+withdrawn; see `experiments/X-25/RESULT.md`. There the `saml` crate and the Hub's
+wrapper passed the samples of the Studio too, but for encrypted answers.
 
 ### Agreement worth knowing
 

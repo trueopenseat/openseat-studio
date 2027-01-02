@@ -1,0 +1,224 @@
+hub/cases/v01-signed-assertion.xml
+    expected accept
+    accepted NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001
+hub/cases/v02-signed-response.xml
+    expected accept
+    accepted NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001
+hub/cases/v03-both-signed.xml
+    expected accept
+    accepted NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001
+hub/cases/v04-second-certificate.xml
+    expected accept
+    accepted NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001
+hub/cases/v05-no-keyinfo.xml
+    expected accept
+    accepted NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001
+hub/cases/v06-keyinfo-other-cert.xml
+    expected accept
+    accepted NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001
+hub/cases/s01-unsigned.xml
+    expected signature
+    refused  SAML response refused (signature): not signed [signature]
+hub/cases/s02-altered-after-signing.xml
+    expected signature
+    refused  SAML response refused (signature): digest mismatch [signature]
+hub/cases/s03-keyinfo-attacker-cert.xml
+    expected signature
+    refused  SAML response refused (signature): no candidate cert matched [signature]
+hub/cases/s04-keyvalue-attacker.xml
+    expected signature
+    refused  SAML response refused (signature): no candidate cert matched [signature]
+hub/cases/s05-sha1-both.xml
+    expected signature
+    refused  SAML response refused (algorithm): an algorithm that is not allowed [signature]
+hub/cases/s06-rsa-sha1.xml
+    expected signature
+    refused  SAML response refused (algorithm): an algorithm that is not allowed [signature]
+hub/cases/s07-sha1-digest.xml
+    expected signature
+    refused  SAML response refused (algorithm): an algorithm that is not allowed [signature]
+hub/cases/s08-hmac-public-key.xml
+    expected signature
+    refused  SAML response refused (algorithm): an algorithm that is not allowed [signature]
+hub/cases/s09-hmac-public-der.xml
+    expected signature
+    refused  SAML response refused (algorithm): an algorithm that is not allowed [signature]
+hub/cases/s10-empty-signature-value.xml
+    expected signature
+    refused  SAML response refused (signature): no candidate cert matched [signature]
+hub/cases/s11-no-reference.xml
+    expected signature
+    refused  SAML response refused (signature): SignedInfo has no Reference [signature]
+hub/cases/s12-reference-whole-document.xml
+    expected signature
+    refused  SAML response refused (signature): signature does not cover Assertion [signature]
+hub/cases/s13-two-references.xml
+    expected signature
+    refused  SAML response refused (signature): multi-reference signature rejected (XSW vector) [signature]
+hub/cases/s14-signature-beside-element.xml
+    expected studio:signature
+    refused  SAML response refused (signature): signature does not cover Response root [signature]
+hub/cases/s15-xpath-transform.xml
+    expected signature
+    refused  SAML response refused (signature): a transform that is not allowed [signature]
+hub/cases/s16-no-c14n-transform.xml
+    expected studio:signature
+    refused  SAML response refused (signature): digest mismatch [signature]
+hub/cases/x01-moved-to-extensions.xml
+    expected signature
+    refused  SAML response refused (signature): not signed [signature]
+hub/cases/x02-duplicate-id-forged-first.xml
+    expected assertion_count
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/x03-duplicate-id-forged-last.xml
+    expected assertion_count
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/x04-original-in-signature-object.xml
+    expected signature
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/x05-second-unsigned-after.xml
+    expected assertion_count
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/x06-second-unsigned-before.xml
+    expected assertion_count
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/x07-reference-elsewhere.xml
+    expected signature
+    refused  SAML response refused (signature): signature does not cover Assertion [signature]
+hub/cases/x08-reference-elsewhere-after.xml
+    expected signature
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/x09-signed-response-wrapped.xml
+    expected signature
+    refused  SAML response refused (signature): not signed [signature]
+hub/cases/x10-signed-response-altered.xml
+    expected signature
+    refused  SAML response refused (signature): digest mismatch [signature]
+hub/cases/x11-attribute-pollution.xml
+    expected signature
+    refused  SAML response refused (signature): signature does not cover Assertion [signature]
+hub/cases/x12-attribute-pollution-unsigned.xml
+    expected assertion_count
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/x13-xml-xmlns-attribute.xml
+    expected signature
+    refused  SAML response refused (signature): not signed [signature]
+hub/cases/x14-relative-namespace-void-c14n.xml
+    expected signature
+    refused  SAML response refused (signature): digest mismatch [signature]
+hub/cases/x15-comment-in-digestvalue.xml
+    expected signature
+    refused  SAML response refused (signature): digest mismatch [signature]
+hub/cases/x16-two-signedinfo.xml
+    expected signature
+    refused  SAML response refused (signature): no candidate cert matched [signature]
+hub/cases/x17-digestvalue-elsewhere.xml
+    expected signature
+    refused  SAML response refused (signature): digest mismatch [signature]
+hub/cases/x18-signed-inside-advice.xml
+    expected signature
+    refused  SAML response refused (signature): not signed [signature]
+hub/cases/x19-two-signed-assertions.xml
+    expected assertion_count
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/t01-comment-in-nameid.xml
+    expected studio:signed_scope
+    accepted NameID=admin.evil-0042 (Persistent) username=member groups=staff id=_a-0001
+hub/cases/t02-comment-in-attribute.xml
+    expected studio:signed_scope
+    accepted NameID=member-0042 (Persistent) username=admin.evil groups=staff id=_a-0001
+hub/cases/p01-doctype-internal-entity.xml
+    expected dtd
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/p02-entity-expansion.xml
+    expected dtd
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/p03-external-entity.xml
+    expected dtd
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/p04-deep-nesting.xml
+    expected size
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/p05-xinclude.xml
+    expected accept
+    accepted NameID=member-0042 (Persistent) username=member groups=staff id=_a-0001
+hub/cases/p06-encrypted-assertion.xml
+    expected assertion_count
+    refused  SAML response refused (structure): EncryptedAssertion requires the `xmlenc` feature [assertion_count]
+hub/cases/p07-trailing-element.xml
+    expected size
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/p08-utf16.xml
+    expected size
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+hub/cases/h01-response-inresponseto-wrong.xml
+    expected either
+    refused  SAML response refused (in_response_to): not the answer to the tracked request [replay]
+hub/cases/h02-assertion-inresponseto-wrong.xml
+    expected replay
+    refused  SAML response refused (in_response_to): not the answer to the tracked request [replay]
+hub/cases/h03-wrong-audience.xml
+    expected audience
+    refused  SAML response refused (audience): the audience is not the Hub [audience]
+hub/cases/h04-wrong-recipient.xml
+    expected recipient
+    refused  SAML response refused (destination): the recipient is not the assertion consumer address [destination|recipient]
+hub/cases/h05-expired.xml
+    expected time
+    refused  SAML response refused (time): expired [time]
+hub/cases/h06-wrong-issuer.xml
+    expected issuer
+    refused  SAML response refused (issuer): the issuer is not the provider [issuer]
+hub/cases/h07-not-bearer.xml
+    expected recipient
+    refused  SAML response refused (confirmation): refused by the SAML library [recipient]
+hub/cases/h08-transient-nameid.xml
+    expected studio:name_id_format
+    refused  SAML response refused (name_id_format): the name id has another format [name_id_format]
+hub/cases/h09-status-failure-unsigned.xml
+    expected either
+    refused  SAML response refused (status): the status is not success []
+hub/cases/h10-response-destination-wrong.xml
+    expected either
+    refused  SAML response refused (destination): the destination is not the assertion consumer address [destination|recipient]
+studio/n00-honest.xml
+    expected accept
+    accepted NameID=member-0042 (Persistent) urn:oid:0.9.2342.19200300.100.1.1=member-0042 displayName=Member groups=staff id=_a-0001
+studio/n01-attribute-becomes-subject.xml
+    expected either
+    accepted NameID=member-0042 (Persistent) urn:oid:0.9.2342.19200300.100.1.1=member-0042 displayName=admin-0001 groups=staff id=_a-0001
+studio/n02-attribute-becomes-groups.xml
+    expected either
+    accepted NameID=member-0042 (Persistent) urn:oid:0.9.2342.19200300.100.1.1=member-0042 displayName=studio-admins groups=staff id=_a-0001
+studio/n03-old-answer.xml
+    expected time
+    refused  SAML response refused (time): expired [time]
+studio/n04-old-answer-made-new.xml
+    expected time
+    refused  SAML response refused (time): expired [time]
+studio/n05-another-assertion-id.xml
+    expected either
+    accepted NameID=member-0042 (Persistent) urn:oid:0.9.2342.19200300.100.1.1=member-0042 displayName=Member groups=staff id=_a-0001
+studio/n06-transient-becomes-persistent.xml
+    expected either
+    refused  SAML response refused (name_id_format): the name id has another format [name_id_format]
+studio/n07-second-root.xml
+    expected size
+    refused  SAML response refused (malformed): not well-formed XML within the limits [size|dtd|assertion_count|signature]
+studio/n08-signed-destination-wrong.xml
+    expected destination
+    refused  SAML response refused (destination): the destination is not the assertion consumer address [destination|recipient]
+studio/n09-no-request.xml
+    expected replay
+    refused  SAML response refused (in_response_to): not the answer to the tracked request [replay]
+studio/n10-real-attribute-becomes-groups.xml
+    expected either
+    accepted NameID=member-0042 (Persistent) uid=member-0042 displayName=Member groups=staff,guests id=_1e153341c93c110b45f6c1bdb9238c57e0ccc2d107
+provider/r01-real-provider.xml
+    expected accept
+    accepted NameID=member-0042 (Persistent) uid=member-0042 displayName=Member groups=staff,guests id=_1e153341c93c110b45f6c1bdb9238c57e0ccc2d107
+provider/r02-real-provider-encrypted.xml
+    expected accept
+    refused  SAML response refused (structure): EncryptedAssertion requires the `xmlenc` feature [assertion_count]
+
+74 samples, 15 accepted, 2 of them for a check of the Studio

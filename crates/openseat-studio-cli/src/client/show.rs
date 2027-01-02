@@ -4,7 +4,9 @@
 use crate::output::{clean, facts, opt, table};
 use openseat_studio_types::api::*;
 use openseat_studio_types::audit::AuditEvent;
-use openseat_studio_types::launcher::Established;
+use openseat_studio_types::launcher::{Established, evidence_and_detail};
+use openseat_studio_types::offline::OfflineStatus;
+use openseat_studio_types::usage::{Reading, ResourceUse, UseSummary, bytes, cores};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -92,17 +94,47 @@ pub fn backends(list: &List<BackendView>) -> String {
     })
 }
 
+/// The three numbers of a use. What nobody read is `unknown` and not zero.
+fn numbers(cpu: Reading, memory: Reading, processes: Reading) -> [String; 3] {
+    let or = |value: Option<String>| value.unwrap_or_else(|| "unknown".to_owned());
+    [
+        or(cpu.0.map(cores)),
+        or(memory.0.map(bytes)),
+        or(processes.0.map(|n| n.to_string())),
+    ]
+}
+
+/// When a use was read, and why something in it is unknown.
+fn measured(used: &ResourceUse) -> String {
+    let at = used.sampled_at.map(|at| at.to_string());
+    let why = used.reason.map(|reason| word(&reason));
+    at.into_iter().chain(why).collect::<Vec<_>>().join(" ")
+}
+
 pub fn sessions(list: &List<SessionView>) -> String {
-    let headers = ["ID", "HANDLE", "TYPE", "BACKEND", "STATE", "SINCE"];
+    // The API names the owners to an administrator only.
+    let owners = list.items.iter().any(|s| s.owner_name.is_some());
+    let mut headers = vec!["ID", "HANDLE", "TYPE", "BACKEND", "STATE", "SINCE"];
+    headers.extend(["CPU", "MEMORY", "PROCESSES", "MEASURED"]);
+    headers.extend(owners.then_some("OWNER"));
     page(list, &headers, |s| {
-        vec![
+        let mut row = vec![
             s.id.to_string(),
             s.handle.to_string(),
             s.session_type.clone(),
             s.backend.clone(),
             s.state.to_string(),
             s.state_changed_at.to_string(),
-        ]
+        ];
+        let used = s.resource_use.as_ref();
+        let none = Reading(None);
+        row.extend(used.map_or_else(
+            || numbers(none, none, none),
+            |u| numbers(u.cpu, u.memory, u.processes),
+        ));
+        row.push(used.map(measured).unwrap_or_default());
+        row.extend(owners.then(|| opt(s.owner_name.as_ref())));
+        row
     })
 }
 
@@ -121,12 +153,21 @@ pub fn session(s: &SessionView) -> String {
         ("resource profile", s.resource_profile.clone()),
         ("backend", s.backend.clone()),
         ("owner", s.owner.to_string()),
+        ("name of the owner", opt(s.owner_name.as_ref())),
         ("account", opt(s.identity_name.as_ref())),
         ("generation", s.generation.to_string()),
         ("created", s.created_at.to_string()),
         ("state changed", s.state_changed_at.to_string()),
         ("last activity", opt(s.last_activity_at)),
     ]);
+    if let Some(used) = &s.resource_use {
+        let [cpu, memory, processes] = numbers(used.cpu, used.memory, used.processes);
+        text.push_str(&format!(
+            "\nuses CPU {cpu}, memory {memory}, processes {processes} on {} ({})",
+            clean(&used.source_backend),
+            measured(used)
+        ));
+    }
     for w in &s.warnings {
         let what = match w.policy_cause {
             PolicyCause::Idle => "idle limit",
@@ -263,14 +304,52 @@ pub fn sign_ins(list: &List<SignInSessionView>) -> String {
     })
 }
 
+/// What stands behind the sum of a person: the backends that were read and
+/// the time, and what is missing. Without a session it is the reason alone.
+fn sum_of(used: &UseSummary) -> String {
+    let backends = used.source_backends.iter().map(|name| clean(name));
+    let at = used.sampled_at.map(|at| at.to_string());
+    let why = used.reason.map(|reason| word(&reason));
+    let source = backends.chain(at).chain(why).collect::<Vec<_>>().join(", ");
+    if used.unread.is_empty() {
+        return source;
+    }
+    let missing: Vec<_> = used
+        .unread
+        .iter()
+        .map(|one| {
+            let backend = clean(&one.source_backend);
+            format!("{} ({backend}, {})", one.session, word(&one.reason))
+        })
+        .collect();
+    format!("{source}; not measured: {}", missing.join(", "))
+}
+
 pub fn users(list: &List<UserView>) -> String {
-    page(list, &["ID", "NAME", "ROLES", "DISABLED"], |u| {
-        vec![
+    let headers = [
+        "ID",
+        "NAME",
+        "ROLES",
+        "DISABLED",
+        "RUNNING",
+        "CPU",
+        "MEMORY",
+        "PROCESSES",
+        "MEASURED",
+    ];
+    page(list, &headers, |u| {
+        let none = UseSummary::of(&[]);
+        let used = u.resource_use.as_ref().unwrap_or(&none);
+        let mut row = vec![
             u.id.to_string(),
             u.name.clone(),
             words(&u.roles),
             opt(u.disabled_at),
-        ]
+            used.running.to_string(),
+        ];
+        row.extend(numbers(used.cpu, used.memory, used.processes));
+        row.push(sum_of(used));
+        row
     })
 }
 
@@ -283,6 +362,14 @@ pub fn user(u: &UserView) -> String {
         ("created", u.created_at.to_string()),
         ("disabled", opt(u.disabled_at)),
     ]);
+    if let Some(used) = &u.resource_use {
+        let [cpu, memory, processes] = numbers(used.cpu, used.memory, used.processes);
+        text.push_str(&format!(
+            "\n{} sessions run and use CPU {cpu}, memory {memory}, processes {processes} ({})",
+            used.running,
+            sum_of(used)
+        ));
+    }
     for identity in &u.login_identities {
         text.push_str(&format!(
             "\nsigns in with {} as {} ({})",
@@ -334,15 +421,20 @@ fn protections(list: &[ProtectionView]) -> String {
         .iter()
         .map(|p| {
             let good = matches!(p.state, Established::Tested | Established::Derived);
-            let why = if good { &p.evidence } else { &p.detail };
             let state = match p.state {
                 state if good => state.to_string(),
                 state => format!("warning: {state}"),
             };
-            vec![format!("  {}", p.name), state, why.clone()]
+            let checked = p.checked_at.map(|at| at.to_string());
+            vec![
+                format!("  {}", p.name),
+                state,
+                checked.unwrap_or_else(|| "unchecked".to_owned()),
+                evidence_and_detail(&p.evidence, &p.detail),
+            ]
         })
         .collect();
-    table(&["  PROTECTION", "STATE", "WHY"], &rows)
+    table(&["  PROTECTION", "STATE", "CHECKED", "WHY"], &rows)
 }
 
 fn available(yes: bool) -> &'static str {
@@ -391,6 +483,65 @@ pub fn store_status(s: &StoreStatus) -> String {
         ("lease epoch", opt(s.lease_epoch)),
         ("lease expires", opt(s.lease_expires_at)),
         ("draining since", opt(s.drain_opened_at)),
+    ])
+}
+
+pub fn offline(status: &OfflineStatus) -> String {
+    let rows: Vec<Vec<String>> = status
+        .items
+        .iter()
+        .map(|a| {
+            vec![
+                a.kind.as_str().to_owned(),
+                a.artefact.clone(),
+                opt(a.digest.as_ref()),
+                opt(a.mirror.as_ref()),
+                a.present.as_str().to_owned(),
+            ]
+        })
+        .collect();
+    let headers = ["KIND", "ARTEFACT", "DIGEST", "MIRROR", "PRESENT"];
+    let list = if rows.is_empty() {
+        "No launch needs a mirror.".to_owned()
+    } else {
+        table(&headers, &rows)
+    };
+    let problem = status.problem.as_ref();
+    let problem = problem.map_or(String::new(), |p| format!("\n{}", clean(p)));
+    format!("{list}{problem}\nmeasured {}", status.checked_at)
+}
+
+pub fn backup_status(s: &BackupStatus) -> String {
+    let Some(last) = &s.backup else {
+        return "no backup is recorded".to_owned();
+    };
+    let whole = if last.verified {
+        "yes"
+    } else {
+        "not from this host, or not in time, or its files are not what was recorded"
+    };
+    facts(&[
+        ("state of", last.created_at.to_string()),
+        ("age", format!("{} s", last.age_seconds)),
+        ("store", last.store_kind.clone()),
+        ("schema", last.schema_version.to_string()),
+        ("manifest", last.manifest_checksum.clone()),
+        ("verified", whole.to_owned()),
+    ])
+}
+
+pub fn telemetry_status(s: &TelemetryStatus) -> String {
+    let collector = if s.endpoint_set {
+        "set"
+    } else {
+        "none, nothing is sent"
+    };
+    facts(&[
+        ("collector", collector.into()),
+        ("protocol", s.protocol.clone()),
+        ("semantic conventions", s.semantic_conventions.clone()),
+        ("last export", opt(s.last_export_at)),
+        ("last error", opt(s.last_export_error.as_ref())),
     ])
 }
 
@@ -506,6 +657,114 @@ pub fn entry(entry: &ErrorEntry) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_without_a_time_is_unchecked() {
+        let one = |at: Value| {
+            json!({"name": "peer_isolation", "state": "partial", "evidence": "e",
+            "checked_at": at, "detail": "d"})
+        };
+        let time = "2026-01-02T03:04:05.000Z";
+        let list = json!([one(json!(null)), one(json!(time))]);
+        let list: Vec<ProtectionView> = serde_json::from_value(list).unwrap();
+        let shown = protections(&list);
+        assert_eq!(shown.matches("warning: partial").count(), 2, "{shown}");
+        assert!(
+            shown.contains("unchecked") && shown.contains(time),
+            "{shown}"
+        );
+    }
+
+    /// OPS-02: a claim stays a claim, and a restriction is never lost.
+    #[test]
+    fn evidence_and_detail_stand_together() {
+        let one = |state: &str, evidence: &str, detail: &str| {
+            json!({"name": "network_policy", "state": state, "evidence": evidence,
+            "checked_at": null, "detail": detail})
+        };
+        let list = json!([
+            one(
+                "partial",
+                "Claim of the backend: half",
+                "the rest is missing"
+            ),
+            one(
+                "derived",
+                "the unit has no network",
+                "an allow-list is missing"
+            ),
+            one("missing", "", "not shown: nobody tried"),
+            one("tested", "the canary", ""),
+        ]);
+        let list: Vec<ProtectionView> = serde_json::from_value(list).unwrap();
+        let shown = protections(&list);
+        let lines: Vec<&str> = shown.lines().skip(1).collect();
+        for (line, end) in lines.iter().zip([
+            "  Claim of the backend: half; the rest is missing",
+            "  the unit has no network; an allow-list is missing",
+            "  not shown: nobody tried",
+            "  the canary",
+        ]) {
+            assert!(line.ends_with(end), "{end}: {shown}");
+        }
+    }
+
+    /// OPS-01: a sum names the backends and the time behind it, also where a
+    /// part of it is missing.
+    #[test]
+    fn a_sum_names_its_backends_and_its_time() {
+        let time = "2026-01-02T03:04:05.000Z";
+        let id = "01920000-0000-7000-8000-000000000001";
+        let person = |unread: Value| {
+            json!({"id": id, "name": "ada", "display_name": null, "disabled_at": null,
+                "roles": ["user"], "created_at": time,
+                "resource_use": {"cpu": 0, "memory": 2, "processes": 3, "running": 2,
+                    "source_backends": ["host", "box"], "sampled_at": time, "stale": false,
+                    "unread": unread}})
+        };
+        let missing = json!([{"session": id, "source_backend": "box", "reason": "stale"}]);
+        for (unread, more) in [
+            (json!([]), String::new()),
+            (missing, format!("; not measured: {id} (box, stale)")),
+        ] {
+            let person = person(unread);
+            let source = format!("host, box, {time}{more}");
+            let one = user(&serde_json::from_value(person.clone()).unwrap());
+            assert!(one.contains(&format!("({source})")), "{one}");
+            let list = json!({"items": [person], "next_cursor": null});
+            let list = users(&serde_json::from_value(list).unwrap());
+            assert!(list.ends_with(&source), "{list}");
+        }
+    }
+
+    #[test]
+    fn a_use_that_nobody_read_is_unknown() {
+        let backend = "host";
+        let read = json!({"cpu": 1250, "memory": 1_610_612_736_u64, "processes": 7,
+            "source_backend": backend, "sampled_at": "2026-01-02T03:04:05.000Z", "stale": false});
+        let none = json!({"cpu": "unknown", "memory": "unknown", "processes": "unknown",
+            "source_backend": backend, "sampled_at": null, "stale": false, "reason": "not_running"});
+        let session = |used: Value, owner: Value| {
+            let id = "01920000-0000-7000-8000-000000000001";
+            json!({"id": id, "handle": "kf23mq2x7dpalu4e", "owner": id, "session_type": "terminal",
+                "environment": {"kind": "preset", "name": "p"}, "resource_profile": "small",
+                "backend": backend, "identity_source": "host", "home": {"kind": "user"},
+                "state": "running", "reason": {"code": "ready", "detail": "", "text": ""},
+                "generation": 1, "intent": "none", "created_at": "2026-01-02T03:04:05.000Z",
+                "state_changed_at": "2026-01-02T03:04:05.000Z", "resource_use": used, "owner_name": owner})
+        };
+        let list = json!({"items": [session(read, json!("ada")), session(none, json!(null))], "next_cursor": null});
+        let shown = sessions(&serde_json::from_value(list).unwrap());
+        let mut lines = shown.lines();
+        assert!(lines.next().unwrap().ends_with("OWNER"), "{shown}");
+        let (first, second) = (lines.next().unwrap(), lines.next().unwrap());
+        for part in ["1.25", "1.5 GiB", "ada"] {
+            assert!(first.contains(part), "{shown}");
+        }
+        assert_eq!(second.matches("unknown").count(), 3, "{shown}");
+        assert!(second.contains("not_running"), "{shown}");
+    }
+
     #[test]
     fn a_policy_and_its_decision_are_shown() {
         let of = |more: Value| {

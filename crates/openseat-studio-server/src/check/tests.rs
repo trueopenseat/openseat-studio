@@ -2,6 +2,7 @@
 //! answers what the test says, and a fake backend.
 
 use super::*;
+use crate::catalogue::offline::Inventory;
 use crate::catalogue::products::Products;
 use openseat_studio_launch::fake::FakeHost;
 use openseat_studio_launch::{Established, ProbeOutcome, ProbeReason, ProbeResult, Protection};
@@ -288,7 +289,10 @@ async fn a_good_host_has_nothing_to_fix() {
     let report = host.report(OPEN_CONTENT, "").await;
     let text = report.text();
     assert_eq!(report.to_fix(), [""; 0], "{text}");
-    assert!(text.starts_with("configuration: valid\n"), "{text}");
+    // A new Studio has no backup, and that is all it is warned of.
+    let warned = "warning: backup: none is recorded; run `openseat-studio backup create \
+                  <directory>` on this host\nconfiguration: valid\n";
+    assert!(text.starts_with(warned), "{text}");
     for line in [
         "content level: full, content.example.org separate from studio.example.com",
         "not applicable: CHK-ORIG-03",
@@ -303,6 +307,7 @@ async fn a_good_host_has_nothing_to_fix() {
         "directory ",
         "backend local: reconcile dry run: 0 adopt, 0 mark lost, 0 garbage-collect, 0 orphan, 0 foreign",
         "surfaces: operation rows, OpenAPI description and error entries agree",
+        "offline: no artefact would need the network",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
@@ -422,6 +427,21 @@ async fn a_protection_that_is_not_shown_is_no_pass() {
     let report = host.report(OPEN_CONTENT, "").await;
     assert_eq!(report.outcome("CHK-LIFE-02"), ProbeOutcome::Warning);
     assert_eq!(report.to_fix(), [""; 0]);
+}
+
+/// OPS-02: what holds only in part is said beside the evidence.
+#[tokio::test]
+async fn a_protection_tells_its_evidence_and_what_it_leaves_open() {
+    let host = Host::new().await;
+    host.fake.claim(
+        Protection::NetworkPolicy,
+        Established::Derived,
+        "the unit has no network",
+        "an allow-list is missing",
+    );
+    let text = host.report(OPEN_CONTENT, "").await.text();
+    let line = "derived    the unit has no network; an allow-list is missing\n";
+    assert!(text.contains(line), "{text}");
 }
 
 /// A backend that gives no answer or half of one is never reported as good.
@@ -949,6 +969,45 @@ async fn the_methods_of_others_have_their_probes() {
         let told = report.message("CHK-SIGN-06");
         assert!(told.contains(word), "{told}");
     }
+}
+
+/// CHK-SIGN-07, and the warning of CHK-CFG-03. Nothing listens there.
+#[tokio::test]
+async fn a_directory_has_its_probe() {
+    const ID: &str = "CHK-SIGN-07";
+    let host = Host::new().await;
+    let password = secret(&host, "bind", "a test password");
+    let empty = secret(&host, "empty", "");
+    let keys = |file: &str, more: &str| {
+        format!(
+            "[auth]\nmethods = [\"ldap\"]\n[auth.ldap]\nurl = \"ldap://localhost:1\"\n\
+             bind_dn = \"cn=studio,dc=test\"\nbind_password_file = \"{file}\"\n\
+             user_base = \"dc=test\"\nuser_filter = \"(uid={{username}})\"\n{more}"
+        )
+    };
+    let config = host.config(
+        OPEN_CONTENT,
+        &keys(&password, "allow_insecure_ldap = true\n"),
+    );
+    let report = examine(&config, &host.around, false).await;
+    assert_eq!(report.message(ID), "LDAP: localhost ok");
+    assert!(report.external_not_run.contains(&ID));
+    assert_eq!(report.outcome("CHK-CFG-03"), ProbeOutcome::Warning);
+    let told = report.message("CHK-CFG-03");
+    assert!(told.contains("auth.ldap.allow_insecure_ldap"), "{told}");
+    // AT-ACCS-01-7: nobody could become administrator.
+    assert_eq!(report.outcome("CHK-SIGN-12"), ProbeOutcome::Warning);
+
+    let report = examine(&config, &host.around, true).await;
+    assert_eq!(report.outcome(ID), ProbeOutcome::NotAttempted);
+    let told = report.message(ID);
+    assert!(told.contains("identity.directory_unavailable"), "{told}");
+
+    let map = "[[auth.ldap.group_map]]\ngroup = \"admins\"\nrole = \"administrator\"\n";
+    let report = host.report(OPEN_CONTENT, &keys(&empty, map)).await;
+    assert_eq!(report.outcome(ID), ProbeOutcome::Problem);
+    assert!(report.message(ID).contains("config.bad_value"));
+    assert_eq!(report.outcome("CHK-SIGN-12"), ProbeOutcome::Ok);
 }
 
 /// Every fact of the helper that is not good, and every one that is not there,
@@ -1890,4 +1949,190 @@ async fn every_mistake_of_the_operator_is_told_at_once() {
     let report = host.report(OPEN_CONTENT, "").await;
     let told = report.message("CHK-XTND-01");
     assert!(told.contains("is not read"), "{told}");
+}
+
+/// AT-DEPL-07-3, CHK-OPS-03: what would need the network is told by its name,
+/// its digest and its mirror, and nothing is a pass that nobody measured.
+#[tokio::test]
+async fn at_depl_07_3_what_a_mirror_lacks_is_told() {
+    let one = format!("sha256:{}", "1".repeat(64));
+    let two = format!("sha256:{}", "2".repeat(64));
+    let preset = |name: &str, base: &str| {
+        format!(
+            "[[presets]]\nname = \"{name}\"\nbase = \"{base}\"\n\
+             session_types = [\"terminal\"]\nresource_profiles = [\"small\"]\n"
+        )
+    };
+    let more = [
+        "[[backends]]\nname = \"boxes\"\nkind = \"container\"\n".to_owned(),
+        "[[profiles]]\nname = \"small\"\ncpu = \"0.5\"\nmemory = \"2GiB\"\n".to_owned(),
+        "[extensions]\ngallery_url = \"https://gallery.example.org\"\n".to_owned(),
+        "allow_list = [\"redhat.yaml@2.0.0;licence_checked=true\"]\n".to_owned(),
+        preset("one", &format!("registry.example/ide@{one}")),
+        preset("two", &format!("registry.example/ide@{two}")),
+    ]
+    .concat();
+    let mut host = Host::new().await;
+    let config = host.config(OPEN_CONTENT, &more);
+    let file = host.dir.join("artefacts.toml");
+    let products = Products::of_this_host();
+    host.around.catalogue = Catalogue::over(config.clone(), host.dir.join("types"), products)
+        .with_artefacts(file.clone());
+    let probe = || offline::probe(&config, &host.around.catalogue.inventory());
+
+    // Nobody measured: no pass, and every name of what is needed.
+    let found = probe();
+    assert_eq!(found.reason, Some(ProbeReason::NotRun));
+    let text = found.lines.join("\n");
+    // OPS-06: the repair needs no document: the form stands here.
+    let fix = found.fix.unwrap();
+    for word in ["[[artefacts]]", "kind = ", "artefact = ", "digest = "] {
+        assert!(fix.contains(word), "{word}: {fix}");
+    }
+    let from = "from registry.example";
+    for word in [&one, &two, "redhat.yaml@2.0.0", from, "gallery.example.org"] {
+        assert!(text.contains(word), "{word}: {text}");
+    }
+    std::fs::write(&file, "artefacts = 1").unwrap();
+    let found = probe();
+    assert_eq!(found.reason, Some(ProbeReason::NotRun));
+    assert!(found.lines[0].contains("config.bad_value"), "{found:?}");
+
+    let entry = |kind: &str, artefact: &str, digest: &str| {
+        format!(
+            "[[artefacts]]\nkind = \"{kind}\"\nartefact = \"{artefact}\"\ndigest = \"{digest}\"\n"
+        )
+    };
+    let image = "registry.example/ide";
+    let first = entry("image", image, &one) + "tags = [\"latest\"]\n";
+    std::fs::write(&file, &first).unwrap();
+    let found = probe();
+    assert_eq!(found.outcome, ProbeOutcome::Problem);
+    let text = found.lines.join("\n");
+    assert_eq!(
+        text.matches("offline.artefact_missing").count(),
+        2,
+        "{text}"
+    );
+    for word in [&*two, "redhat.yaml@2.0.0", from, "the tag latest beside"] {
+        assert!(text.contains(word), "{word}: {text}");
+    }
+    let rest = entry("image", image, &two) + &entry("extension", "redhat.yaml@2.0.0", &one);
+    std::fs::write(&file, format!("{first}{rest}")).unwrap();
+    let found = probe();
+    assert_eq!(found.outcome, ProbeOutcome::Warning);
+    assert_eq!(found.lines.len(), 1, "{found:?}");
+    std::fs::write(&file, entry("image", image, &one) + &rest).unwrap();
+    let found = probe();
+    assert_eq!(found.outcome, ProbeOutcome::Ok);
+    assert!(found.lines[0].contains("none would need the network"));
+    let status = || host.around.catalogue.offline(host.around.clock.now());
+    assert_eq!(status().items.len(), 3);
+    assert_eq!(
+        serde_json::to_value(status()).unwrap()["problem"],
+        Value::Null
+    );
+    // Why nobody can tell, where the administrator looks.
+    std::fs::write(&file, "artefacts = 1").unwrap();
+    let told = serde_json::to_value(status()).unwrap();
+    let problem = told["problem"].as_str().unwrap_or_default();
+    assert!(problem.contains("artefacts.toml cannot be used"), "{told}");
+    std::fs::remove_file(&file).unwrap();
+    let told = serde_json::to_value(status()).unwrap();
+    let problem = told["problem"].as_str().unwrap_or_default();
+    assert!(problem.contains("artefacts.toml is not there"), "{told}");
+}
+
+/// AT-DEPL-07-3: an image under the name of a public registry would come from
+/// there, so no mirror is claimed for it. And the one question that a product
+/// asks by itself is told.
+#[tokio::test]
+async fn what_goes_outside_is_told_by_check() {
+    let one = format!("sha256:{}", "1".repeat(64));
+    let more = format!(
+        "[[backends]]\nname = \"boxes\"\nkind = \"container\"\n\
+         [[presets]]\nname = \"one\"\nbase = \"docker.io/library/debian@{one}\"\n\
+         session_types = [\"terminal\"]\nresource_profiles = [\"small\"]\n\
+         [[profiles]]\nname = \"small\"\ncpu = \"0.5\"\nmemory = \"2GiB\"\n"
+    );
+    let mut host = Host::new().await;
+    let config = host.config(OPEN_CONTENT, &more);
+    let file = host.dir.join("artefacts.toml");
+    let products = Products::of_this_host();
+    host.around.catalogue = Catalogue::over(config.clone(), host.dir.join("types"), products)
+        .with_artefacts(file.clone());
+    let list = format!(
+        "[[artefacts]]\nkind = \"image\"\nartefact = \"docker.io/library/debian\"\ndigest = \"{one}\"\n"
+    );
+    std::fs::write(&file, list).unwrap();
+    let found = offline::probe(&config, &host.around.catalogue.inventory());
+    assert_eq!(found.outcome, ProbeOutcome::Problem);
+    assert!(
+        found.lines[0].contains("public registry docker.io"),
+        "{found:?}"
+    );
+    let status = host.around.catalogue.offline(host.around.clock.now());
+    let status = serde_json::to_value(status).unwrap();
+    assert_eq!(status["items"][0]["present"], "false");
+    assert_eq!(status["items"][0]["mirror"], Value::Null);
+
+    let mut config = Config::clone(&host.config(OPEN_CONTENT, ""));
+    for (name, asks) in [("terminal", false), ("pluto", true)] {
+        config.session_types = vec![name.into()];
+        let found = offline::probe(&config, &Inventory::Absent);
+        assert_eq!(found.outcome, ProbeOutcome::Ok);
+        let told = |l: &String| l.contains("pkg.julialang.org");
+        assert_eq!(found.lines.iter().any(told), asks, "{name}");
+    }
+}
+
+/// AT-ADMN-03-1, AT-ADMN-03-3: `check` names the choice and the versions, and
+/// only the external probe reaches the collector, whose address is not shown.
+#[tokio::test]
+async fn at_admn_03_check_names_the_telemetry_and_not_its_address() {
+    let host = Host::new().await;
+    for protocol in ["grpc", "http"] {
+        let section = format!("[telemetry]\nprotocol = \"{protocol}\"");
+        let config = host.config(OPEN_CONTENT, &section);
+        let report = examine(&config, &host.around, true).await;
+        assert_eq!(
+            report.message("CHK-CFG-08"),
+            "telemetry: no collector configured"
+        );
+        assert_eq!(
+            report.message("CHK-OPS-04"),
+            "telemetry: no collector configured, nothing exported"
+        );
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let section =
+            format!("{section}\notlp_endpoint = \"http://127.0.0.1:{port}/hidden?key=hidden\"");
+        let config = host.config(OPEN_CONTENT, &section);
+        let report = examine(&config, &host.around, false).await;
+        assert!(report.external_not_run.contains(&"CHK-CFG-08"));
+        // What was not run has no outcome, least of all a good one.
+        assert!(!report.text().contains("a collector is configured"));
+        assert!(!report.probes.iter().any(|p| p.id == "CHK-CFG-08"));
+        assert!(listener.accept().is_err(), "nobody asked for a connection");
+        assert_eq!(
+            report.message("CHK-OPS-04"),
+            format!("telemetry: endpoint set, protocol {protocol}, semantic conventions 1.42.0")
+        );
+        let report = examine(&config, &host.around, true).await;
+        assert_eq!(
+            report.message("CHK-CFG-08"),
+            "telemetry: collector accepts a connection"
+        );
+        listener.accept().unwrap();
+        drop(listener);
+        let report = examine(&config, &host.around, true).await;
+        assert_eq!(report.outcome("CHK-CFG-08"), ProbeOutcome::NotAttempted);
+        let text = report.text();
+        assert!(
+            !text.contains("hidden") && !text.contains(&port.to_string()),
+            "{text}"
+        );
+    }
 }

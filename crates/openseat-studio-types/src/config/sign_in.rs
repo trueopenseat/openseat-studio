@@ -1,6 +1,7 @@
 //! `[auth]`, the tables of the sign-in methods and `[[identity.mapping]]`
 //! (part 10).
 
+use super::ldap::{Ldap, ldap};
 use super::reader::Document;
 use crate::error::ErrorCode;
 use crate::identity::SignInMethod;
@@ -25,6 +26,8 @@ pub struct Auth {
     pub broker_timeout: Duration,
     /// `[auth.header]`, where `header` is listed.
     pub header: Option<ProxyHeader>,
+    /// `[auth.ldap]`, where `ldap` is listed.
+    pub ldap: Option<Ldap>,
     pub session_idle: Duration,
     pub session_max: Duration,
     pub token_default_life: Duration,
@@ -95,6 +98,15 @@ pub enum OidcMode {
     },
 }
 
+impl Oidc {
+    /// Whether the provider can say when a person signed in there. Only an ID
+    /// token says it.
+    #[must_use]
+    pub const fn says_when(&self) -> bool {
+        matches!(self.mode, OidcMode::Oidc { .. })
+    }
+}
+
 /// `[auth.header]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -128,19 +140,17 @@ pub struct Mapping {
     pub account: String,
 }
 
-/// The methods with the stage that brings each. Those of this build have 1.
-const METHODS: [(&str, u8); 6] = [
-    ("local", 1),
-    ("oidc", 1),
-    ("pam", 1),
-    ("header", 1),
-    ("saml", 6),
-    ("ldap", 6),
-];
+/// The methods of this build. `saml` is not among them: see [`NO_SAML`].
+const METHODS: [&str; 5] = ["local", "oidc", "pam", "header", "ldap"];
+
+/// Why `saml` is refused. The release of its library that DL-059 names accepts
+/// a subject that the provider did not sign, and a repaired release needs a
+/// decision first (experiments/X-25).
+const NO_SAML: &str = "names \"saml\", which this version does not have: the release of its library that was chosen takes forged answers, and no other is chosen yet. Put an OpenID Connect broker in front of the provider and use \"oidc\"";
 
 /// Names of claims and attributes that a person can change or that several
 /// share. No host account is ever found by one (DL-070).
-const NEVER_A_NAME: [&str; 14] = [
+pub(super) const NEVER_A_NAME: [&str; 14] = [
     "cn",
     "display_name",
     "displayname",
@@ -171,6 +181,7 @@ impl Auth {
             SignInMethod::Oidc => self.oidc.as_ref().map(|o| &o.people),
             SignInMethod::Header => self.header.as_ref().map(|h| &h.people),
             SignInMethod::Pam => self.pam.as_ref(),
+            SignInMethod::Ldap => self.ldap.as_ref().map(|l| &l.people),
             _ => None,
         }
     }
@@ -191,7 +202,13 @@ impl SignInMethod {
     #[must_use]
     pub fn is_account_key(self, text: &str) -> bool {
         match self {
-            Self::Oidc | Self::Pam | Self::Saml | Self::Ldap => text
+            Self::Ldap => super::ldap::is_account_key(text),
+            Self::Pam => text.split_once('|').is_some_and(|(uid, name)| {
+                // As it is written from the number, so without a zero before.
+                let is_uid = |n: u32| n.to_string() == uid;
+                uid.parse().is_ok_and(is_uid) && !name.is_empty()
+            }),
+            Self::Oidc | Self::Saml => text
                 .split_once('|')
                 .is_some_and(|(first, second)| !first.is_empty() && !second.is_empty()),
             Self::Local | Self::Header => !text.is_empty(),
@@ -199,18 +216,13 @@ impl SignInMethod {
     }
 }
 
-/// Judges a word that a later stage may know.
-fn staged(d: &mut Document<'_>, path: &str, word: &str, known: &[(&str, u8)]) {
-    match known.iter().find(|(name, _)| *name == word) {
-        Some((_, 1)) => {}
-        Some((_, stage)) => d.later(path, *stage),
-        None => {
-            let all: Vec<_> = known
-                .iter()
-                .map(|(name, _)| format!("\"{name}\""))
-                .collect();
-            d.wrong(path, &format!("takes {}", all.join(", ")));
-        }
+/// Judges the name of a sign-in method.
+fn judge(d: &mut Document<'_>, path: &str, word: &str) {
+    if word == "saml" {
+        d.wrong(path, NO_SAML);
+    } else if !METHODS.contains(&word) {
+        let all = METHODS.map(|name| format!("\"{name}\""));
+        d.wrong(path, &format!("takes {}", all.join(", ")));
     }
 }
 
@@ -230,7 +242,7 @@ fn listed(d: &Document<'_>) -> Vec<SignInMethod> {
 
 /// The rules of a method. `attribute` is the key that names the claim or the
 /// header with the host account name, and "" for a method that has none.
-fn external(d: &mut Document<'_>, table: &str, attribute: &str) -> External {
+pub(super) fn external(d: &mut Document<'_>, table: &str, attribute: &str) -> External {
     let at = |key: &str| format!("{table}.{key}");
     let mut administrator_groups = Vec::new();
     let map = at("group_map");
@@ -255,7 +267,9 @@ fn external(d: &mut Document<'_>, table: &str, attribute: &str) -> External {
     }
     let posix_name_from = match d.text(&at("posix_name_from")).as_str() {
         "attribute" => {
-            needs(d, &attribute);
+            if named.is_none() {
+                needs(d, &attribute);
+            }
             NameFrom::Attribute(named.unwrap_or_default())
         }
         "login_name" => NameFrom::LoginName,
@@ -270,7 +284,7 @@ fn external(d: &mut Document<'_>, table: &str, attribute: &str) -> External {
 }
 
 /// Records a key that a listed method requires and the file lacks.
-fn needs(d: &mut Document<'_>, path: &str) {
+pub(super) fn needs(d: &mut Document<'_>, path: &str) {
     if !d.is_set(path) {
         d.refuse(ErrorCode::ConfigMissingKey, path, "is missing");
     }
@@ -362,7 +376,7 @@ fn header(d: &mut Document<'_>) -> ProxyHeader {
 pub(super) fn auth(d: &mut Document<'_>) -> Auth {
     let methods = d.texts("auth.methods");
     for method in &methods {
-        staged(d, "auth.methods", method, &METHODS);
+        judge(d, "auth.methods", method);
     }
     let unique: HashSet<_> = methods.iter().collect();
     if methods.is_empty() || unique.len() != methods.len() {
@@ -374,9 +388,10 @@ pub(super) fn auth(d: &mut Document<'_>) -> Auth {
         d.wrong("auth.methods", "lists \"header\" beside another method");
     }
     // The table of a method that is off has the right keys, and no more is
-    // asked of it.
-    for (word, _) in METHODS {
-        if word != "local" && !methods.iter().any(|m| m.as_str() == word) {
+    // asked of it. That of a refused method is off too.
+    for word in METHODS.into_iter().chain(["saml"]) {
+        let on = word != "saml" && methods.iter().any(|m| m.as_str() == word);
+        if word != "local" && !on {
             let used = ["auth.pam.broker_timeout"];
             d.ignore_values(&format!("auth.{word}."), &used);
         }
@@ -389,6 +404,7 @@ pub(super) fn auth(d: &mut Document<'_>) -> Auth {
             .then(|| external(d, "auth.pam", "")),
         broker_timeout: d.span("auth.pam.broker_timeout"),
         header: methods.contains(&SignInMethod::Header).then(|| header(d)),
+        ldap: methods.contains(&SignInMethod::Ldap).then(|| ldap(d)),
         methods,
         session_idle: d.span("auth.session_idle"),
         session_max: d.span("auth.session_max"),
@@ -428,10 +444,11 @@ pub(super) fn mapping(d: &mut Document<'_>) -> Vec<Mapping> {
                 &path,
                 "cannot be \"pam\": a host account has its own name through PAM",
             ),
+            Some(SignInMethod::Saml) => judge(d, &path, &word),
             Some(method) if !methods.contains(&method) => {
                 d.wrong(&path, "names a method that auth.methods does not list");
             }
-            None if !word.is_empty() => staged(d, &path, &word, &METHODS),
+            None if !word.is_empty() => judge(d, &path, &word),
             _ => {}
         }
         let (subject, account) = (
@@ -447,7 +464,10 @@ pub(super) fn mapping(d: &mut Document<'_>) -> Vec<Mapping> {
         if !method.is_account_key(&subject) {
             d.wrong(
                 &format!("{entry}.subject"),
-                "has to be the two parts of the account key with \"|\" between them",
+                match method {
+                    SignInMethod::Ldap => "has to be the host name of auth.ldap.url in lower case, \"|\" and lower-case hexadecimal",
+                    _ => "has to be the two parts of the account key with \"|\" between them",
+                },
             );
         }
         if !seen.insert((method, subject.clone())) {

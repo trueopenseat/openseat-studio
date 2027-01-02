@@ -10,8 +10,8 @@ use crate::catalogue::products::Installed;
 use crate::catalogue::{serves, shares_loopback};
 use crate::keys;
 use openseat_studio_proxy::ladder::Certificate;
-use openseat_studio_store::Address;
 use openseat_studio_store::model::Page;
+use openseat_studio_store::{Address, PostgresStore};
 use openseat_studio_types::config::{Config, OidcMode, Tls, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::identity::{LookupAnswer, SignInMethod};
@@ -31,6 +31,8 @@ use std::time::Duration;
 
 /// A certificate that ends sooner is worth a warning.
 const SOON: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How long the collector may take to accept a connection.
+const COLLECTOR_LIMIT: Duration = Duration::from_secs(5);
 /// The shortest time that audit events may be kept.
 const SHORTEST_AUDIT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
@@ -46,11 +48,8 @@ pub(super) async fn probes(
     out.push(tls(config, around.clock.now()));
     out.push(same_keys(config, around, directories(config, around)).await);
     out.push(store(config, around).await);
-    out.push(Probe::ok(
-        "CHK-CFG-08",
-        Area::Telemetry,
-        "telemetry: no collector configured",
-    ));
+    out.extend(collector(config, external).await);
+    out.push(telemetry(config));
     sign_in(config, around, external, out).await;
     out.push(mapping(config, around).await);
     out.push(first_administrator(config, around).await);
@@ -71,6 +70,8 @@ pub(super) async fn probes(
     out.push(idle_policy(config, &around.catalogue, tells));
     out.push(unused_keys(config, schema(config, around).await));
     out.push(retention(config));
+    let (store, now) = (&around.store, around.clock.now());
+    out.push(crate::backup::probe(config, store, around.uid, now).await);
     out.push(surfaces(&description::document()));
 }
 
@@ -105,7 +106,7 @@ fn unsafe_settings(config: &Config) -> Probe {
     let on: Vec<String> = config
         .warnings()
         .into_iter()
-        .filter(|w| w.starts_with("server."))
+        .filter(|w| w.starts_with("server.") || w.starts_with("auth."))
         .map(str::to_owned)
         .collect();
     if on.is_empty() {
@@ -514,7 +515,7 @@ fn has_store(config: &Config, around: &Surroundings) -> bool {
 }
 
 /// CHK-CFG-07 for a database that a server reaches over a socket.
-async fn database(file: &Path, around: &Surroundings) -> Probe {
+async fn database(file: &Path, most: u32, around: &Surroundings) -> Probe {
     const ID: &str = "CHK-CFG-07";
     let refused = |error: &Error| {
         // The usual sentence says less than what was tried.
@@ -541,8 +542,11 @@ async fn database(file: &Path, around: &Surroundings) -> Probe {
         },
         Err(error) => return refused(error),
     };
-    match Address::read(file).ok().and_then(|a| a.warning()) {
-        Some(weak) => Probe::warning(ID, Area::Store, line).and(weak),
+    let weak = Address::read(file).ok().and_then(|a| a.warning());
+    let told = [weak, PostgresStore::narrow(most)];
+    let mut told = told.into_iter().flatten().peekable();
+    match told.peek() {
+        Some(_) => told.fold(Probe::warning(ID, Area::Store, line), Probe::and),
         None => Probe::ok(ID, Area::Store, line),
     }
 }
@@ -550,7 +554,7 @@ async fn database(file: &Path, around: &Surroundings) -> Probe {
 async fn store(config: &Config, around: &Surroundings) -> Probe {
     const ID: &str = "CHK-CFG-07";
     if let Some(file) = &config.store.url_file {
-        return database(file, around).await;
+        return database(file, config.store.max_connections, around).await;
     }
     let path = &config.store.path;
     let fix = "give the file of store.path and its directory to the account of the server";
@@ -604,8 +608,8 @@ async fn sign_in(config: &Config, around: &Surroundings, external: bool, out: &m
         "SAML: not configured",
     ));
     out.push(proxy(config));
+    out.push(directory(config, external).await);
     let mut ok = |id: &str, line: String| out.push(Probe::ok(id, Area::SignIn, line));
-    ok("CHK-SIGN-07", "LDAP: not configured".into());
     ok(
         "CHK-SIGN-08",
         format!(
@@ -651,6 +655,64 @@ async fn sign_in(config: &Config, around: &Surroundings, external: bool, out: &m
     }));
 }
 
+/// The one probe that reaches the collector. Its address is not told, because
+/// an operator can have put a secret into it. Without the flag it is in the
+/// list of those that were not run, and nowhere else.
+async fn collector(config: &Config, external: bool) -> Option<Probe> {
+    const ID: &str = "CHK-CFG-08";
+    let Some(endpoint) = &config.telemetry.otlp_endpoint else {
+        let line = "telemetry: no collector configured";
+        return Some(Probe::ok(ID, Area::Telemetry, line));
+    };
+    if !external {
+        return None;
+    }
+    Some(if accepts(endpoint).await {
+        let line = "telemetry: collector accepts a connection";
+        Probe::ok(ID, Area::Telemetry, line)
+    } else {
+        Probe::not_run(
+            ID,
+            Area::Telemetry,
+            "telemetry: the collector does not accept a connection",
+            "see that this host reaches the address of telemetry.otlp_endpoint, and run the command again",
+        )
+    })
+}
+
+/// Whether something listens at the address. Nothing is sent.
+async fn accepts(endpoint: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(endpoint) else {
+        return false;
+    };
+    let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+        return false;
+    };
+    // The brackets of an IPv6 address belong to the URL.
+    let host = host.trim_matches(['[', ']']);
+    let connection = tokio::net::TcpStream::connect((host, port));
+    let connection = tokio::time::timeout(COLLECTOR_LIMIT, connection).await;
+    matches!(connection, Ok(Ok(_)))
+}
+
+fn telemetry(config: &Config) -> Probe {
+    const ID: &str = "CHK-OPS-04";
+    if let Err(error) = crate::telemetry::usable(config) {
+        let fix = "correct telemetry.otlp_endpoint, or for https install the certificate authorities of the system";
+        return Probe::refused(ID, Area::Operations, &error, fix);
+    }
+    let line = if config.telemetry.otlp_endpoint.is_none() {
+        "telemetry: no collector configured, nothing exported".to_owned()
+    } else {
+        format!(
+            "telemetry: endpoint set, protocol {}, semantic conventions {}",
+            config.telemetry.protocol.as_str(),
+            crate::telemetry::conventions()
+        )
+    };
+    Probe::ok(ID, Area::Operations, line)
+}
+
 async fn provider(config: &Config, external: bool) -> Probe {
     const ID: &str = "CHK-SIGN-02";
     const FIX: &str = "correct [auth.oidc] by what the provider says of itself";
@@ -681,6 +743,34 @@ async fn provider(config: &Config, external: bool) -> Probe {
                 Probe::problem(ID, Area::SignIn, line, FIX)
             } else {
                 let fix = "see that this host reaches the provider, and run the command again";
+                Probe::not_run(ID, Area::SignIn, line, fix)
+            }
+        }
+        Err(error) => Probe::refused(ID, Area::SignIn, &error, FIX),
+    }
+}
+
+/// CHK-SIGN-07.
+async fn directory(config: &Config, external: bool) -> Probe {
+    const ID: &str = "CHK-SIGN-07";
+    const FIX: &str = "correct [auth.ldap] by what the directory needs";
+    let Some(ldap) = &config.auth.ldap else {
+        return Probe::ok(ID, Area::SignIn, "LDAP: not configured");
+    };
+    let checked = if external {
+        openseat_studio_auth::probe_directory(config).await
+    } else {
+        openseat_studio_auth::check_directory(config).map(Ok)
+    };
+    match checked {
+        Ok(Ok(())) => Probe::ok(ID, Area::SignIn, format!("LDAP: {} ok", ldap.host)),
+        Ok(Err(failed)) => {
+            let code = ErrorCode::IdentityDirectoryUnavailable;
+            let line = format!("LDAP: {}: {} ({code})", ldap.host, failed.why);
+            if failed.answered {
+                Probe::problem(ID, Area::SignIn, line, FIX)
+            } else {
+                let fix = "see that this host reaches the directory and trusts its certificate, and run the command again";
                 Probe::not_run(ID, Area::SignIn, line, fix)
             }
         }
@@ -727,6 +817,7 @@ fn sign_in_probe(error: &Error) -> Option<&'static str> {
         _ if table == "auth.oidc" => "CHK-SIGN-02",
         _ if table == "auth.header" => "CHK-SIGN-06",
         _ if table == "auth.pam" => "CHK-SIGN-03",
+        _ if table == "auth.ldap" => "CHK-SIGN-07",
         _ => return None,
     })
 }

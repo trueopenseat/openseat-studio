@@ -12,6 +12,7 @@ use openseat_studio_types::api::{
 use openseat_studio_types::authz::{Target, authorize};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::launcher::{BackendKind, Established};
+use openseat_studio_types::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -91,9 +92,28 @@ fn list<T: Serialize>(call: &Call, items: Vec<T>, name: impl Fn(&T) -> &String) 
     json(&List { items, next_cursor })
 }
 
+/// When a protection was tried. The contract of a backend has no member for
+/// it, and the built-in ones begin the words of the canary with its time. Of
+/// an external backend such a text is a claim, and it counts as unchecked.
+fn checked_at(kind: BackendKind, state: &ProtectionState) -> Option<Timestamp> {
+    if kind == BackendKind::External {
+        return None;
+    }
+    let tried = |text: &str| {
+        let rest = text.strip_prefix("the attempt of ").unwrap_or(text);
+        let rest = rest.strip_prefix("the canary at ")?;
+        Timestamp::parse(rest.get(..=rest.find('Z')?)?).ok()
+    };
+    tried(&state.evidence).or_else(|| tried(&state.detail))
+}
+
 /// The nine protections as the backend reports them, or none shown where it
 /// does not answer.
-async fn protections(backends: &Backends, name: &str) -> (bool, Vec<ProtectionView>) {
+async fn protections(
+    backends: &Backends,
+    name: &str,
+    kind: BackendKind,
+) -> (bool, Vec<ProtectionView>) {
     let asked = async { backends.get(name)?.capabilities().await };
     let answer = match tokio::time::timeout(Duration::from_secs(10), asked).await {
         Ok(Ok(answer)) => answer.check().map(|()| answer),
@@ -113,9 +133,12 @@ async fn protections(backends: &Backends, name: &str) -> (bool, Vec<ProtectionVi
         ProtectionView {
             name: *p,
             state: state.established,
-            evidence: state.evidence,
-            // The answer of a backend does not say when it looked.
-            checked_at: None,
+            checked_at: checked_at(kind, &state),
+            // That a backend is silent is no claim of it.
+            evidence: answer
+                .as_ref()
+                .map(|_| state.shown_by(kind))
+                .unwrap_or_default(),
             detail: state.detail,
         }
     });
@@ -125,7 +148,8 @@ async fn protections(backends: &Backends, name: &str) -> (bool, Vec<ProtectionVi
 async fn backends(app: &App) -> Vec<BackendStatus> {
     let mut items = Vec::new();
     for backend in &app.config.backends {
-        let (available, protections) = protections(&app.backends, &backend.name).await;
+        let (available, protections) =
+            protections(&app.backends, &backend.name, backend.kind).await;
         items.push(BackendStatus {
             backend: backend.name.clone(),
             kind: backend.kind,
@@ -201,6 +225,36 @@ mod tests {
     use openseat_studio_types::ops;
     use openseat_studio_types::time::{Clock, FakeClock, SystemClock};
     use std::sync::Arc;
+
+    #[test]
+    fn a_protection_tells_when_it_was_tried() {
+        let at = "2027-01-04T08:00:00.000Z";
+        let state = |evidence: &str, detail: &str| ProtectionState {
+            established: Established::Tested,
+            evidence: evidence.to_owned(),
+            detail: detail.to_owned(),
+        };
+        let passed = state(&format!("the canary at {at}: nothing: was read"), "");
+        let failed = state(
+            "",
+            &format!("the attempt of the canary at {at} failed: it was read"),
+        );
+        let time = Timestamp::parse(at).ok();
+        assert!(time.is_some());
+        assert_eq!(checked_at(BackendKind::Systemd, &passed), time);
+        assert_eq!(checked_at(BackendKind::Systemd, &failed), time);
+        assert_eq!(checked_at(BackendKind::External, &passed), None);
+        let shown = |kind, text: &str| state(text, "").shown_by(kind);
+        assert_eq!(shown(BackendKind::External, "a"), "Claim of the backend: a");
+        assert_eq!(
+            shown(BackendKind::External, ""),
+            "Claim of the backend, without evidence"
+        );
+        assert_eq!(shown(BackendKind::Systemd, "a"), "a");
+        for other in ["", "UID differs", "the canary at noon: Z"] {
+            assert_eq!(checked_at(BackendKind::Systemd, &state(other, "")), None);
+        }
+    }
 
     fn call(query: &str) -> Call {
         let request = Request::get(format!("/api/v1/presets{query}"));
