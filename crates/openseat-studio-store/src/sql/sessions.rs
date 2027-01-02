@@ -279,6 +279,42 @@ const fn intent_after(t: Transition) -> Option<Intent> {
     }
 }
 
+/// Refuses where the owner of a session has another one on its backend that is
+/// not stopped. Their home is there for one at a time (HOME-02).
+async fn is_alone(tx: &mut Connection, session: &Session) -> Result<()> {
+    let other: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM sessions
+         WHERE owner_id = $1 AND backend = $2 AND id <> $3
+             AND state NOT IN ('stopped', 'deleted') LIMIT 1",
+    )
+    .bind(session.spec.owner.to_string())
+    .bind(&session.spec.backend)
+    .bind(session.id.to_string())
+    .fetch_optional(tx)
+    .await
+    .map_err(db)?;
+    match other {
+        None => Ok(()),
+        Some(_) => Err(Error::of(ErrorCode::SessionLimitReached)
+            .with("limit", 1)
+            .with("backend", session.spec.backend.clone())),
+    }
+}
+
+/// The generation after the last one that gave an object its name. That is one
+/// more than the session has, but for a restore, which brings back an older
+/// generation and leaves a row for the last one (SOPS-04).
+async fn next_generation(tx: &mut Connection, session: &Session) -> Result<u32> {
+    let last: Option<i64> =
+        sqlx::query_scalar("SELECT MAX(generation) FROM session_objects WHERE session_id = $1")
+            .bind(session.id.to_string())
+            .fetch_one(tx)
+            .await
+            .map_err(db)?;
+    let last = u32::try_from(last.unwrap_or(0)).map_err(unavailable)?;
+    Ok(last.max(session.generation).saturating_add(1))
+}
+
 /// Moves the record, and the rows that the transition means, as
 /// [`SessionChange`] says.
 async fn transition(
@@ -319,7 +355,7 @@ async fn transition(
         }
         Transition::T15 => {
             mark_objects(tx, session.id, ObjectRowStatus::Stale, now).await?;
-            session.generation += 1;
+            session.generation = next_generation(tx, session).await?;
             let new = change.object.clone().unwrap_or_default();
             let object = SessionObject {
                 session_id: session.id,
@@ -413,6 +449,9 @@ async fn change_in(
         .map_err(db)?;
         if disabled.is_some() {
             return Err(Error::of(ErrorCode::AccessDenied));
+        }
+        if change.object.as_ref().is_some_and(|object| object.alone) {
+            is_alone(&mut *tx, &session).await?;
         }
     }
     if let Step::Transition(t, reason) = change.step.clone() {
@@ -653,6 +692,7 @@ impl Engine {
             object,
             event,
             cap,
+            alone,
             kept,
             by,
         } = new;
@@ -679,6 +719,9 @@ impl Engine {
             if active >= i64::from(cap) {
                 return Err(Error::of(ErrorCode::SessionLimitReached).with("limit", cap));
             }
+        }
+        if alone {
+            is_alone(&mut tx, &s).await?;
         }
         sqlx::query(
             "INSERT INTO sessions (id, owner_id, spec, backend, handle, state, state_reason,

@@ -50,6 +50,16 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0005_script_result.sql"),
         min_binary_version: None,
     },
+    Migration {
+        version: NETWORK_EVIDENCE,
+        sql: include_str!("../../migrations/0006_network_evidence.sql"),
+        min_binary_version: None,
+    },
+    Migration {
+        version: 7,
+        sql: include_str!("../../migrations/0007_homes.sql"),
+        min_binary_version: None,
+    },
 ];
 
 /// How often a step is tried that cannot get a table, because somebody reads
@@ -61,6 +71,9 @@ const PAUSE: Duration = Duration::from_secs(1);
 
 /// The step that gave `meta` the fingerprint of the keys.
 pub(super) const KEY_FINGERPRINT: i64 = 4;
+
+/// The step that made the table of the network tests.
+pub(super) const NETWORK_EVIDENCE: i64 = 6;
 
 /// The version of this program.
 pub(super) const PROGRAM: &str = env!("CARGO_PKG_VERSION");

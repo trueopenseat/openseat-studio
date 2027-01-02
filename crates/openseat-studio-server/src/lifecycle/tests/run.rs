@@ -312,8 +312,11 @@ async fn a_suspended_machine_ends_the_run_at_two_thirds_of_the_lease() {
     let held = tokio::time::timeout(seconds(3), &mut hold).await;
     assert!(held.is_err(), "it holds the lease");
     assert!(end().await > first, "it has not renewed");
+    // What a probe is told does not wait for the timers either.
+    assert!(keeper.term.runs_at((keeper.boot)()));
     // Two thirds: somebody else may have it.
     sleeps(20);
+    assert!(!keeper.term.runs_at((keeper.boot)()), "ready at a wake-up");
     let lost = tokio::time::timeout(seconds(3), &mut hold).await;
     assert!(lost.is_ok(), "it goes on");
 }

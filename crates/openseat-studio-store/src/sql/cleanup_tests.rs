@@ -1,6 +1,6 @@
 use super::super::tests::{Dir, TTL};
 use super::*;
-use crate::model::{AccountUse, CleanupState, Page};
+use crate::model::{AccountUse, CleanupMark, CleanupState, Grace, Page};
 use crate::repo::{Audit, HomeCleanups, Installation, Users};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::ErrorCode;
@@ -408,6 +408,134 @@ async fn the_cleanup_entries_of_a_deleted_user_close_one_by_one() {
     // One event for each entry that closed, and none for a refusal.
     let events = "SELECT kind FROM audit_events WHERE kind = 'storage.cleanup_removed'";
     assert_eq!(texts(&store, events).await.len(), 2);
+    store.close().await;
+}
+
+/// HOME-04: what a removal leaves for later stands in the entry before
+/// anything goes, and the entry stays open for it. A backend that the
+/// deletion did not know of gets its entry then.
+#[tokio::test]
+async fn a_mark_keeps_an_entry_open_for_the_rest() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = leased(&dir).await;
+    let (user, bare) = (UserId::new(), UserId::new());
+    let entries = json!([
+        {"backend": "k8s", "state": "pending", "deadline": NOW, "volume": null,
+         "last_session": null, "uid": 2_100_000_000_u32, "name": "ada"},
+        {"backend": "host", "state": "pending", "deadline": NOW, "volume": null,
+         "last_session": null, "uid": 1001, "name": "ada"},
+    ]);
+    store
+        .seed(
+            format!(
+                "INSERT INTO deleted_users (user_id, name, deleted_at, deleting_actor_kind,
+                 home_cleanup_state, home_cleanup_deadline, home_cleanup)
+             VALUES ('{user}', 'ada', 0, 'user', 'pending', {now}, '{entries}'),
+                    ('{bare}', 'bob', 0, 'user', 'complete', 0, '[]');",
+                now = NOW.millis(),
+            )
+            .leak(),
+        )
+        .await
+        .unwrap();
+    let row = async |user| store.deleted_user(user).await.unwrap().unwrap();
+    let mark = async |user, backend: &str, mark| {
+        let kind = AuditKind::StorageCleanupRemoved;
+        let event = NewAuditEvent::new(kind, Actor::ANONYMOUS, Outcome::Success);
+        store
+            .mark_home_cleanup(user, backend.to_owned(), mark, vec![event], NOW)
+            .await
+    };
+    let later = NOW.plus(DAY);
+    let claim = |volume: Option<&str>| CleanupMark::Claim {
+        volume: volume.map(str::to_owned),
+        deadline: later,
+    };
+
+    mark(user, "k8s", claim(Some("pvc-1"))).await.unwrap();
+    mark(user, "host", CleanupMark::HomeGone).await.unwrap();
+    let there = row(user).await;
+    assert_eq!(there.home_cleanup_state, "pending");
+    let [k8s, host] = &there.home_cleanup[..] else {
+        panic!("{there:?}")
+    };
+    assert_eq!(k8s.volume.as_deref(), Some("pvc-1"));
+    // The rest of an entry that is there stays as it is.
+    assert_eq!((k8s.deadline, k8s.home_is_gone), (NOW, false));
+    assert_eq!(
+        (k8s.uid, k8s.state),
+        (Some(2_100_000_000), CleanupState::Pending)
+    );
+    assert!(host.home_is_gone && host.volume.is_none());
+
+    mark(bare, "k8s", claim(None)).await.unwrap();
+    let there = row(bare).await;
+    assert_eq!(there.home_cleanup_state, "pending");
+    assert_eq!(there.home_cleanup_deadline, later);
+    let [made] = &there.home_cleanup[..] else {
+        panic!("{there:?}")
+    };
+    assert_eq!((made.deadline, made.uid), (later, None));
+    assert_eq!(store.open_home_cleanups().await.unwrap().len(), 2);
+
+    // One that was closed stays closed, and nobody is made a deleted user.
+    let event = || {
+        vec![NewAuditEvent::new(
+            AuditKind::StorageCleanupRemoved,
+            Actor::ANONYMOUS,
+            Outcome::Success,
+        )]
+    };
+    store
+        .close_home_cleanup(bare, "k8s".to_owned(), event(), NOW)
+        .await
+        .unwrap();
+    for (user, backend, what) in [
+        (bare, "k8s", claim(Some("pvc-2"))),
+        (UserId::new(), "k8s", claim(Some("pvc-2"))),
+        (user, "other", CleanupMark::HomeGone),
+    ] {
+        let error = mark(user, backend, what).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::StorageCleanupRefused);
+    }
+    assert_eq!(row(bare).await.home_cleanup[0].volume, None);
+    let events = "SELECT kind FROM audit_events WHERE kind = 'storage.cleanup_removed'";
+    assert_eq!(texts(&store, events).await.len(), 4);
+    store.close().await;
+}
+
+/// DATA-05: each backend has its own grace period, and the time of the whole
+/// row is the last of them.
+#[tokio::test]
+async fn each_backend_has_its_grace_period() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = leased(&dir).await;
+    let user = UserId::new();
+    store
+        .seed(
+            format!(
+                "INSERT INTO users (id, name, created_at, row_version) VALUES ('{user}', 'ada', 0, 1);
+                 INSERT INTO identity_pins (user_id, backend, uid, gid, name, source, pinned_at)
+                 VALUES ('{user}', 'host', 1, 1, 'ada', 'derived', 0),
+                        ('{user}', 'long', 2, 2, 'ada', 'allocated', 0),
+                        ('{user}', 'short', 2, 2, 'ada', 'allocated', 0);"
+            )
+            .leak(),
+        )
+        .await
+        .unwrap();
+    let grace = Grace {
+        usual: DAY * 30,
+        of: [("long".to_owned(), DAY * 90), ("short".to_owned(), DAY)].into(),
+    };
+    let left = store
+        .delete_user(user, Actor::ANONYMOUS, grace, None, vec![], NOW)
+        .await
+        .unwrap();
+    let days = |at: Timestamp| (at.millis() - NOW.millis()) / 86_400_000;
+    let each: Vec<_> = left.home_cleanup.iter().map(|e| days(e.deadline)).collect();
+    assert_eq!(each, [30, 90, 1]);
+    assert_eq!(days(left.home_cleanup_deadline), 90);
     store.close().await;
 }
 

@@ -2,7 +2,7 @@
 //!
 //! This crate holds data, validation and pure functions. It opens no
 //! socket, starts no process and reads no file except the configuration
-//! file and the secret files that it names.
+//! file and the files that it names.
 //!
 //! Comments cite requirement and decision ids of the specification, such as
 //! `CONV-02` or `DL-121`.
@@ -16,6 +16,7 @@ pub mod authz;
 pub mod catalogue;
 pub mod config;
 pub mod devcontainer;
+pub mod endpoint;
 pub mod error;
 pub mod error_entries;
 pub mod frame;
@@ -25,6 +26,7 @@ pub mod hooks;
 pub mod id;
 pub mod identity;
 pub mod image;
+pub mod kubernetes;
 pub mod launcher;
 pub mod names;
 #[cfg(feature = "nss")]

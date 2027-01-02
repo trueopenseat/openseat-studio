@@ -239,11 +239,12 @@ impl Inventory {
     pub fn needed(&self, config: &Config) -> Vec<Artefact> {
         let mut needed: Vec<Artefact> = Vec::new();
         if config.backends.iter().any(|b| takes_images(b.kind)) {
-            for preset in &config.presets {
-                let image = ImageRef::parse(&preset.base).filter(|i| !i.is_id());
-                if let Some(image) = image.map(|i| self.image(&i))
-                    && !needed.contains(&image)
-                {
+            let bases = config.presets.iter();
+            let bases = bases.filter_map(|p| ImageRef::parse(&p.base).filter(|i| !i.is_id()));
+            let clusters = config.backends.iter().filter_map(|b| b.kubernetes.as_ref());
+            for image in bases.chain(clusters.map(|c| c.agent_image.clone())) {
+                let image = self.image(&image);
+                if !needed.contains(&image) {
                     needed.push(image);
                 }
             }
@@ -270,7 +271,8 @@ impl Inventory {
         needed
     }
 
-    /// Whether a launch may take the base of its preset.
+    /// Whether a launch may take an image: the base of its preset, and in a
+    /// cluster that of the agent too.
     pub fn admit(&self, backend: BackendKind, base: &str) -> Result<()> {
         let image = ImageRef::parse(base).filter(|i| takes_images(backend) && !i.is_id());
         let Some(image) = image else {
@@ -280,7 +282,10 @@ impl Inventory {
             tracing::warn!("{ARTEFACTS_FILE} cannot be used: {why}");
         }
         let found = self.image(&image);
-        if found.present == Present::True {
+        // The launcher of a cluster refuses a tag by itself, and after the
+        // question for an identity (KUBE-05, the steps 2 and 4).
+        let is_left = backend == BackendKind::Kubernetes && found.digest.is_none();
+        if found.present == Present::True || is_left {
             return Ok(());
         }
         let why = match self {

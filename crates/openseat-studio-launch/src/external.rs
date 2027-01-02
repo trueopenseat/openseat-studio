@@ -28,7 +28,8 @@ use std::collections::VecDeque;
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
-use wire::{Incarnation, Operation, Program, Wire, clean};
+pub(crate) use wire::clean;
+use wire::{Incarnation, Operation, Program, Wire};
 
 /// The most bytes of one piece of a log.
 const MAX_CHUNK: usize = 64 * 1024;

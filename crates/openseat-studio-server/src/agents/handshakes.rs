@@ -5,8 +5,9 @@
 //! account of a session that lives counts for itself. All other uids together
 //! have what one such account has.
 
-use super::{Shared, admission, lock};
+use super::{Shared, admission, endpoint, lock};
 use crate::listener::most_files;
+use openseat_studio_types::config::Backend;
 use openseat_studio_types::error::Result;
 use openseat_studio_types::secret::AgentSecretKind;
 use std::collections::{HashMap, HashSet};
@@ -16,7 +17,7 @@ use tokio::time::Instant;
 
 /// Whose a connection is: the account of a session that lives, or `None` for
 /// every other uid.
-pub(super) type Source = Option<u32>;
+pub(super) type Account = Option<u32>;
 
 /// The most of one source.
 const MOST_OF_ONE: usize = 64;
@@ -40,7 +41,7 @@ struct Open {
     accounts: HashSet<u32>,
     read_at: Option<Instant>,
     all: usize,
-    of: HashMap<Source, usize>,
+    of: HashMap<Account, usize>,
     turned_away: u64,
 }
 
@@ -48,7 +49,7 @@ struct Open {
 pub(super) struct Handshake {
     open: Arc<Mutex<Open>>,
     pub(super) uid: u32,
-    pub(super) source: Source,
+    pub(super) source: Account,
 }
 
 impl Handshakes {
@@ -126,10 +127,12 @@ impl Drop for Handshake {
     }
 }
 
-/// The accounts of the sessions that can have an agent.
+/// The accounts of the sessions that can have an agent at the socket.
 async fn accounts(shared: &Shared) -> Result<HashSet<u32>> {
     let mut accounts = HashSet::new();
-    for backend in &shared.config.backends {
+    // The uids of a cluster are not those of this host.
+    let here = |b: &&Backend| !endpoint::dials_url(&shared.config, b);
+    for backend in shared.config.backends.iter().filter(here) {
         let live = shared.store.live_objects(backend.name.clone()).await?;
         // A session that was deleted by force leaves its row behind.
         let can_have = live.rows.into_iter().filter(|(session, _)| {

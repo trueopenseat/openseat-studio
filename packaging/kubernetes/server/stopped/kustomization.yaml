@@ -1,0 +1,12 @@
+# No server at all, for "restore". The sessions go on without it.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: openseat-studio
+        namespace: openseat-studio
+      spec:
+        replicas: 0

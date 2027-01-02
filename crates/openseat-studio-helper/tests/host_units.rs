@@ -242,6 +242,7 @@ async fn at_lnch_03_1_a_session_runs_as_the_account() {
     let user_dir = names::user_runtime_dir(who.uid);
     for wanted in [
         format!("HOME={}", who.home.display()),
+        format!("OPENSEAT_STUDIO_HOME={}", who.home.display()),
         format!("USER={}", who.name),
         format!("XDG_RUNTIME_DIR={}", user_dir.display()),
     ] {

@@ -8,7 +8,7 @@ use std::time::Duration;
 /// The time since the machine started. It never jumps, and it goes on while
 /// the machine is suspended, so that a limit counted by it is not reached
 /// later than the lease ends in the store.
-pub(super) fn boot_clock() -> Duration {
+pub(crate) fn boot_clock() -> Duration {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
     Duration::new(
         u64::try_from(now.tv_sec).unwrap_or(0),

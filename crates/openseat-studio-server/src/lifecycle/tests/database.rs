@@ -235,7 +235,8 @@ async fn three_connections_answer_a_probe_during_a_long_change() {
     let keeper = keeper(&store, seconds(30));
     keeper.begin(std::future::pending()).await.unwrap().unwrap();
     let health = Health::default();
-    let _serving = health.serving(store.clone());
+    keeper.term.extend((keeper.boot)() + seconds(30));
+    let _serving = health.serving(store.clone(), keeper.term.clone());
     let change = store.seed("SELECT pg_sleep(4)");
     let probe = async {
         tokio::time::sleep(seconds(2)).await;

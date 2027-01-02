@@ -288,6 +288,7 @@ impl Host {
             },
             session,
             cap: None,
+            alone: false,
             kept: None,
             by: None,
         };
@@ -1351,8 +1352,10 @@ async fn the_refusals_of_many_uids_are_few_events() {
     let refuse = async |uid| {
         let place = handshakes.begin(uid).unwrap();
         let peer = admission::Peer {
-            uid,
-            source: place.source,
+            carrier: admission::Carrier::Socket {
+                uid,
+                account: place.source,
+            },
             request_id: RequestId::new(),
         };
         let code = ErrorCode::AgentWrongSession;
@@ -1365,6 +1368,65 @@ async fn the_refusals_of_many_uids_are_few_events() {
     // They hide nothing that the account of a session does.
     refuse(uid()).await;
     assert_eq!(host.refusals(&session).await.len(), 11);
+    host.end().await;
+}
+
+/// A flood of secrets over the network asks the store about a few at once, and
+/// what cannot be a secret, or comes over the socket, does not wait for them.
+#[tokio::test]
+async fn few_secrets_of_the_network_are_looked_up_at_once() {
+    let host = Host::new().await;
+    let shared = host.agents.shared.clone();
+    let admit = async |carrier, secret: &str| {
+        let peer = admission::Peer {
+            carrier,
+            request_id: RequestId::new(),
+        };
+        let secret = Secret::new(secret);
+        let admitted = admission::admit(&shared, Some(&secret), peer);
+        let soon = tokio::time::timeout(Duration::from_millis(500), admitted).await;
+        soon.ok().map(|admitted| admitted.err().unwrap().code)
+    };
+    let network = admission::Carrier::Network("192.0.2.1".parse().unwrap());
+    let socket = admission::Carrier::Socket {
+        uid: uid(),
+        account: None,
+    };
+    let unknown = AgentSecretKind::Launch.random().unwrap();
+    let refused = Some(ErrorCode::AgentLaunchTokenInvalid);
+    assert_eq!(admit(network, unknown.expose()).await, refused);
+
+    let mut busy = Vec::new();
+    for n in 1..=turns::AT_ONCE {
+        let address = format!("198.51.100.{n}").parse().unwrap();
+        busy.push(shared.turns.take(address).await.unwrap());
+    }
+    assert_eq!(admit(network, unknown.expose()).await, None);
+    assert_eq!(admit(network, "no secret").await, refused);
+    assert_eq!(admit(socket, unknown.expose()).await, refused);
+    drop(busy);
+    assert_eq!(admit(network, unknown.expose()).await, refused);
+    host.end().await;
+}
+
+/// The agents of a crowd are made known to the lifecycle some at a time, and
+/// an agent that reads nothing keeps nobody waiting.
+#[tokio::test]
+async fn the_agents_of_a_crowd_wait_for_their_welcome() {
+    let host = Host::new().await;
+    let all = u32::try_from(WELCOMES_AT_ONCE).unwrap();
+    let welcomes = &host.agents.shared.welcomes;
+    let busy = welcomes.acquire_many(all).await.unwrap();
+    let session = host.session().await;
+    let mut agent = host.dial(&host.token(&session).await).await.unwrap();
+    agent.hello(&session, false).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(host.log(), Log::new());
+    drop(busy);
+    until(async || welcomes.available_permits() == WELCOMES_AT_ONCE && !host.log().is_empty())
+        .await;
+    agent.welcome().await;
+    drop(agent);
     host.end().await;
 }
 

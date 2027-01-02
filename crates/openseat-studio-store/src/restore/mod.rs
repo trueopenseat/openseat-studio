@@ -12,13 +12,13 @@ use crate::model::DeletedUser;
 use crate::{Address, PostgresStore, SqliteStore, postgres, sqlite};
 use openseat_studio_types::config;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
-use openseat_studio_types::id::InstallationId;
+use openseat_studio_types::id::{InstallationId, SessionId};
 use openseat_studio_types::time::{Clock, Timestamp};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 /// What a restore is told beside the backup.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Order {
     /// Whether a backend gives out numbers of the counter of uids. Without a
     /// floor such a restore needs a store that says which were given.
@@ -27,6 +27,9 @@ pub struct Order {
     pub floor: Option<u32>,
     /// How many objects the restored store will not know, for the event.
     pub orphans: u32,
+    /// The generations of sessions that the backends have objects of. A
+    /// restored session goes on behind them.
+    pub generations: Vec<(SessionId, u32)>,
 }
 
 /// What of a backup a restore ends.
@@ -68,6 +71,25 @@ pub struct Replaced {
     pub(crate) identities: HashMap<(String, String, String), Password>,
     /// The credentials of agents that were revoked or replaced.
     pub(crate) agents: Vec<String>,
+    /// The uids that the Studio gave, by user.
+    pub(crate) uids: HashMap<String, i64>,
+    pub(crate) pins: Vec<OldPin>,
+    /// The last generation of each session that gave an object its name.
+    pub(crate) generations: HashMap<String, i64>,
+}
+
+/// The account that a user had on a backend, and the home claim there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OldPin {
+    pub(crate) user: String,
+    pub(crate) backend: String,
+    pub(crate) uid: i64,
+    pub(crate) gid: i64,
+    pub(crate) name: String,
+    pub(crate) source: String,
+    pub(crate) pinned_at: i64,
+    pub(crate) home_claim: Option<String>,
+    pub(crate) home_volume: Option<String>,
 }
 
 /// The stored hash of a password, and until when it is a one-time one.
@@ -110,6 +132,9 @@ pub struct Done {
     /// One line for each change that made an account as it was in the
     /// replaced store.
     pub set_back: Vec<String>,
+    /// Who has another uid than the own files, which the caller tells.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
     /// Whether the replaced store could be read.
     pub replaced_was_read: bool,
     /// Whether an enabled user has the administrator role by hand.
@@ -194,7 +219,7 @@ pub async fn judge(config: &config::Store, backup: &Backup) -> Result<()> {
 }
 
 /// Refuses a backup that may not replace this store, whoever serves it.
-pub fn judge_old(old: &Old, backup: &Backup, order: Order) -> Result<()> {
+pub fn judge_old(old: &Old, backup: &Backup, order: &Order) -> Result<()> {
     let Some(replaced) = old.readable() else {
         if order.allocates && order.floor.is_none() {
             return Err(refused(
@@ -254,6 +279,26 @@ impl Look {
     }
 }
 
+/// What a restore does with the uids and accounts that people had.
+#[derive(Clone, Debug, Default)]
+pub struct Accounted {
+    /// A line for each change.
+    pub taken_over: Vec<String>,
+    /// A sentence for each person who cannot have the uid of the own files.
+    pub warnings: Vec<String>,
+}
+
+impl Look {
+    /// Gives everybody the uid of the replaced store, as the restore will, so
+    /// that a dry run can tell it.
+    pub async fn take_accounts(&self, old: &Old) -> Result<Accounted> {
+        match old.readable() {
+            Some(replaced) => self.store.take_accounts(replaced).await,
+            None => Ok(Accounted::default()),
+        }
+    }
+}
+
 /// Somebody who has the store alone. No server and no other restore can take
 /// it while this lives.
 pub enum Restorer {
@@ -281,7 +326,7 @@ impl Restorer {
 
     /// Puts the backup in the place of the store. After a failure the store is
     /// the one of before, unchanged.
-    pub async fn run(self, backup: &Backup, order: Order, clock: &dyn Clock) -> Result<Done> {
+    pub async fn run(self, backup: &Backup, order: &Order, clock: &dyn Clock) -> Result<Done> {
         match self {
             Self::Sqlite(it) => it.run(backup, order, clock).await,
             Self::Postgres(it) => it.run(backup, order, clock).await,

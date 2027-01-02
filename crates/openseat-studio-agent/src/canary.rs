@@ -62,7 +62,7 @@ const fn attempt(done: bool) -> CanaryAttempt {
 }
 
 /// Starts this program again as one of the children.
-fn child(args: &[&str]) -> io::Result<Child> {
+pub(crate) fn child(args: &[&str]) -> io::Result<Child> {
     Command::new("/proc/self/exe")
         .arg(CHILD)
         .args(args)
@@ -90,11 +90,8 @@ fn resolves() -> bool {
     let mut answer = [0; 512];
     while !asked.is_empty() && Instant::now() < deadline {
         for (socket, id) in &asked {
-            // The answer carries the number of the question and the bit that
-            // says that it is one.
-            if let Ok(12..) = socket.recv(&mut answer)
-                && answer[..2] == *id
-                && answer[2] & 0x80 != 0
+            if let Ok(n) = socket.recv(&mut answer)
+                && is_answer(&answer[..n], *id)
             {
                 return true;
             }
@@ -114,12 +111,27 @@ fn ask(server: IpAddr) -> io::Result<(UdpSocket, [u8; 2])> {
     socket.connect((server, 53))?;
     socket.set_nonblocking(true)?;
     let id = random::<2>().map_err(|e| io::Error::other(e.message))?;
-    // One question with recursion: the address of example.org.
-    let mut question = id.to_vec();
-    question.extend_from_slice(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
-    question.extend_from_slice(b"\x07example\x03org\x00\x00\x01\x00\x01");
-    socket.send(&question)?;
+    socket.send(&question(id, "example.org"))?;
     Ok((socket, id))
+}
+
+/// One question to a resolver, with recursion: the IPv4 address of a name.
+pub(crate) fn question(id: [u8; 2], name: &str) -> Vec<u8> {
+    let mut out = id.to_vec();
+    out.extend_from_slice(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    for label in name.split('.') {
+        // The callers have names whose labels are short.
+        out.push(u8::try_from(label.len()).unwrap_or(0));
+        out.extend_from_slice(label.as_bytes());
+    }
+    out.extend_from_slice(b"\x00\x00\x01\x00\x01");
+    out
+}
+
+/// Whether a resolver answered this question: with its number, and with the
+/// bit that says that it is an answer.
+pub(crate) fn is_answer(bytes: &[u8], id: [u8; 2]) -> bool {
+    bytes.len() >= 12 && bytes[..2] == id && bytes[2] & 0x80 != 0
 }
 
 /// Starts the child that takes memory and waits for what becomes of it.
@@ -170,4 +182,22 @@ fn fill(bytes: u64) -> io::Result<()> {
     }
     std::hint::black_box(&held);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_has_the_form_of_a_resolver() {
+        let asked = question([7, 9], "example.org");
+        assert_eq!(asked[..12], [7, 9, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(asked[12..], *b"\x07example\x03org\x00\x00\x01\x00\x01");
+        let mut answer = asked.clone();
+        assert!(!is_answer(&answer, [7, 9]));
+        answer[2] |= 0x80;
+        assert!(is_answer(&answer, [7, 9]));
+        assert!(!is_answer(&answer, [7, 8]));
+        assert!(!is_answer(&answer[..11], [7, 9]));
+    }
 }

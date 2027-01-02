@@ -2,7 +2,13 @@
 //! judges every key against the table and keeps all errors in line order.
 
 use super::keys::{self, Absent, Kind};
+use crate::endpoint::AgentUrl;
 use crate::error::{Error, ErrorCode};
+use crate::image::ImageRef;
+use crate::kubernetes::identity::Subject;
+use crate::kubernetes::names::{is_namespace, is_object_name};
+use crate::kubernetes::network::Cidr;
+use crate::kubernetes::quantity::Quantity;
 use crate::names;
 use crate::units::{Cpu, Duration, Size};
 use std::collections::BTreeMap;
@@ -229,15 +235,15 @@ impl<'t> Document<'t> {
         }
     }
 
-    /// The set paths of an entry whose keys come with a later stage.
-    pub(super) fn later_keys_of(&self, pattern: &str, entry: &str) -> Vec<String> {
+    /// The set paths of an entry whose keys came with one stage.
+    pub(super) fn keys_of_stage(&self, pattern: &str, entry: &str, stage: u8) -> Vec<String> {
         self.lines
             .keys()
             .filter(|path| {
                 path.strip_prefix(entry)
                     .and_then(|rest| rest.strip_prefix('.'))
                     .and_then(|name| keys::find(&format!("{pattern}.{name}")))
-                    .is_some_and(|key| matches!(key.kind, Kind::Later))
+                    .is_some_and(|key| key.stage == stage)
             })
             .cloned()
             .collect()
@@ -393,16 +399,35 @@ fn fits(kind: Kind, value: &Value) -> bool {
             .is_some_and(|l| l.iter().all(|t| t.parse::<IpAddr>().is_ok())),
         Kind::Bool => value.is_bool(),
         Kind::Bytes(min) => text.and_then(Size::parse).is_some_and(|s| s.get() >= min),
+        Kind::Cidrs => texts()
+            .flatten()
+            .is_some_and(|l| l.iter().all(|t| Cidr::parse(t).is_some())),
         Kind::CpuShare => text.and_then(Cpu::parse).is_some(),
+        // The server answers agents at this path alone.
+        Kind::Dial => text
+            .and_then(AgentUrl::parse)
+            .is_some_and(|url| url.path() == names::AGENT_PATH),
         Kind::File => text.is_some_and(|t| t.starts_with('/') && !t.contains('\0')),
         Kind::Host => text.is_some_and(names::is_host_name),
         Kind::Int(min, max) => value.as_integer().is_some_and(|n| (min..=max).contains(&n)),
         Kind::Later => true,
         Kind::Listen => text.is_some_and(|t| t.parse::<SocketAddr>().is_ok()),
+        Kind::Namespace => text.is_some_and(is_namespace),
+        Kind::ObjectName => text.is_some_and(is_object_name),
         Kind::OneOf(values) => text.is_some_and(|t| values.contains(&t)),
+        Kind::PinnedImage => text
+            .and_then(ImageRef::parse)
+            .is_some_and(|image| image.is_pinned()),
+        Kind::Quantity => text.and_then(Quantity::parse).is_some(),
+        Kind::Servers => texts().flatten().is_some_and(|l| {
+            (1..=32).contains(&l.len()) && l.iter().all(|t| t.parse::<IpAddr>().is_ok())
+        }),
         Kind::Span(min, max) => text
             .and_then(Duration::parse)
             .is_some_and(|d| (min..=max).contains(&d.millis())),
+        Kind::Subjects => texts()
+            .flatten()
+            .is_some_and(|l| l.iter().all(|t| Subject::parse(t).is_some())),
         Kind::Text => text.is_some_and(|t| !t.is_empty() && !t.contains(char::is_control)),
         Kind::Texts => texts()
             .flatten()

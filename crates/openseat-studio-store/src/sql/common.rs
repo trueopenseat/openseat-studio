@@ -106,14 +106,22 @@ impl Engine {
         Ok(taken)
     }
 
+    /// The version of the schema as it is. None before the first server.
+    pub(super) async fn version(&self) -> Result<Option<i64>> {
+        sqlx::query_scalar("SELECT version FROM schema_version")
+            .fetch_optional(&self.readers())
+            .await
+            .map_err(db)
+    }
+
     /// The fingerprint of the keys. None too where the store is of a version
     /// that has no place for it.
     pub(super) async fn read_key_fingerprint(&self) -> Result<Option<String>> {
-        let version: Option<i64> = sqlx::query_scalar("SELECT version FROM schema_version")
-            .fetch_optional(&self.readers())
-            .await
-            .map_err(db)?;
-        if version.is_none_or(|version| version < KEY_FINGERPRINT) {
+        if self
+            .version()
+            .await?
+            .is_none_or(|version| version < KEY_FINGERPRINT)
+        {
             return Ok(None);
         }
         sqlx::query_scalar("SELECT key_fingerprint FROM meta")

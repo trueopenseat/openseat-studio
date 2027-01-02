@@ -13,7 +13,7 @@ const ID: &str = "CHK-OPS-03";
 /// installation without a network.
 const FORM: &str = "[[artefacts]] and below it kind = \"image\" or \"extension\", artefact = \"registry.example.org/name\" or \"publisher.name@1.2.3\", and digest = \"sha256:...\"";
 /// What a product asks by itself, which is no artefact.
-const PLUTO: &str = "offline: Pluto asks pkg.julialang.org for its list of packages when a person opens a notebook, unless the program julia of the host sets JULIA_PKG_OFFLINE=true";
+const PLUTO: &str = "offline: Pluto asks pkg.julialang.org for its list of packages when a person opens a notebook, unless the program julia of the host or the image sets JULIA_PKG_OFFLINE=true";
 
 pub(super) fn probe(config: &Config, inventory: &Inventory) -> Probe {
     let probe = artefacts(config, inventory);

@@ -2,15 +2,15 @@
 //! and no request over the network reaches them.
 
 use crate::client::show;
-use crate::output::{Failure, Form, Result, clean, confirm, opt, say, say_json, table};
+use crate::output::{Failure, Form, Result, ask, clean, confirm, opt, say, say_json, table};
 use openseat_studio_auth::identity::{Accounts, ChildLookup, Clearer};
 use openseat_studio_auth::{Auth, By, NewUser};
 use openseat_studio_launch::Backends;
 use openseat_studio_launch::systemd::HelperClient;
-use openseat_studio_server::homes::{Cleanup, Reference, Report};
+use openseat_studio_server::homes::{Class, Cleanup, Reference, Report};
 use openseat_studio_server::lifecycle::DryRun;
 use openseat_studio_server::usage::of_person;
-use openseat_studio_server::{check, serve};
+use openseat_studio_server::{check, network_evidence, serve};
 use openseat_studio_store::model::{IdentityPin, LoginIdentity, User as StoredUser};
 use openseat_studio_store::{AnyStore, Store};
 use openseat_studio_types::api::{LoginIdentityView, OneTimePassword, PinView, UserView};
@@ -25,8 +25,9 @@ use openseat_studio_types::time::{SystemClock, Timestamp};
 use openseat_studio_types::usage::{ResourceUse, Unread};
 use serde_json::json;
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod upkeep;
@@ -107,7 +108,7 @@ pub enum Identity {
 
 #[derive(clap::Subcommand)]
 pub enum Storage {
-    /// Report the homes of deleted users, and remove those of a report. [storage.cleanup]
+    /// Report the storage of deleted users, and remove that of a report. [storage.cleanup]
     #[command(group = clap::ArgGroup::new("act").required(true).multiple(true))]
     Cleanup {
         /// Print the report and its digest. It removes nothing.
@@ -122,6 +123,28 @@ pub enum Storage {
         /// The backend of the entry to close.
         #[arg(long, requires = "dismiss")]
         backend: Option<String>,
+        #[command(flatten)]
+        file: ConfigFile,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub enum Backend {
+    /// Record what the network test of a Kubernetes cluster showed. [backend.record_network_evidence]
+    ///
+    /// packaging/kubernetes/network-test.sh runs the test and calls this. A
+    /// record counts for 90 days, and as long as the cluster, its version and
+    /// its network policies stay the same.
+    RecordNetworkEvidence {
+        /// The backend.
+        backend: String,
+        /// The file with the lines of both pods of the test.
+        #[arg(long, value_name = "FILE")]
+        result: PathBuf,
+        /// The network plugin of the cluster and its version, such as
+        /// calico/3.31. Without it the command asks.
+        #[arg(long, value_name = "NAME/VERSION")]
+        cni: Option<String>,
         #[command(flatten)]
         file: ConfigFile,
     },
@@ -320,6 +343,43 @@ pub async fn run(command: Command, json: bool) -> Result<()> {
     }
 }
 
+/// Runs a command on a backend.
+pub async fn backend(command: Backend, json: bool) -> Result<()> {
+    let form = if json { Form::Json } else { Form::Human };
+    let Backend::RecordNetworkEvidence {
+        backend,
+        result,
+        cni,
+        file,
+    } = command;
+    let lines = result_file(&result)?;
+    let cni = match cni {
+        Some(cni) => cni,
+        None => ask("The network plugin of the cluster as NAME/VERSION", "--cni")?,
+    };
+    let studio = Studio::open(&file).await?;
+    let done = studio.record_evidence(&backend, &lines, &cni, form).await;
+    studio.opened.close().await;
+    done
+}
+
+/// The most bytes of the result of a network test. Two lines have far less.
+const RESULT: u64 = 1024 * 1024;
+
+fn result_file(file: &Path) -> Result<String> {
+    let failed = |why: String| Failure::usage(format!("{}: {why}", file.display()));
+    let open = std::fs::File::open(file).map_err(|e| failed(e.to_string()))?;
+    let mut text = String::new();
+    let read = open.take(RESULT + 1).read_to_string(&mut text);
+    match read {
+        Err(error) => Err(failed(error.to_string())),
+        Ok(_) if text.len() as u64 > RESULT => Err(failed(
+            "it is too long for the result of a network test".into(),
+        )),
+        Ok(_) => Ok(text),
+    }
+}
+
 /// A dry run for a person.
 fn dry_run(run: &DryRun) -> String {
     let mut parts = Vec::new();
@@ -357,10 +417,16 @@ fn dry_run(run: &DryRun) -> String {
     parts.join("\n\n")
 }
 
-/// The report about the homes of deleted users for a person.
+/// The report about the storage of deleted users for a person.
 fn homes(report: &Report) -> String {
     let count = report.candidates.len();
-    let mut text = format!("{count} open entries of deleted users");
+    let mut text = format!("{count} entries about the storage of deleted users");
+    for backend in &report.not_seen {
+        text.push_str(&format!(
+            "\nthe backend {} did not answer: more can be there",
+            clean(backend)
+        ));
+    }
     for one in &report.candidates {
         let last = one.last_session.as_ref().map_or_else(
             || "none recorded".to_owned(),
@@ -373,6 +439,7 @@ fn homes(report: &Report) -> String {
                 Reference::Session(id) => format!("session {id}"),
                 Reference::User(id) => format!("user {id}"),
                 Reference::DeletedUser(id) => format!("deleted user {id}"),
+                Reference::Pod(name) => format!("pod {name}"),
             })
             .collect();
         let mut row = |name: &str, value: String| {
@@ -383,12 +450,16 @@ fn homes(report: &Report) -> String {
             format!("{} {}", one.user, opt(one.user_name.as_ref())),
         );
         row("backend", one.backend.clone());
-        row("home", opt(one.object.as_ref().map(|o| o.display())));
+        row("class", opt(one.class.map(Class::as_str)));
+        row("object", opt(one.object.as_ref()));
+        if let Some(volume) = &one.volume {
+            row("volume", volume.clone());
+        }
         row("uid", opt(one.uid));
-        row("size", one.size.to_owned());
+        row("size", one.size.clone());
         row("last session", last);
-        row("deleted", one.deleted_at.to_string());
-        row("not before", one.grace_until.to_string());
+        row("deleted", opt(one.deleted_at));
+        row("not before", opt(one.grace_until));
         row(
             "in use by",
             if used.is_empty() {
@@ -458,7 +529,7 @@ impl Studio {
         })
     }
 
-    /// The cleanup of the homes of deleted users: the report without a digest,
+    /// The cleanup of the storage of deleted users: the report without a digest,
     /// and with one its removals, or the end of one entry.
     async fn cleanup(
         &self,
@@ -471,7 +542,8 @@ impl Studio {
             timeout: config.identity.lookup_timeout.std(),
         });
         let installation = self.store.installation_id().await?;
-        let backends = Backends::from_config(&config, installation, HELPER_SOCKET.into());
+        let evidence = network_evidence::of(Some(self.store.clone()));
+        let backends = Backends::from_config(&config, installation, HELPER_SOCKET.into(), evidence);
         let helper = HelperClient::new(HELPER_SOCKET.into());
         let store = self.store.clone();
         let cleanup = Cleanup::new(config, store, clock, lookup, backends, &helper).await;
@@ -502,11 +574,11 @@ impl Studio {
             Form::Json => say_json(&json!({"report": report, "results": results}))?,
             Form::Human => {
                 for one in &results {
-                    let what = opt(one.object.as_ref().map(|o| o.display()));
-                    let result = match &one.why {
-                        None => "removed".to_owned(),
-                        Some(why) => format!("not removed: {why}"),
-                    };
+                    let what = opt(one.object.as_ref());
+                    let mut result = if one.removed { "gone" } else { "not removed" }.to_owned();
+                    if let Some(why) = &one.why {
+                        result.push_str(&format!(": {why}"));
+                    }
                     let line = format!("{} on {}, {what}: {result}", one.user, one.backend);
                     say(&clean(&line));
                 }
@@ -515,6 +587,39 @@ impl Studio {
         // What the report said would stay is no failure.
         if results.iter().any(|r| r.was_tried && !r.removed) {
             return Err(Failure::Reported);
+        }
+        Ok(())
+    }
+
+    /// Keeps the result of a network test, with what the cluster is now.
+    async fn record_evidence(
+        &self,
+        backend: &str,
+        lines: &str,
+        cni: &str,
+        form: Form,
+    ) -> Result<()> {
+        let installation = self.store.installation_id().await?;
+        let evidence = network_evidence::of(Some(self.store.clone()));
+        let helper = HELPER_SOCKET.into();
+        let backends = Backends::from_config(&self.config, installation, helper, evidence);
+        let mut clusters = backends.kubernetes();
+        let Some((_, launcher)) = clusters.find(|(name, _)| *name == backend) else {
+            let what = "The configuration has no backend of this name and of the kind kubernetes.";
+            return Err(Error::new(ErrorCode::ConfigBadValue, what).into());
+        };
+        let store = self.store.as_ref();
+        let kept = network_evidence::record(store, &SystemClock, launcher, lines, cni).await?;
+        match (form, &kept.failure) {
+            (Form::Json, _) => say_json(&kept)?,
+            (Form::Human, None) => say(&clean(&format!(
+                "recorded for {backend}: the cluster enforces the network policies; \
+                 openseat-studio check --probe-external tells what else counts"
+            ))),
+            (Form::Human, Some(why)) => say(&clean(&format!(
+                "recorded for {backend}: the cluster does NOT enforce the network policies ({why}), \
+                 so no session starts there"
+            ))),
         }
         Ok(())
     }

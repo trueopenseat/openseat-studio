@@ -36,6 +36,9 @@ enum Command {
     /// Keep the state of the Studio.
     #[command(subcommand)]
     Backup(Backup),
+    /// See the backends that you can use, and work with one on its host.
+    #[command(subcommand)]
+    Backend(Backend),
 }
 
 /// The same as `user`: the status is read from the server, and a backup is
@@ -47,6 +50,16 @@ enum Backup {
     #[cfg(feature = "server")]
     #[command(flatten)]
     Host(host::Backup),
+}
+
+/// `backend` is of two kinds too.
+#[derive(clap::Subcommand)]
+enum Backend {
+    #[command(flatten)]
+    Client(client::ListBackends),
+    #[cfg(feature = "server")]
+    #[command(flatten)]
+    Host(host::Backend),
 }
 
 /// `user` is one command of two kinds: what reads asks the server, and what
@@ -93,6 +106,12 @@ async fn run(args: Args) -> Result<()> {
             host::backup(command, options.json()).await
         }
         Command::Backup(Backup::Client(command)) => client::backup(command, options).await,
+        #[cfg(feature = "server")]
+        Command::Backend(Backend::Host(command)) => {
+            of_this_host(options);
+            host::backend(command, options.json()).await
+        }
+        Command::Backend(Backend::Client(command)) => client::backend(command, options).await,
         Command::User(User::Client(command)) => client::user(command, options).await,
         Command::Client(command) => client::run(command, options).await,
     }
@@ -186,6 +205,7 @@ mod tests {
                 || [
                     "reconcile.dry_run",
                     "check.run",
+                    "backend.record_network_evidence",
                     "backup.create",
                     "restore.dry_run",
                     "restore.apply",

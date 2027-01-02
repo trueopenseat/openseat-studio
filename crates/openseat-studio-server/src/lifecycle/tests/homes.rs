@@ -1,6 +1,9 @@
 //! The cleanup of the homes of deleted users (HOME-04). The bad cases stand
 //! before the good one: a home that goes by mistake does not come back.
 
+mod cluster;
+mod containers;
+
 use super::*;
 use crate::homes::{Action, Cleanup, Reference};
 use openseat_studio_store::model::{CleanupState, HomeCleanup, IdentityPin};
@@ -34,8 +37,19 @@ struct Homes {
 impl Homes {
     /// Ana, who was deleted, and Ben, who is there. Both have a home.
     async fn new() -> Self {
+        Self::tuned(1001, |_| {}).await
+    }
+
+    /// The same on a host whose backend has this kind.
+    async fn of_kind(kind: BackendKind, uid: u32) -> Self {
+        Self::tuned(uid, |config| config.backends[0].kind = kind).await
+    }
+
+    /// The same with this uid of Ana and another configuration.
+    async fn tuned(uid: u32, tune: impl FnOnce(&mut Config)) -> Self {
         let world = World::tuned("[retention]\ndeleted_user_name = \"30d\"\n", |c| {
             c.auth.login_name_is_account = true;
+            tune(c);
         })
         .await;
         let host = Host::default();
@@ -45,12 +59,12 @@ impl Homes {
             host,
             cleanup,
         };
-        for (name, uid) in [("ana", 1001), ("ben", 1003)] {
+        for (name, uid) in [("ana", uid), ("ben", 1003)] {
             homes.account(name, uid);
             homes.world.host.write_home(&home(name), "work");
         }
         let ana = homes.world.ana.caller.user;
-        homes.pin(ana, "ana", 1001).await;
+        homes.pin(ana, "ana", uid).await;
         homes.delete(ana).await;
         homes
     }
@@ -60,9 +74,13 @@ impl Homes {
     }
 
     async fn pin(&self, user: UserId, name: &str, uid: u32) {
+        self.pin_on("local", user, name, uid).await;
+    }
+
+    async fn pin_on(&self, backend: &str, user: UserId, name: &str, uid: u32) {
         let pin = IdentityPin {
             user_id: user,
-            backend: "local".to_owned(),
+            backend: backend.to_owned(),
             account: account(name, uid).account(),
             source: IdentitySource::Host,
             pinned_at: self.world.now(),
@@ -80,7 +98,7 @@ impl Homes {
             .delete_user(
                 user,
                 Actor::ANONYMOUS,
-                GRACE,
+                GRACE.into(),
                 None,
                 vec![],
                 self.world.now(),
@@ -237,10 +255,10 @@ async fn at_stor_04_1_nothing_goes_in_the_grace_period() {
     let report = homes.cleanup.dry_run().await.unwrap();
     let row = &report.candidates[0];
     assert_eq!(row.action, Action::NotYet);
-    assert_eq!(row.grace_until, world.now().plus(seconds(1)));
+    assert_eq!(row.grace_until, Some(world.now().plus(seconds(1))));
     assert_eq!(
         (row.uid, row.object.as_ref()),
-        (Some(1001), Some(&home("ana")))
+        (Some(1001), Some(&"/home/ana".to_owned()))
     );
     let told = homes.told(AuditKind::StorageCleanupReported).await;
     assert_eq!((told.len(), told[0].0), (1, Outcome::Success));

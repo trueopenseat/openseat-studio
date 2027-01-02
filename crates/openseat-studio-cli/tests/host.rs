@@ -1342,3 +1342,40 @@ fn a_sign_in_that_breaks_a_rule_stops_the_start() {
         assert!(!host.dir.join("data/serve.lock").exists());
     }
 }
+
+/// The command that keeps a network test says what is wrong with its use, and
+/// writes nothing then.
+#[test]
+fn a_network_test_is_recorded_for_a_cluster_alone() {
+    let mut host = Host::new();
+    host.serve();
+    let file = host.dir.join("result");
+    std::fs::write(&file, "{}\n").unwrap();
+    let file = file.to_str().unwrap();
+    let record = |backend, more: &[&str]| {
+        let args = ["backend", "record-network-evidence", backend, "--result"];
+        host.run(&[&args[..], more].concat())
+    };
+    // `host` is the systemd backend of this server.
+    for backend in ["host", "nowhere"] {
+        let output = record(backend, &[file, "--cni", "calico/3.31"]);
+        assert_eq!(status(&output), 1);
+        assert!(text(&output.stderr).contains("config.bad_value"));
+    }
+    // Nobody is there to answer a question.
+    let output = record("host", &[file]);
+    assert_eq!(status(&output), 2);
+    assert!(text(&output.stderr).contains("--cni"));
+    let output = record("host", &["/nowhere/result", "--cni", "calico/3.31"]);
+    assert_eq!(status(&output), 2);
+    let output = host.run(&[
+        "--server",
+        "https://a.example",
+        "backend",
+        "record-network-evidence",
+        "host",
+        "--result",
+        file,
+    ]);
+    assert_eq!(status(&output), 2);
+}

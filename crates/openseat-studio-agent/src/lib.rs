@@ -15,9 +15,13 @@ mod pings;
 #[cfg(feature = "session")]
 mod activity;
 #[cfg(feature = "session")]
+mod backoff;
+#[cfg(feature = "session")]
 pub mod bootstrap;
 #[cfg(feature = "session")]
 pub mod canary;
+#[cfg(feature = "session")]
+mod dial;
 #[cfg(feature = "session")]
 mod files;
 #[cfg(feature = "session")]
@@ -33,9 +37,13 @@ mod link;
 #[cfg(feature = "session")]
 pub mod logs;
 #[cfg(feature = "session")]
+pub mod pod;
+#[cfg(feature = "session")]
 pub mod processes;
 #[cfg(feature = "session")]
 mod product;
+#[cfg(feature = "session")]
+pub mod run;
 #[cfg(feature = "session")]
 pub mod session;
 #[cfg(feature = "session")]

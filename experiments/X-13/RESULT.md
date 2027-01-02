@@ -90,7 +90,9 @@ the server on a Unix socket.
 - With a copy of its own, mode 0600, it connected, started the product, reported
   ports and the exit code 7. All lines above were right in the product too. After
   the stand-in ended the session the agent did not exit; `timeout` ended it. The
-  cause was not looked for and may be in the stand-in.
+  cause was not looked for and may be in the stand-in. *Found later:* it is. The
+  stand-in never sends `stop`, and an agent whose product or server is gone stays
+  until it is told to end. `tests/e2e/kubernetes-agent.py` shows both.
 - The agent of today reaches a server by a Unix socket only. It has no dial by
   URL, no trust anchor and no TLS, so this backend needs that first.
 

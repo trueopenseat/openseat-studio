@@ -1,0 +1,13 @@
+# Who may have which ids. The admission policy compares every pod with it.
+# Whoever can write here decides who somebody is, so the Studio can only read.
+#
+# The people are not in this file, because this file is applied again at each
+# change. docs/kubernetes.md says how you, or a program of yours, add them.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openseat-studio-owner-mapping
+  namespace: openseat-studio-campus
+data:
+  # The claim with the homes of all, as shared_home_claim says it.
+  shared-home-claim: homes

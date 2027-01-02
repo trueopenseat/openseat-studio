@@ -2,13 +2,14 @@
 //!
 //! The contract, [`Launcher`] with its twin [`DynLauncher`], stands in the
 //! types crate, because the helper and the lifecycle speak its types too.
-//! This crate holds the backends: [`systemd`], [`container`] and
-//! [`external`].
+//! This crate holds the backends: [`systemd`], [`container`],
+//! [`kubernetes`] and [`external`].
 
 #![warn(missing_docs)]
 
 pub mod container;
 pub mod external;
+pub mod kubernetes;
 pub mod systemd;
 pub mod trust;
 
@@ -22,6 +23,7 @@ pub use openseat_studio_types::launcher::*;
 use openseat_studio_types::config::Config;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::InstallationId;
+use openseat_studio_types::time::SystemClock;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,27 +35,46 @@ pub struct Backends {
     all: BTreeMap<String, Arc<dyn DynLauncher>>,
     /// Those of them that are programs of the operator.
     external: BTreeMap<String, Arc<external::ExternalLauncher>>,
+    /// Those of them that are clusters.
+    kubernetes: BTreeMap<String, Arc<kubernetes::KubernetesLauncher>>,
     restarts: Option<Arc<Mutex<mpsc::UnboundedReceiver<external::Restart>>>>,
 }
 
 impl Backends {
-    /// The backends of the configuration.
+    /// The backends of the configuration. `evidence` is for those that are
+    /// clusters.
     #[must_use]
     pub fn from_config(
         config: &Config,
         installation: InstallationId,
         helper_socket: PathBuf,
+        evidence: Arc<dyn kubernetes::StoredEvidence>,
     ) -> Self {
         let mut backends = Self::default();
         let restarts = backends.hear_restarts();
         for backend in &config.backends {
+            if let Some(cluster) = &backend.kubernetes {
+                backends.insert_kubernetes(kubernetes::KubernetesLauncher::new(
+                    kubernetes::Settings {
+                        backend: backend.clone(),
+                        kubernetes: cluster.clone(),
+                        installation,
+                        evidence: evidence.clone(),
+                        clock: Arc::new(SystemClock),
+                        endpoint: config.agent.endpoint.clone(),
+                        allocated_uid_max: config.identity.allocated_uid_max,
+                    },
+                ));
+                continue;
+            }
             if let Some(program) = &backend.external {
+                let (agent_address, agent_trust_anchor) = config.agent_address(backend);
                 backends.insert_external(external::ExternalLauncher::new(external::Settings {
                     backend: backend.clone(),
                     program: program.clone(),
                     installation,
-                    agent_address: config.agent.unix_socket.display().to_string(),
-                    agent_trust_anchor: String::new(),
+                    agent_address,
+                    agent_trust_anchor,
                     trust: trust::Trust::of_root(),
                     times: external::Times::default(),
                     restarts: restarts.clone(),
@@ -99,6 +120,19 @@ impl Backends {
     /// The programs of the operator, by the names of their backends.
     pub fn external(&self) -> impl Iterator<Item = (&str, &external::ExternalLauncher)> {
         let all = self.external.iter();
+        all.map(|(name, launcher)| (name.as_str(), launcher.as_ref()))
+    }
+
+    /// Adds a cluster, under its own name.
+    pub fn insert_kubernetes(&mut self, launcher: kubernetes::KubernetesLauncher) {
+        let (name, launcher) = (launcher.name().to_owned(), Arc::new(launcher));
+        self.all.insert(name.clone(), launcher.clone());
+        self.kubernetes.insert(name, launcher);
+    }
+
+    /// The clusters, by the names of their backends.
+    pub fn kubernetes(&self) -> impl Iterator<Item = (&str, &kubernetes::KubernetesLauncher)> {
+        let all = self.kubernetes.iter();
         all.map(|(name, launcher)| (name.as_str(), launcher.as_ref()))
     }
 

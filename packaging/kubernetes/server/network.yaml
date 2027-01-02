@@ -1,0 +1,40 @@
+# Who reaches the Studio: the ingress controller, and the agents of the sessions.
+# No other pod of the cluster gets past the ingress, or to the port for the
+# probes. Those come from the node itself, which no rule keeps out.
+#
+# ../kustomization.yaml sets the namespace of the ingress controller. With a
+# wrong one nobody reaches the Studio: docs/kubernetes.md.
+#
+# Copied and changed from True Open Seat Hub, the last object of
+# packaging/kubernetes/openseat-hub/templates/networkpolicy.yaml at the revision
+# 489131b37549fe6f0b7360abc048ff3f370f41a9.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openseat-studio
+  namespace: openseat-studio
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: openseat-studio
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+        # The sessions of both modes. One that is not there lets nobody in.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openseat-studio-sessions
+          podSelector:
+            matchLabels:
+              studio.openseat.eu/managed-by: openseat-studio
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openseat-studio-campus
+          podSelector:
+            matchLabels:
+              studio.openseat.eu/managed-by: openseat-studio
+      ports:
+        - {protocol: TCP, port: 8490}

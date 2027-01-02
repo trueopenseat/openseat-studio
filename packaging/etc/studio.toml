@@ -88,6 +88,65 @@
 #kind = "external"
 #executable = "/opt/batch/bin/studio-backend"
 #external_args = []
+# How its agents reach the server: over the socket on this host, or at
+# agent.url, below, where they run on another host.
+#agent_carrier = "unix_socket"
+
+# Sessions as pods of a Kubernetes cluster, of version 1.33 or later. The
+# directory packaging/kubernetes has what the operator installs there first.
+# Such a backend needs agent.url and agent.trust_anchor, below.
+# In this mode the Studio gives each person a uid of its own and a volume of
+# their own.
+#[[backends]]
+#name = "cluster"
+#kind = "kubernetes"
+#identity_mode = "allocated"
+# The sessions stand here, and nothing else does. The namespace has to exist.
+#session_namespace = "openseat-studio-sessions"
+#session_service_account = "openseat-studio-session-account"
+# The agent of this release, by its digest. It changes with each release.
+#agent_image = "registry.example.com/openseat/studio-agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+# The class of the volumes. Its reclaim policy has to be Retain.
+#storage_class = "studio-homes"
+# Amounts as Kubernetes writes them. The volumes grow with a larger one, and
+# never shrink.
+#home_claim_size = "10Gi"
+#ephemeral_storage_limit = "10Gi"
+# How long the volume of a deleted person is kept from the cleanup.
+#home_cleanup_grace_period = "30d"
+# For a Studio outside the cluster. Within it, leave both out.
+#kubeconfig_file = "/etc/openseat-studio/kubeconfig"
+#kube_context = "production"
+#allow_insecure_skip_tls_verify = false
+# Blocks of addresses that sessions may reach beside the name service and the
+# Studio. "0.0.0.0/0" and "::/0" are the Internet, without private addresses.
+# Where the cluster itself has public ones, name them in cluster_cidrs.
+#egress_destinations = []
+#cluster_cidrs = []
+#allow_insecure_unverified_network_policy = false
+#require_supplemental_groups_policy = false
+# A profile of AppArmor on the nodes. Without it the runtime takes its own.
+# Sessions then run only on nodes with the label of this name, which
+# packaging/kubernetes/apparmor/load.sh sets when it loads this one.
+#apparmor_profile = "openseat-studio-session-1"
+
+# The same with the ids of your directory, and with everybody's home on one
+# shared volume. It needs the admission policy of packaging/kubernetes.
+#[[backends]]
+#name = "campus"
+#kind = "kubernetes"
+#identity_mode = "directory"
+#session_namespace = "openseat-studio-campus"
+#agent_image = "registry.example.com/openseat/studio-agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+# The volume with the homes, and the addresses of the servers behind it.
+# Nothing lets a session reach those: such a server believes any uid.
+#shared_home_claim = "homes"
+#shared_home_servers = ["10.20.0.5"]
+# Who else may make pods there or write the mapping of the owners, as
+# "user:NAME", "group:NAME" or "serviceaccount:NAMESPACE/NAME".
+#operator_subjects = []
+# Whether the shared volume takes pods with a user namespace.
+#directory_user_namespaces = false
 
 #[session_types]
 # What people can start. The programs are not part of the package.
@@ -276,6 +335,10 @@
 # The channel between the server and the program inside a session.
 #[agent]
 #unix_socket = "/run/openseat-studio/agent/agent.sock"
+# Where an agent dials that runs on another host, and the certificates that it
+# trusts there and nowhere else. A path other than this one is refused.
+#url = "https://studio.example.com/api/v1/agent/connect"
+#trust_anchor = "/etc/openseat-studio/tls/agent-ca.pem"
 #connect_timeout = "120s"
 #launch_token_ttl = "15m"
 #reconnect_grace = "120s"

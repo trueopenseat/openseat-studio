@@ -373,3 +373,42 @@ impl Lookup for Nobody {
         })
     }
 }
+
+/// HOME-04: a cluster has a grace period of its own, and the other backends
+/// keep theirs.
+#[tokio::test]
+async fn a_cluster_says_how_long_its_homes_stay() {
+    let image = format!("registry.example.com/agent@sha256:{}", "0".repeat(64));
+    let studio = Studio::with(&format!(
+        "[agent]\nurl = \"https://studio.example.com/api/v1/agent/connect\"\n\
+         trust_anchor = \"/ca.pem\"\n\
+         [[backends]]\nname = \"cluster\"\nkind = \"kubernetes\"\ndefault = true\n\
+         session_namespace = \"sessions\"\nstorage_class = \"fast\"\n\
+         agent_image = \"{image}\"\nhome_cleanup_grace_period = \"90d\"\n"
+    ))
+    .await;
+    studio.enrol(NewUser::local_administrator("root")).await;
+    let ana = studio.person("ana").await;
+    for (backend, uid) in [("host", 1001), ("cluster", 2_100_000_000_i64)] {
+        sqlx::query(
+            "INSERT INTO identity_pins (user_id, backend, uid, gid, name, source, pinned_at)
+             VALUES (?, ?, ?, 1001, 'ana', 'derived', 0)",
+        )
+        .bind(ana.id.to_string())
+        .bind(backend)
+        .bind(uid)
+        .execute(&studio.rows)
+        .await
+        .unwrap();
+    }
+    let left = studio.auth.delete_user(ana.id, By::command()).await;
+    let left = left.unwrap();
+    let days = |at: Timestamp| (at.seconds() - left.deleted_at.seconds()) / (24 * 3600);
+    let each: Vec<_> = left
+        .home_cleanup
+        .iter()
+        .map(|e| (e.backend.as_str(), days(e.deadline)))
+        .collect();
+    assert_eq!(each, [("cluster", 90), ("host", 30)]);
+    assert_eq!(days(left.home_cleanup_deadline), 90);
+}

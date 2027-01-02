@@ -7,11 +7,12 @@ use super::users::{add_tombstone, erase, tombstone_of};
 use super::{Connection, Record, audit, db};
 use crate::repo::{Events, unavailable};
 use crate::restore::rows::{Cell, Column, Kind, quoted};
-use crate::restore::{Account, Counts, Order, Replaced};
+use crate::restore::{Account, Accounted, Counts, OldPin, Order, Replaced};
+use openseat_studio_types::Handle;
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::Result;
-use openseat_studio_types::id::{InstallationId, InstanceId, UserId};
+use openseat_studio_types::id::{InstallationId, InstanceId, SessionId, UserId};
 use sqlx::{AssertSqlSafe, Row};
 use std::collections::HashMap;
 
@@ -48,6 +49,21 @@ pub(super) async fn read_replaced(tx: &mut Connection) -> Result<Replaced> {
     .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
+    let uids = all(
+        tx,
+        "SELECT id, allocated_uid FROM users WHERE allocated_uid IS NOT NULL",
+    )
+    .await?;
+    let pins = all(tx, "SELECT * FROM identity_pins").await?;
+    // The rows count too: a restore before this one may have left the last
+    // generation there.
+    let generations = all(
+        tx,
+        "SELECT s.id, CAST(MAX(CASE WHEN o.generation > s.generation THEN o.generation
+             ELSE s.generation END) AS BIGINT)
+         FROM sessions s JOIN session_objects o ON o.session_id = s.id GROUP BY s.id",
+    )
+    .await?;
     Ok(Replaced {
         installation: InstallationId::parse(&id).map_err(unavailable)?,
         lease_ends: lease.as_ref().map(|l| l.expires_at),
@@ -70,6 +86,36 @@ pub(super) async fn read_replaced(tx: &mut Connection) -> Result<Replaced> {
             .collect::<sqlx::Result<_>>()
             .map_err(db)?,
         agents,
+        uids: uids
+            .iter()
+            .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+            .collect::<sqlx::Result<_>>()
+            .map_err(db)?,
+        pins: pins
+            .iter()
+            .map(pin_of)
+            .collect::<sqlx::Result<_>>()
+            .map_err(db)?,
+        generations: generations
+            .iter()
+            .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+            .collect::<sqlx::Result<_>>()
+            .map_err(db)?,
+    })
+}
+
+fn pin_of(row: &Record) -> sqlx::Result<OldPin> {
+    Ok(OldPin {
+        user: row.try_get("user_id")?,
+        backend: row.try_get("backend")?,
+        uid: row.try_get("uid")?,
+        gid: row.try_get("gid")?,
+        name: row.try_get("name")?,
+        source: row.try_get("source")?,
+        pinned_at: row.try_get("pinned_at")?,
+        // A store of an older release does not have these two.
+        home_claim: row.try_get("home_claim").ok().flatten(),
+        home_volume: row.try_get("home_volume").ok().flatten(),
     })
 }
 
@@ -165,6 +211,7 @@ pub(super) async fn accounts(tx: &mut Connection) -> Result<Vec<Account>> {
 pub(super) struct Applied {
     pub(super) ended: Counts,
     pub(super) set_back: Vec<String>,
+    pub(super) warnings: Vec<String>,
     pub(super) administrator_left: bool,
 }
 
@@ -173,7 +220,7 @@ pub(super) struct Applied {
 pub(super) async fn apply(
     tx: &mut Connection,
     replaced: Option<&Replaced>,
-    order: Order,
+    order: &Order,
     backup: &crate::backup::Manifest,
     schema: i64,
     now: Timestamp,
@@ -196,10 +243,17 @@ pub(super) async fn apply(
     }
     end_everything(tx, now).await?;
     let mut events = Vec::new();
-    let set_back = match replaced {
+    let mut set_back = match replaced {
         Some(replaced) => set_back(tx, replaced, &mut events, now).await?,
         None => Vec::new(),
     };
+    let accounted = match replaced {
+        Some(replaced) => take_accounts(tx, replaced).await?,
+        None => Accounted::default(),
+    };
+    set_back.extend(accounted.taken_over);
+    set_back.sort();
+    use_up(tx, replaced, &order.generations, now).await?;
     end_lease(tx, replaced.map_or(0, |r| r.epoch)).await?;
     let administrators: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM user_roles r JOIN users u ON u.id = r.user_id
@@ -232,6 +286,7 @@ pub(super) async fn apply(
     Ok(Applied {
         ended,
         set_back,
+        warnings: accounted.warnings,
         administrator_left: administrators > 0,
     })
 }
@@ -259,6 +314,8 @@ async fn end_everything(tx: &mut Connection, now: Timestamp) -> Result<()> {
         "DELETE FROM device_grants",
         "DELETE FROM flow_steps",
         "DELETE FROM idempotency_keys",
+        // A later test of the network may have failed.
+        "DELETE FROM network_evidence",
         "UPDATE meta SET drain_opened_at = NULL",
     ] {
         sqlx::query(sql).execute(&mut *tx).await.map_err(db)?;
@@ -427,6 +484,173 @@ async fn set_back(
     }
     lines.sort();
     Ok(lines)
+}
+
+/// Gives everybody whom both stores know the uid and the accounts of the
+/// replaced one, which the files in their homes have. So a uid that was given
+/// after the backup stays with its person, and one that was taken away does
+/// not come back.
+pub(super) async fn take_accounts(tx: &mut Connection, replaced: &Replaced) -> Result<Accounted> {
+    let mut done = Accounted::default();
+    let users = sqlx::query("SELECT id, name, allocated_uid FROM users ORDER BY name")
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+    let mut names = HashMap::new();
+    let mut changed = Vec::new();
+    for row in &users {
+        let id: String = row.try_get("id").map_err(db)?;
+        let name: String = row.try_get("name").map_err(db)?;
+        let own: Option<i64> = row.try_get("allocated_uid").map_err(db)?;
+        if !replaced.users.contains_key(&id) {
+            continue;
+        }
+        let kept = replaced.uids.get(&id).copied();
+        names.insert(id.clone(), name.clone());
+        if kept != own {
+            changed.push((id, name, own, kept));
+        }
+    }
+    // All go first, for one may have got what another one had.
+    for (id, ..) in &changed {
+        sqlx::query("UPDATE users SET allocated_uid = NULL WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+    }
+    let mut without = Vec::new();
+    for (id, name, own, kept) in changed {
+        let Some(uid) = kept else {
+            let own = own.unwrap_or_default();
+            done.taken_over
+                .push(format!("{name}: the uid {own} removed again"));
+            continue;
+        };
+        let taken = sqlx::query(
+            "UPDATE users SET allocated_uid = $1, row_version = row_version + 1
+             WHERE id = $2 AND NOT EXISTS (SELECT 1 FROM users WHERE allocated_uid = $1)",
+        )
+        .bind(uid)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        if taken.rows_affected() == 0 {
+            done.warnings.push(format!(
+                "{name} had the uid {uid}, and the backup gives it to somebody else. {name} gets \
+                 another one and cannot open the own home before its files belong to that one."
+            ));
+            without.push(id);
+            continue;
+        }
+        done.taken_over.push(match own {
+            Some(own) => format!("{name}: the uid {uid} in the place of {own}"),
+            None => format!("{name}: the uid {uid} taken over"),
+        });
+    }
+    let own = sqlx::query("SELECT * FROM identity_pins")
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+    let own = own.iter().map(pin_of).collect::<sqlx::Result<Vec<_>>>();
+    let own = own.map_err(db)?;
+    let same = |a: &OldPin, b: &OldPin| {
+        (&a.user, &a.backend, a.uid, a.gid, &a.name, &a.source)
+            == (&b.user, &b.backend, b.uid, b.gid, &b.name, &b.source)
+    };
+    let told = |pin: &OldPin, what: &str| {
+        let name = &names[&pin.user];
+        let (account, uid, backend) = (&pin.name, pin.uid, &pin.backend);
+        format!("{name}: the account {account} ({uid}) on {backend} {what}")
+    };
+    for pin in own.iter().filter(|pin| names.contains_key(&pin.user)) {
+        sqlx::query("DELETE FROM identity_pins WHERE user_id = $1 AND backend = $2")
+            .bind(&pin.user)
+            .bind(&pin.backend)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        if !replaced.pins.iter().any(|kept| same(kept, pin)) {
+            done.taken_over.push(told(pin, "removed again"));
+        }
+    }
+    let of_both = |pin: &&OldPin| names.contains_key(&pin.user) && !without.contains(&pin.user);
+    for pin in replaced.pins.iter().filter(of_both) {
+        let made = sqlx::query(
+            "INSERT INTO identity_pins (user_id, backend, uid, gid, name, source, pinned_at,
+                 home_claim, home_volume)
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 WHERE NOT EXISTS (
+                 SELECT 1 FROM identity_pins WHERE backend = $2 AND (uid = $3 OR name = $5))",
+        )
+        .bind(&pin.user)
+        .bind(&pin.backend)
+        .bind(pin.uid)
+        .bind(pin.gid)
+        .bind(&pin.name)
+        .bind(&pin.source)
+        .bind(pin.pinned_at)
+        .bind(&pin.home_claim)
+        .bind(&pin.home_volume)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        if made.rows_affected() == 0 {
+            let what = "is somebody else's in the backup, so it is not taken over.";
+            done.warnings.push(told(pin, what));
+        } else if !own.iter().any(|own| same(own, pin)) {
+            done.taken_over.push(told(pin, "taken over"));
+        }
+    }
+    done.taken_over.sort();
+    Ok(done)
+}
+
+/// Writes a row for the last generation of each session that gave an object
+/// its name, in the replaced store or on a backend, where the backup does not
+/// know it. The next start counts from there, for no name is used twice.
+async fn use_up(
+    tx: &mut Connection,
+    replaced: Option<&Replaced>,
+    seen: &[(SessionId, u32)],
+    now: Timestamp,
+) -> Result<()> {
+    let mut last = replaced.map_or_else(HashMap::new, |r| r.generations.clone());
+    for (session, generation) in seen {
+        let last = last.entry(session.to_string()).or_default();
+        *last = (*last).max(i64::from(*generation));
+    }
+    let sessions = sqlx::query(
+        "SELECT s.id, s.handle, s.backend, CAST(MAX(o.generation) AS BIGINT) AS generation
+         FROM sessions s JOIN session_objects o ON o.session_id = s.id
+         GROUP BY s.id, s.handle, s.backend",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    for row in &sessions {
+        let id: String = row.try_get("id").map_err(db)?;
+        let own: i64 = row.try_get("generation").map_err(db)?;
+        let Some(last) = last.get(&id).copied().filter(|last| *last > own) else {
+            continue;
+        };
+        let handle = Handle::parse(row.try_get("handle").map_err(db)?).map_err(unavailable)?;
+        let name = handle.object_name(u32::try_from(last).map_err(unavailable)?);
+        sqlx::query(
+            "INSERT INTO session_objects (session_id, generation, backend, object_name, needs,
+                 status, created_at, removed_at)
+             VALUES ($1, $2, $3, $4, '[]', 'removed', $5, $5)",
+        )
+        .bind(id)
+        .bind(last)
+        .bind(row.try_get::<String, _>("backend").map_err(db)?)
+        .bind(name.as_str())
+        .bind(now.millis())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    }
+    Ok(())
 }
 
 /// Writes rows of another store into a table of the same columns.

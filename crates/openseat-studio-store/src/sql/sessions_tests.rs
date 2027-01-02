@@ -84,6 +84,7 @@ fn new_session(owner: UserId, cap: Option<u32>) -> NewSession {
         },
         session,
         cap,
+        alone: false,
         kept: None,
         by: None,
     }
@@ -216,6 +217,79 @@ async fn a_session_is_read_as_it_was_written() {
     );
     assert_eq!(count(&store, "SELECT COUNT(*) FROM audit_events").await, 1);
     assert!(store.session(SessionId::new()).await.unwrap().is_none());
+    store.close().await;
+}
+
+/// AT-IDEN-06-5: where the home is for one session at a time, two starts at
+/// once do not both pass, and one that failed still counts.
+#[tokio::test]
+async fn one_session_alone_on_a_backend() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = leased(&dir).await;
+    let (ana, ben) = (UserId::new(), UserId::new());
+    let on = |owner, backend: &str, alone| {
+        let mut new = new_session(owner, None);
+        new.session.spec.backend = backend.into();
+        new.object.backend = backend.into();
+        new.alone = alone;
+        store.create_session(new, vec![], NOW)
+    };
+    on(ana, "host", false).await.unwrap();
+    let (a, b) = tokio::join!(on(ana, "k8s", true), on(ana, "k8s", true));
+    assert_eq!(u8::from(a.is_ok()) + u8::from(b.is_ok()), 1);
+    let error = a.err().or(b.err()).unwrap();
+    assert_eq!(error.code, ErrorCode::SessionLimitReached);
+    assert_eq!(error.detail["backend"], "k8s");
+    on(ben, "k8s", true).await.unwrap();
+    on(ana, "k8s-2", true).await.unwrap();
+    for (state, passes) in [
+        ("failed", false),
+        ("lost", false),
+        ("deleting", false),
+        ("stopped", true),
+    ] {
+        sqlx::query("UPDATE sessions SET state = $1 WHERE backend = 'k8s'")
+            .bind(state)
+            .execute(&store.writer())
+            .await
+            .unwrap();
+        assert_eq!(on(ana, "k8s", true).await.is_ok(), passes, "{state}");
+    }
+    // A resume is a start: with another one there it is refused, alone not.
+    let ben_s = {
+        let filter = SessionFilter {
+            owner: Some(ben),
+            ..SessionFilter::default()
+        };
+        let page = Page {
+            after: None,
+            limit: 1,
+        };
+        store.sessions(filter, page).await.unwrap().remove(0)
+    };
+    let resume = |alone| {
+        let reason = reason(Reason::CreatingSession);
+        let mut resume = change(
+            &ben_s,
+            Step::Transition(Transition::T15, reason),
+            person(ben),
+        );
+        resume.object = Some(ObjectChange {
+            generation: 2,
+            alone,
+            ..ObjectChange::default()
+        });
+        store.change_session(resume, vec![], NOW)
+    };
+    on(ben, "k8s", true).await.unwrap();
+    let error = resume(true).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::SessionLimitReached);
+    sqlx::query("UPDATE sessions SET state = 'stopped' WHERE owner_id = $1")
+        .bind(ben.to_string())
+        .execute(&store.writer())
+        .await
+        .unwrap();
+    assert!(resume(true).await.unwrap().is_some());
     store.close().await;
 }
 
@@ -850,7 +924,16 @@ async fn a_user_who_is_disabled_or_deleted_keeps_no_session() {
             NOW,
         )
     };
-    let delete = || store.delete_user(ana.id, boss, TTL, None, by(AuditKind::UserDeleted), NOW);
+    let delete = || {
+        store.delete_user(
+            ana.id,
+            boss,
+            TTL.into(),
+            None,
+            by(AuditKind::UserDeleted),
+            NOW,
+        )
+    };
     let state = |s: &Session| {
         let (store, id) = (&store, s.id);
         async move { store.session(id).await.unwrap().unwrap().state }
@@ -979,6 +1062,48 @@ async fn a_row_that_cannot_be_read_stops_no_other_session() {
     store.close().await;
 }
 
+/// SOPS-04: after a restore the last generation that gave an object its name
+/// stands only in the rows of the objects. The next one comes after it.
+#[tokio::test]
+async fn a_resume_counts_from_the_last_name_that_was_used() {
+    let Some(dir) = Dir::ready() else { return };
+    let store = leased(&dir).await;
+    let mut session = created(&store, UserId::new()).await;
+    store
+        .seed(
+            "INSERT INTO session_objects (session_id, generation, backend, object_name, needs,
+                 status, created_at, removed_at)
+             SELECT id, 4, backend, 's-' || handle || '-g4', '[]', 'removed', 1, 1 FROM sessions",
+        )
+        .await
+        .unwrap();
+    for (step, why, who) in [
+        (
+            Transition::T3,
+            Reason::PendingTimeout,
+            LifecycleActor::System,
+        ),
+        (
+            Transition::T15,
+            Reason::CreatingSession,
+            LifecycleActor::User,
+        ),
+    ] {
+        session = go(&store, &session, step, why, who).await;
+    }
+    assert_eq!(session.generation, 5);
+    let rows = store.objects(session.id).await.unwrap();
+    let rows: Vec<_> = rows.iter().map(|r| (r.generation, r.status)).collect();
+    assert_eq!(
+        rows[1..],
+        [
+            (4, ObjectRowStatus::Removed),
+            (5, ObjectRowStatus::Creating)
+        ]
+    );
+    store.close().await;
+}
+
 /// DL-357: a store of a version without start marks keeps its rows, which
 /// then have none, and the first mark that a row gets stays.
 #[tokio::test]
@@ -990,9 +1115,12 @@ async fn a_row_from_before_the_start_marks_gets_one_once() {
         .seed(
             "ALTER TABLE session_objects DROP COLUMN start_mark;
              ALTER TABLE session_objects DROP COLUMN script_result;
+             DROP TABLE network_evidence;
              DROP TABLE public_link_cookies;
              DROP TABLE port_grants;
              ALTER TABLE meta DROP COLUMN key_fingerprint;
+             ALTER TABLE identity_pins DROP COLUMN home_claim;
+             ALTER TABLE identity_pins DROP COLUMN home_volume;
              UPDATE schema_version SET version = 1;
              DELETE FROM leases",
         )

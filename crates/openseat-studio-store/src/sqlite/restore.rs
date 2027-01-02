@@ -5,7 +5,7 @@
 //! two at the path.
 
 use super::migrations::{MIGRATIONS, migrate, migrate_by};
-use super::restore_rules::{accounts, apply, count, fill, read_replaced};
+use super::restore_rules::{accounts, apply, count, fill, read_replaced, take_accounts};
 use super::{
     DURABLE, SqliteStore, beside, close_pool, db, lock_file, options_for_check, own_version,
 };
@@ -13,7 +13,8 @@ use crate::backup::{Backup, sync_directory};
 use crate::repo::unavailable;
 use crate::restore::rows::{self, Rows, Table};
 use crate::restore::{
-    Account, Counts, Done, Kept, Old, Order, Replaced, compact, judge_old, lease_held, reached,
+    Account, Accounted, Counts, Done, Kept, Old, Order, Replaced, compact, judge_old, lease_held,
+    reached,
 };
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
@@ -30,10 +31,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The tables that a dry run asks.
-pub(crate) const LOOKED_AT: [&str; 11] = [
+pub(crate) const LOOKED_AT: [&str; 12] = [
     "meta",
     "users",
     "login_identities",
+    "identity_pins",
     "user_roles",
     "sign_in_sessions",
     "api_tokens",
@@ -178,6 +180,13 @@ impl SqliteStore {
         let mut tx = self.begin_change().await?;
         Ok((count(&mut tx, now).await?, accounts(&mut tx).await?))
     }
+
+    pub(crate) async fn take_accounts(&self, replaced: &Replaced) -> Result<Accounted> {
+        let mut tx = self.begin_change().await?;
+        let done = take_accounts(&mut tx, replaced).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(done)
+    }
 }
 
 /// Opens a snapshot to read it. The file is opened once, so its name may go
@@ -220,7 +229,7 @@ impl Restorer {
     pub(crate) async fn run(
         self,
         backup: &Backup,
-        order: Order,
+        order: &Order,
         clock: &dyn Clock,
     ) -> Result<Done> {
         let new = beside(&self.path, ".restore");
@@ -237,7 +246,7 @@ impl Restorer {
         &self,
         new: &Path,
         backup: &Backup,
-        order: Order,
+        order: &Order,
         clock: &dyn Clock,
     ) -> Result<Done> {
         remove_with_log(new).map_err(failed)?;
@@ -269,7 +278,7 @@ impl Restorer {
         new: &Path,
         store: &SqlitePool,
         backup: &Backup,
-        order: Order,
+        order: &Order,
         now: Timestamp,
     ) -> Result<Done> {
         let old = OldFile::open(&self.path, self.busy_timeout, now).await?;
@@ -305,6 +314,7 @@ impl Restorer {
         Ok(Done {
             ended: applied.ended,
             set_back: applied.set_back,
+            warnings: applied.warnings,
             replaced_was_read: readable,
             administrator_left: applied.administrator_left,
             schema_version_from: backup.manifest.schema_version,

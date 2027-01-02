@@ -1,0 +1,47 @@
+# The people of your directory as accounts in the pod of the server, for
+# sessions with their ids. The ConfigMap openseat-studio-accounts has the files
+# passwd and group with their lines, and docs/kubernetes.md says how to make
+# it. They come behind the accounts of the image.
+#
+# A change of them is seen when the server starts anew.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: openseat-studio
+        namespace: openseat-studio
+      spec:
+        template:
+          spec:
+            initContainers:
+              - name: add-accounts
+                image: openseat-studio
+                command:
+                  - sh
+                  - -ec
+                  - for file in passwd group; do cat /etc/$file /accounts/$file >/merged/$file; done
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  readOnlyRootFilesystem: true
+                  capabilities:
+                    drop: ["ALL"]
+                resources:
+                  requests: {cpu: 10m, memory: 32Mi}
+                  limits: {memory: 64Mi}
+                volumeMounts:
+                  - {name: accounts, mountPath: /accounts, readOnly: true}
+                  - {name: merged-accounts, mountPath: /merged}
+            containers:
+              - name: studio
+                volumeMounts:
+                  - {name: merged-accounts, mountPath: /etc/passwd, subPath: passwd, readOnly: true}
+                  - {name: merged-accounts, mountPath: /etc/group, subPath: group, readOnly: true}
+            volumes:
+              - name: accounts
+                configMap:
+                  name: openseat-studio-accounts
+              - name: merged-accounts
+                emptyDir: {sizeLimit: 16Mi}

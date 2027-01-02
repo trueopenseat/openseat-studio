@@ -11,14 +11,24 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+k8s-openapi.workspace = true
+kube.workspace = true
 openseat-studio-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tower.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 openseat-studio-types = { workspace = true, features = ["test-support"] }
+serde-saphyr.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+toml.workspace = true
 
 [features]
 # The launcher in memory and the conformance suite, for tests.
@@ -29,4 +39,8 @@ workspace = true
 
 [[test]]
 name = "real_host"
+required-features = ["test-support"]
+
+[[test]]
+name = "kubernetes_cluster"
 required-features = ["test-support"]

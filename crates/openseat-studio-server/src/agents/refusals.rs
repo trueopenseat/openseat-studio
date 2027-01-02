@@ -1,7 +1,8 @@
 //! The cap of the audit events of refusals: ten in a minute for each source,
 //! and one event at the end of the minute that counts the rest. The source of
-//! an agent is the account of its session, and one for all other uids together
-//! (AGNT-02). That of an SSH connection is its address (SSH-05).
+//! an agent is the account of its session, and one for all other uids together,
+//! or its address where it comes by a URL (AGNT-02). That of an SSH connection
+//! is its address (SSH-05).
 
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::time::Timestamp;

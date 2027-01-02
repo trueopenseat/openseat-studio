@@ -597,7 +597,14 @@ async fn a_partial_listener_is_offered_openly() {
     let object = Handle::random().unwrap().object_name(1);
     let ports: std::collections::HashSet<u16> = (0..8)
         .map(|_| {
-            let plan = catalogue.plan("pluto", &object, &identity, "s.sessions.example.net", None);
+            let plan = catalogue.plan(
+                "pluto",
+                "local",
+                &object,
+                &identity,
+                "s.sessions.example.net",
+                None,
+            );
             match plan.unwrap().listen {
                 Listen::Port(port) => port,
                 Listen::Socket(_) => panic!("Pluto.jl has no socket"),

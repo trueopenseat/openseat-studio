@@ -27,6 +27,8 @@ mod idempotency;
 mod installation;
 #[path = "../sql/migrations.rs"]
 mod migrations;
+#[path = "../sql/network_evidence.rs"]
+mod network_evidence;
 #[path = "../sql/pins.rs"]
 mod pins;
 mod restore;

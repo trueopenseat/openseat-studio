@@ -431,8 +431,8 @@ def home_files():
             one = Session(ANA)
             one.request["image"] = f"mirrored.example/{path}"
             one.start()
-            seen = one.inside("sh", "-c", "tr '\\0' '\\n' </proc/1/environ | grep ^HOME=; ls /run/secrets | wc -l")
-            check(f"the session: {seen}", seen.splitlines() == [f"HOME={home}", "0"])
+            seen = one.inside("sh", "-c", "tr '\\0' '\\n' </proc/1/environ | grep -E '^(OPENSEAT_STUDIO_)?HOME=' | sort; ls /run/secrets | wc -l")
+            check(f"the session: {seen}", seen.splitlines() == [f"HOME={home}", f"OPENSEAT_STUDIO_HOME={home}", "0"])
             check("the seccomp profile of the host", "\nSeccomp:\t2" in pathlib.Path(f"/proc/{one.agent()}/status").read_text())
             one.end()
         check("nothing of the home was run", not mark.exists())

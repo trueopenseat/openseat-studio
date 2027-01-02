@@ -456,6 +456,13 @@ fn directories(config: &Config, around: &Surroundings) -> Probe {
         return probe;
     }
     if wrong.is_empty() {
+        // The directories of the sessions are on a host, and a pod has none.
+        let of_host = |k| matches!(k, BackendKind::Systemd | BackendKind::Container);
+        if !config.backends.iter().any(|b| of_host(b.kind)) {
+            let mut probe = Probe::ok(ID, Area::Directories, "");
+            probe.lines = good;
+            return probe;
+        }
         return match around.runtime.look() {
             Ok(line) => {
                 good.push(line);

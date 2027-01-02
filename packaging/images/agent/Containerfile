@@ -1,0 +1,8 @@
+# The image of backends[].agent_image: one static program and its licences. It
+# has no system, no shell and no library. scripts/build-images.sh builds it.
+FROM scratch
+COPY licenses /licenses
+COPY openseat-studio-agent /openseat-studio-agent
+# A pod sets the ids of its session.
+USER 65534:65534
+ENTRYPOINT ["/openseat-studio-agent"]

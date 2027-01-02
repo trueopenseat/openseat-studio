@@ -62,6 +62,14 @@ fn the_shown_values_are_the_defaults() {
             if line.starts_with('[') {
                 table = (*line).to_owned();
             }
+            // The backends in a cluster need these two, which have no default.
+            if table == "[agent]"
+                && ["[agent]", "url = ", "trust_anchor = "]
+                    .iter()
+                    .any(|own| line.starts_with(own))
+            {
+                return true;
+            }
             ![
                 "auth",
                 "auth.local",

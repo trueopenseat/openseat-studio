@@ -21,9 +21,14 @@ import sys
 import time
 import urllib.parse
 
-HOST, CONTENT, PORT = "studio.example.com", "content.example.org", 8490
-ORIGIN = f"https://{HOST}:{PORT}"
-TRUST = ssl.create_default_context(cafile=sys.argv[1])
+HOST, CONTENT = "studio.example.com", "content.example.org"
+# In a cluster the way is another: tests/e2e/kubernetes/studio.py.
+ADDRESS = os.environ.get("STUDIO_ADDRESS", "127.0.0.1")
+PORT = int(os.environ.get("STUDIO_PORT", "8490"))
+# What a browser writes: the port of HTTPS is left out.
+AT_PORT = "" if PORT == 443 else f":{PORT}"
+ORIGIN = f"https://{HOST}{AT_PORT}"
+TRUST = ssl.create_default_context(cafile=sys.argv[1] if sys.argv[1:] else None)
 PASSWORD = "four ordinary words here"
 SERVER, HELPER = "openseat-studio.service", "openseat-studio-helper.service"
 CONTAINERS = os.environ["KIND"] == "container"
@@ -69,18 +74,18 @@ class Secure(http.client.HTTPSConnection):
     """Every name leads to this host, and the certificate has to fit it."""
 
     def connect(self):
-        plain = socket.create_connection(("127.0.0.1", PORT), 60)
+        plain = socket.create_connection((ADDRESS, PORT), 60)
         self.sock = TRUST.wrap_socket(plain, server_hostname=self.host)
 
 
 class WebSocket:
     def __init__(self, browser, host, path, protocol=None):
-        plain = socket.create_connection(("127.0.0.1", PORT), 60)
+        plain = socket.create_connection((ADDRESS, PORT), 60)
         self.stream = TRUST.wrap_socket(plain, server_hostname=host)
         lines = [
             f"GET {path} HTTP/1.1",
-            f"Host: {host}:{PORT}",
-            f"Origin: https://{host}:{PORT}",
+            f"Host: {host}{AT_PORT}",
+            f"Origin: https://{host}{AT_PORT}",
             "Connection: Upgrade",
             "Upgrade: websocket",
             "Sec-WebSocket-Version: 13",
@@ -156,7 +161,7 @@ class Browser:
     def ask(self, method, address, body=None, form=None, origin=ORIGIN):
         """One request and its answer, without following it."""
         to = urllib.parse.urlsplit(urllib.parse.urljoin(ORIGIN, address))
-        check(f"an address of the Studio: {address}", to.scheme == "https" and to.port == PORT)
+        check(f"an address of the Studio: {address}", to.scheme == "https" and (to.port or 443) == PORT)
         headers = {"Host": to.netloc}
         if cookies := self.cookies(to.hostname):
             headers["Cookie"] = cookies

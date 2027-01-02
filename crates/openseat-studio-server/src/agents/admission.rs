@@ -1,7 +1,8 @@
 //! Who may connect as the agent of a session (AGNT-02).
 
-use super::handshakes::Source;
-use super::{Claim, Shared, lock};
+use super::handshakes::Account;
+use super::{Claim, Shared, endpoint, lock};
+use crate::listener::network;
 use openseat_studio_store::model::AgentCredential;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
@@ -9,6 +10,7 @@ use openseat_studio_types::id::RequestId;
 use openseat_studio_types::secret::{AgentSecretKind, Secret, SecretHash};
 use openseat_studio_types::session::{Session, SessionState};
 use openseat_studio_types::time::Timestamp;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 /// A connection that may be upgraded.
@@ -24,11 +26,45 @@ pub(super) struct Admitted {
 /// Where a connection comes from.
 #[derive(Clone, Copy)]
 pub(super) struct Peer {
-    /// The account at the other end of the socket.
-    pub(super) uid: u32,
-    /// What its refusals count for.
-    pub(super) source: Source,
+    pub(super) carrier: Carrier,
     pub(super) request_id: RequestId,
+}
+
+/// What a connection came over.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Carrier {
+    /// The socket of this host.
+    Socket {
+        /// The uid at the other end.
+        uid: u32,
+        /// Whose it is, among those that count for themselves.
+        account: Account,
+    },
+    /// The listener for everybody, from this address.
+    Network(IpAddr),
+}
+
+/// What the refusals of a connection count for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Source {
+    Account(Account),
+    Network(IpAddr),
+}
+
+impl Peer {
+    fn source(self) -> Source {
+        match self.carrier {
+            Carrier::Socket { account, .. } => Source::Account(account),
+            Carrier::Network(address) => Source::Network(network(address)),
+        }
+    }
+
+    fn address(self) -> Option<IpAddr> {
+        match self.carrier {
+            Carrier::Socket { .. } => None,
+            Carrier::Network(address) => Some(address),
+        }
+    }
 }
 
 /// The one answer to every secret of a kind that is not accepted.
@@ -76,6 +112,10 @@ pub(super) async fn admit(
     let Some((kind, hash)) = secret else {
         return Err(Error::of(ErrorCode::AgentLaunchTokenInvalid));
     };
+    let _turn = match peer.carrier {
+        Carrier::Network(address) => shared.turns.take(address).await,
+        Carrier::Socket { .. } => None,
+    };
     let (row, _) = check(shared, kind, &hash, peer).await?;
     let claim = match Claim::take(shared, row.session_id, row.generation) {
         Ok(claim) => claim,
@@ -109,20 +149,37 @@ async fn check(
         .find(|row| row.secret_hash.matches(hash) && row.kind == kind);
     let Some(row) = row else {
         // No session is known, so there is nothing to write into the log.
-        tracing::debug!(uid = peer.uid, "an unknown agent secret was refused");
+        tracing::debug!(from = ?peer.carrier, "an unknown agent secret was refused");
         return Err(Error::of(refusal(kind)));
     };
     let session = shared.store.session(row.session_id).await?;
     let Some(session) = session.filter(|s| usable(&row, s, shared.clock.now())) else {
         return Err(refuse(shared, &row, refusal(kind), peer).await);
     };
-    // A session with no known account admits nobody.
-    let object = shared.store.object(session.id, session.generation).await?;
-    let uid = object.and_then(|o| o.identity).map(|i| i.uid);
-    if uid != Some(peer.uid) {
+    if !comes_right(shared, &session, peer).await? {
         return Err(refuse(shared, &row, ErrorCode::AgentWrongSession, peer).await);
     }
     Ok((row, session))
+}
+
+/// Whether the agents of this session come this way. The uid of the peer
+/// counts on the socket alone, so a secret of a session on this host is worth
+/// nothing over the network, where nobody could tell who shows it.
+async fn comes_right(shared: &Shared, session: &Session, peer: Peer) -> Result<bool> {
+    let config = &shared.config;
+    let backend = config.backends.iter();
+    let mut backend = backend.filter(|b| b.name == session.spec.backend);
+    let by_url = backend.next().map(|b| endpoint::dials_url(config, b));
+    match peer.carrier {
+        Carrier::Network(_) => Ok(by_url == Some(true)),
+        Carrier::Socket { .. } if by_url == Some(true) => Ok(false),
+        Carrier::Socket { uid, .. } => {
+            // A session with no known account admits nobody.
+            let object = shared.store.object(session.id, session.generation);
+            let identity = object.await?.and_then(|o| o.identity);
+            Ok(identity.is_some_and(|i| i.uid == uid))
+        }
+    }
 }
 
 /// Writes the event of a refusal, and then gives the refusal.
@@ -136,11 +193,11 @@ pub(super) async fn refuse(
     let event = NewAuditEvent::new(AuditKind::AgentRefused, Actor::ANONYMOUS, Outcome::Denied)
         .about(row.session_id)
         .because(code)
-        .from_request(peer.request_id, None)
+        .from_request(peer.request_id, peer.address().map(|a| a.to_string()))
         .with("refusal", code.as_str().trim_start_matches("agent."));
-    let events = lock(&shared.refusals).note(peer.source, event, now);
+    let events = lock(&shared.refusals).note(peer.source(), event, now);
     record(shared, events, now).await;
-    tracing::info!(session = %row.session_id, uid = peer.uid, %code, "an agent was refused");
+    tracing::info!(session = %row.session_id, from = ?peer.carrier, %code, "an agent was refused");
     Error::of(code)
 }
 

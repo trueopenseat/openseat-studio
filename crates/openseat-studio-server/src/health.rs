@@ -6,6 +6,7 @@
 //! reaches the port may ask, so an answer has no body: its status says
 //! everything.
 
+use crate::lifecycle::Term;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use http_body_util::Empty;
 use hyper::body::{Bytes, Incoming};
@@ -37,10 +38,13 @@ const MOST_CONNECTIONS: usize = 256;
 pub struct Health {
     /// The store, while this server holds the lease and its listeners take
     /// connections.
-    serving: Mutex<Option<Arc<dyn Store>>>,
+    serving: Mutex<Option<Under>>,
     /// When the store was asked, and whether it was well.
     asked: tokio::sync::Mutex<Option<(Instant, bool)>>,
 }
+
+/// What a server serves with: its store, and the term of its lease.
+type Under = (Arc<dyn Store>, Arc<Term>);
 
 /// The time in which a server serves. The end of this value ends it.
 pub(crate) struct Serving<'a>(&'a Health);
@@ -52,26 +56,27 @@ impl Drop for Serving<'_> {
 }
 
 impl Health {
-    fn set(&self, store: Option<Arc<dyn Store>>) {
-        *self.serving.lock().unwrap_or_else(PoisonError::into_inner) = store;
+    fn set(&self, serving: Option<Under>) {
+        *self.serving.lock().unwrap_or_else(PoisonError::into_inner) = serving;
     }
 
+    /// The store, where this server serves and its lease has not run out.
     fn store(&self) -> Option<Arc<dyn Store>> {
-        self.serving
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        let serving = self.serving.lock().unwrap_or_else(PoisonError::into_inner);
+        let (store, term) = serving.as_ref()?;
+        term.is_running().then(|| store.clone())
     }
 
-    /// Says that the listeners take connections.
-    pub(crate) fn serving(&self, store: Arc<dyn Store>) -> Serving<'_> {
-        self.set(Some(store));
+    /// Says that the listeners take connections, under a lease.
+    pub(crate) fn serving(&self, store: Arc<dyn Store>, term: Arc<Term>) -> Serving<'_> {
+        self.set(Some((store, term)));
         Serving(self)
     }
 
     /// Whether this server holds the lease, takes connections and reaches a
-    /// store of its version. The store says whose the lease is: a process that
-    /// stood still may not know yet that it lost it.
+    /// store of its version. A process that stood still may not know yet that
+    /// it lost the lease. So the term of the lease has to run, by a clock that
+    /// does not stand still with it, and the store says whose the lease is.
     pub async fn is_ready(&self) -> bool {
         let Some(store) = self.store() else {
             return false;
@@ -160,6 +165,7 @@ async fn connection(stream: TcpStream, health: Arc<Health>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lifecycle::boot_clock;
     use openseat_studio_store::SqliteStore;
     use openseat_studio_store::repo::Installation as _;
     use openseat_studio_types::id::InstanceId;
@@ -189,11 +195,11 @@ mod tests {
         let store = store(&dir).await;
         let health = Health::default();
         assert!(!health.is_ready().await);
-        let serving = health.serving(Arc::new(store.clone()));
+        let serving = health.serving(Arc::new(store.clone()), long());
         assert!(health.is_ready().await);
         drop(serving);
         assert!(!health.is_ready().await, "an answer from before counts");
-        let _serving = health.serving(Arc::new(store.clone()));
+        let _serving = health.serving(Arc::new(store.clone()), long());
         store.close().await;
         tokio::time::sleep(FRESH).await;
         assert!(!health.is_ready().await);
@@ -208,7 +214,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("studio-health-{id}"));
         let store = store(&dir).await;
         let health = Health::default();
-        let _serving = health.serving(Arc::new(store.clone()));
+        let _serving = health.serving(Arc::new(store.clone()), long());
         assert!(health.is_ready().await);
         let file = dir.join("studio.db");
         let other = SqliteStore::open_beside(&file, Duration::from_secs(5)).await;
@@ -223,6 +229,33 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// AT-DEPL-05-4: a process that stood still has not heard yet that
+    /// another one may hold the lease, and its listeners are still open.
+    #[tokio::test]
+    async fn a_server_whose_lease_ran_out_unseen_is_not_ready() {
+        let id = openseat_studio_types::id::RequestId::new();
+        let dir = std::env::temp_dir().join(format!("studio-health-{id}"));
+        let store = store(&dir).await;
+        let health = Health::default();
+        let term = Arc::new(Term::default());
+        let _serving = health.serving(Arc::new(store.clone()), term.clone());
+        assert!(!health.is_ready().await, "there was no lease yet");
+        term.extend(boot_clock() + Duration::from_millis(200));
+        assert!(health.is_ready().await);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!health.is_ready().await);
+        term.extend(boot_clock() + FRESH);
+        assert!(health.is_ready().await, "it was renewed");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A lease that does not end during a test.
+    fn long() -> Arc<Term> {
+        let term = Term::default();
+        term.extend(boot_clock() + Duration::from_secs(60));
+        Arc::new(term)
+    }
+
     /// AT-ADMN-03-4: many probes at once are one question to the store.
     #[tokio::test]
     async fn at_admn_03_4_a_hundred_probes_ask_the_store_once() {
@@ -230,7 +263,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("studio-health-{id}"));
         let store = store(&dir).await;
         let health = Health::default();
-        let _serving = health.serving(Arc::new(store.clone()));
+        let _serving = health.serving(Arc::new(store.clone()), long());
         let began = Instant::now();
         assert!(health.is_ready().await);
         // A second question would be answered with a no.

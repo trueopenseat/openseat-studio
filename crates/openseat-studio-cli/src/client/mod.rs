@@ -160,9 +160,6 @@ pub enum Command {
     /// See the resource profiles.
     #[command(subcommand)]
     Profile(ListProfiles),
-    /// See the backends that you can use.
-    #[command(subcommand)]
-    Backend(ListBackends),
     /// Work with sessions.
     #[command(subcommand)]
     Session(Session),
@@ -634,7 +631,6 @@ pub async fn run(command: Command, options: &Options) -> Result<()> {
         Command::Profile(ListProfiles::List) => {
             list(options, "resource_profile.list", show::profiles).await
         }
-        Command::Backend(ListBackends::List) => list(options, "backend.list", show::backends).await,
         Command::Session(command) => session(command, options).await,
         Command::Port(command) => ports(command, options).await,
         Command::Token(Token::List { owner, page }) => {
@@ -666,6 +662,12 @@ pub async fn run(command: Command, options: &Options) -> Result<()> {
         }
         Command::Admin(command) => admin(command, options).await,
     }
+}
+
+/// Runs the part of the command `backend` that reads.
+pub async fn backend(command: ListBackends, options: &Options) -> Result<()> {
+    let ListBackends::List = command;
+    list(options, "backend.list", show::backends).await
 }
 
 /// Runs the part of the command `user` that reads.

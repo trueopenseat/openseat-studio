@@ -2,20 +2,23 @@
 //! (part 23, the server's side).
 //!
 //! [`listener`] has the socket and the HTTP request, [`handshakes`] bounds
-//! those that come, [`admission`] decides who may connect, and [`connection`]
-//! is one agent after its upgrade.
+//! those that come there, [`endpoint`] takes those that come by a URL,
+//! [`admission`] decides who may connect, and [`connection`] is one agent
+//! after its upgrade.
 
 mod admission;
 mod connection;
+pub(crate) mod endpoint;
 mod handshakes;
 pub(crate) mod listener;
 mod refusals;
 mod ssh;
 #[cfg(test)]
 pub(crate) mod tests;
+mod turns;
 
+use admission::Source;
 use connection::End;
-use handshakes::Source;
 use openseat_studio_agent::channel::{self, ChannelStream, Mux};
 use openseat_studio_proxy::{ByteStream, Channels};
 use openseat_studio_store::Store;
@@ -42,6 +45,11 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 /// How long the opening of a data stream may take (part 41).
 const OPEN_WAIT: Duration = Duration::from_secs(10);
+/// How many agents are made known to the lifecycle at once. After a takeover
+/// all come at one moment (AGNT-05), and each asks the store several times. The
+/// store has few connections and lets nobody wait for one longer than five
+/// seconds, so a crowd without an order would fail there and dial again.
+const WELCOMES_AT_ONCE: usize = 32;
 
 /// What the lifecycle learns from agents. The endpoint calls it in the order
 /// of the frames of one agent, and never for two connections of one session
@@ -109,6 +117,12 @@ struct Shared {
     seen: Mutex<HashMap<SessionId, Seen>>,
     refusals: Mutex<Refusals<Source>>,
     ssh_refusals: Mutex<Refusals<Option<IpAddr>>>,
+    /// Where an agent goes that came by a URL, while [`Agents::serve`] runs.
+    arrivals: Mutex<Option<mpsc::UnboundedSender<endpoint::Arrival>>>,
+    /// For the secrets that come over the network.
+    turns: turns::Turns,
+    /// For the agents that wait for their `welcome`.
+    welcomes: Semaphore,
     /// Whether [`Agents::shut_down`] was called.
     ending: watch::Sender<bool>,
 }
@@ -201,15 +215,20 @@ impl Agents {
                 seen: Mutex::default(),
                 refusals: Mutex::new(Refusals::new(AuditKind::AgentRefused)),
                 ssh_refusals: Mutex::new(Refusals::new(AuditKind::SshRefused)),
+                arrivals: Mutex::default(),
+                turns: turns::Turns::new(turns::AT_ONCE),
+                welcomes: Semaphore::new(WELCOMES_AT_ONCE),
                 ending: watch::Sender::new(false),
             }),
         }
     }
 
-    /// Serves the agent socket while this instance holds the lease. It ends
-    /// after [`Self::shut_down`], or with an error where the socket cannot be
-    /// made. Dropping it ends every connection at once and removes the
-    /// socket; [`Events::disconnected`] is not called then.
+    /// Serves the agents while this instance holds the lease: those of the
+    /// socket, which it makes where a backend needs it, and those that the
+    /// listener for everybody hands over. It ends after [`Self::shut_down`],
+    /// or with an error where the socket cannot be made. Dropping it ends
+    /// every connection at once and removes the socket;
+    /// [`Events::disconnected`] is not called then.
     pub async fn serve(&self, events: Arc<dyn Events>) -> Result<()> {
         listener::serve(&self.shared, &events).await
     }

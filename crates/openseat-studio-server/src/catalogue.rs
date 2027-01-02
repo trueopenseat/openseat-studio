@@ -13,6 +13,7 @@ pub mod products;
 use crate::lifecycle::Limits;
 use crate::script::{self, Scripts, Workers};
 use offline::Inventory;
+use openseat_studio_auth::identity::source_of;
 use openseat_studio_types::api::{
     BackendView, PresetView, ProfileView, SessionTypeView, StartSession,
 };
@@ -23,8 +24,9 @@ use openseat_studio_types::config::{Backend, Config};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::ObjectName;
 use openseat_studio_types::id::UserId;
-use openseat_studio_types::identity::{IdentitySource, PosixIdentity};
+use openseat_studio_types::identity::PosixIdentity;
 use openseat_studio_types::image::ImageRef;
+use openseat_studio_types::kubernetes::pod;
 use openseat_studio_types::launcher::{
     BackendKind, HomeSpec, Plan, Protection, protection_missing,
 };
@@ -42,7 +44,7 @@ use operator::{Folder, Found, Own, Script};
 use products::{Installed, Products};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The facts about a person that presets and backends are offered by. The
@@ -411,8 +413,7 @@ impl Catalogue {
             environment: request.environment.clone(),
             resource_profile: profile.to_owned(),
             backend: backend.name.clone(),
-            // This stage has backends of the host only.
-            identity_source: IdentitySource::Host,
+            identity_source: source_of(backend),
             home: HomeSpec::User,
         })
     }
@@ -536,7 +537,11 @@ impl Catalogue {
                 backend.name
             )));
         }
-        self.inventory().admit(backend.kind, &preset.base)?;
+        let inventory = self.inventory();
+        inventory.admit(backend.kind, &preset.base)?;
+        if let Some(cluster) = &backend.kubernetes {
+            inventory.admit(backend.kind, cluster.agent_image.as_str())?;
+        }
         // What an image or another host holds is not known before the person
         // has it. The start brings it, and fails where the product is missing.
         if backend.kind == BackendKind::Systemd {
@@ -653,6 +658,21 @@ impl Catalogue {
         )
     }
 
+    /// Where a product keeps what must not lie on a file server: in a pod the
+    /// directory of its template, and else the one of the home.
+    fn local_state(&self, backend: &str, identity: &PosixIdentity) -> PathBuf {
+        match self.cluster(backend) {
+            Some(b) => pod::local_state(b.identity_mode).into(),
+            None => host_local_state(&identity.home),
+        }
+    }
+
+    /// The entry of a backend, where it is a cluster.
+    fn cluster(&self, backend: &str) -> Option<&Backend> {
+        let mut backends = self.config.backends.iter();
+        backends.find(|b| b.name == backend && b.kind == BackendKind::Kubernetes)
+    }
+
     /// The definition of a type with what its script returned for a session.
     fn definition_of(
         &self,
@@ -680,11 +700,12 @@ impl Catalogue {
         }
     }
 
-    /// The plan of a session type for one object. It needs no preset, so a
-    /// running session keeps it when its preset is withdrawn.
+    /// The plan of a session type for one object of a backend. It needs no
+    /// preset, so a running session keeps it when its preset is withdrawn.
     pub fn plan(
         &self,
         session_type: &str,
+        backend: &str,
         object: &ObjectName,
         identity: &PosixIdentity,
         session_host: &str,
@@ -697,8 +718,11 @@ impl Catalogue {
             home: &identity.home,
             // The workspace of an environment of the kind preset is the home.
             workspace: &identity.home,
-            shell: &identity.shell,
-            local_state: &host_local_state(&identity.home),
+            shell: match self.cluster(backend) {
+                Some(_) => Path::new(pod::ACCOUNT_SHELL),
+                None => &identity.shell,
+            },
+            local_state: &self.local_state(backend, identity),
             session_host,
             gallery: Some(&gallery),
             ai_chat: self.config.code_server_ai_chat,
@@ -737,7 +761,14 @@ impl Catalogue {
                 .profile(&spec.resource_profile)
                 .ok_or_else(|| Error::of(ErrorCode::ProfileUnknown))?
                 .clone(),
-            plan: self.plan(&spec.session_type, object, identity, session_host, returned)?,
+            plan: self.plan(
+                &spec.session_type,
+                &spec.backend,
+                object,
+                identity,
+                session_host,
+                returned,
+            )?,
             needs_shell: definition.needs_shell,
         })
     }
@@ -945,9 +976,8 @@ impl Catalogue {
 pub fn serves(backend: &Backend, preset: &Preset) -> bool {
     match backend.kind {
         BackendKind::Systemd => names::is_entry_name(&preset.base),
-        BackendKind::Container => ImageRef::parse(&preset.base).is_some(),
+        BackendKind::Container | BackendKind::Kubernetes => ImageRef::parse(&preset.base).is_some(),
         BackendKind::External => true,
-        _ => false,
     }
 }
 

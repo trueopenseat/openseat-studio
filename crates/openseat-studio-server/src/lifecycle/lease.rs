@@ -7,13 +7,45 @@ use openseat_studio_store::model::Lease;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::InstanceId;
 use openseat_studio_types::time::Clock;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 /// How long the boot clock is not looked at while something waits by it. The
 /// timers of the program stand still while the machine is suspended.
 const LOOK: Duration = Duration::from_secs(1);
+
+/// Until when this server may count on its lease without another renewal, by
+/// the boot clock. [`Keeper::hold`] moves it and ends by it. A process that
+/// stood still is asked by it before it has heard that the lease went to
+/// somebody else (RECN-02, OPS-05).
+#[derive(Default)]
+pub(crate) struct Term(Mutex<Option<Duration>>);
+
+impl Term {
+    fn set(&self, end: Option<Duration>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = end;
+    }
+
+    /// The lease was renewed.
+    pub(crate) fn extend(&self, end: Duration) {
+        self.set(Some(end));
+    }
+
+    /// Nothing counts on the lease any more.
+    pub(super) fn end(&self) {
+        self.set(None);
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.runs_at(boot_clock())
+    }
+
+    pub(super) fn runs_at(&self, now: Duration) -> bool {
+        let end = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        end.is_some_and(|end| now < end)
+    }
+}
 
 /// One run of this program as somebody who holds the lease or waits for it.
 #[derive(Clone)]
@@ -24,6 +56,8 @@ pub(crate) struct Keeper {
     pub(super) holder: InstanceId,
     /// By what the life of a lease that is held counts. A test moves it.
     pub(super) boot: Arc<dyn Fn() -> Duration + Send + Sync>,
+    /// What a server that serves under the lease is asked by.
+    pub(super) term: Arc<Term>,
     /// The keys of this server. A test may have none.
     keys: Option<Arc<keys::Own>>,
 }
@@ -57,6 +91,7 @@ impl Keeper {
             ttl,
             holder: InstanceId::new(),
             boot: Arc::new(boot_clock),
+            term: Arc::default(),
             keys: None,
         }
     }
@@ -210,12 +245,14 @@ impl Keeper {
     /// Renews the lease, and returns when it is lost or may soon be. The time
     /// since the last good renewal is of the boot clock, so that neither a
     /// jump of the wall clock nor a machine that was suspended keeps two
-    /// instances active.
+    /// instances active. [`Term`] says the same to others meanwhile.
     pub(crate) async fn hold(&self, held: &Held, doubt: &Notify) {
         let ttl = self.ttl;
         let mut good = held.good;
         let mut next = good + ttl / 3;
         loop {
+            let end = good + ttl * 2 / 3;
+            self.term.extend(end);
             let renewal = async {
                 tokio::select! {
                     () = self.until(next) => {}
@@ -233,7 +270,7 @@ impl Keeper {
                 // Looked at first: after a standstill of the process somebody
                 // else may serve, and the store may be slow to say so.
                 biased;
-                () = self.until(good + ttl * 2 / 3) => return,
+                () = self.until(end) => return,
                 renewed = renewal => renewed,
             };
             // After a failure there is time for some more before the end.

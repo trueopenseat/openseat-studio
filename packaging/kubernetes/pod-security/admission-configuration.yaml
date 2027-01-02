@@ -1,0 +1,25 @@
+# The level of Pod Security for every namespace that names none. Without it a
+# pod of anybody can mount the disk of its node or use the network of it.
+#
+# This is a file for the API server and not for kubectl: docs/kubernetes.md,
+# "Keep other pods off the nodes", says where it goes. A namespace with the
+# label pod-security.kubernetes.io/enforce keeps the level of its label.
+apiVersion: apiserver.config.k8s.io/v1
+kind: AdmissionConfiguration
+plugins:
+  - name: PodSecurity
+    configuration:
+      apiVersion: pod-security.admission.config.k8s.io/v1
+      kind: PodSecurityConfiguration
+      defaults:
+        enforce: baseline
+        enforce-version: latest
+        audit: baseline
+        audit-version: latest
+        warn: baseline
+        warn-version: latest
+      exemptions:
+        usernames: []
+        runtimeClasses: []
+        # The parts of the cluster itself. Nobody else may make pods there.
+        namespaces: [kube-system]

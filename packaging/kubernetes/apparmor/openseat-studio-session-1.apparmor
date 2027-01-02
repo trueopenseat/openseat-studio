@@ -1,0 +1,77 @@
+# The AppArmor profile for the sessions on nodes whose own one is too narrow.
+# load.sh puts it on a node, and docs/kubernetes.md says when it is needed.
+#
+# Copied and changed from True Open Seat Hub,
+# packaging/kubernetes/openseat-content-1.apparmor at the revision
+# 489131b37549fe6f0b7360abc048ff3f370f41a9.
+#
+# It is the default profile of containerd 2.0.4 with three lines more.
+#
+# On some nodes, such as Ubuntu 26.04 with k3s, a container does not run under
+# the label of its profile but under "PROFILE//&unconfined". The rules of
+# containerd for the processes of one container name the label without this
+# addition only, so there no process can signal another one. A session could not
+# be stopped, and no shell could end its job. Two lines allow the same under this
+# label: the signal, as in the Hub, and the tracing, which a debugger needs. The
+# Hub leaves the second one out on purpose, for what it runs is not meant to be
+# debugged; a session is, and everywhere else its own user can do it. Other
+# sessions stay out of reach, for they have another uid and other processes.
+#
+# The third is the line with "abi". It says with which rules the text is read,
+# so that no node leaves the signals out. It needs apparmor_parser 3.0.
+#
+# The name ends with a number: a changed text gets the next one, so that no node
+# holds two texts under one name.
+
+abi <abi/3.0>,
+
+#include <tunables/global>
+
+profile openseat-studio-session-1 flags=(attach_disconnected,mediate_deleted) {
+
+  #include <abstractions/base>
+
+  network,
+  capability,
+  file,
+  umount,
+  # Host (privileged) processes may send signals to container processes.
+  signal (receive) peer=unconfined,
+  # runc may send signals to container processes.
+  signal (receive) peer=runc,
+  # crun may send signals to container processes.
+  signal (receive) peer=crun,
+  # Manager may send signals to container processes.
+  signal (receive) peer=unconfined,
+  # Container processes may send signals amongst themselves.
+  signal (send,receive) peer=openseat-studio-session-1,
+  # Added: the same under the label that some runtimes give.
+  signal (send,receive) peer=openseat-studio-session-1//&unconfined,
+
+  deny @{PROC}/* w,   # deny write for all files directly in /proc (not in a subdir)
+  # deny write to files not in /proc/<number>/** or /proc/sys/**
+  deny @{PROC}/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9]*}/** w,
+  deny @{PROC}/sys/[^k]** w,  # deny /proc/sys except /proc/sys/k* (effectively /proc/sys/kernel)
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,  # deny everything except shm* in /proc/sys/kernel/
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/mem rwklx,
+  deny @{PROC}/kmem rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  deny mount,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  # allow processes within the container to trace each other,
+  # provided all other LSM and yama setting allow it.
+  ptrace (trace,tracedby,read,readby) peer=openseat-studio-session-1,
+  # Added: the same under the label that some runtimes give.
+  ptrace (trace,tracedby,read,readby) peer=openseat-studio-session-1//&unconfined,
+}

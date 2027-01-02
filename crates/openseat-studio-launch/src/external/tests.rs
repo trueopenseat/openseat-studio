@@ -12,7 +12,6 @@ use openseat_studio_types::secret::{AgentSecretKind, Secret};
 use openseat_studio_types::time::FakeClock;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::io::Write;
 use std::net::Shutdown;
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
@@ -101,13 +100,18 @@ impl Place {
         place
     }
 
-    /// Makes the program a script.
+    /// Makes the program a script. Another process writes it: what this one has
+    /// open for writing goes along into each child that a test beside this one
+    /// starts at that moment, and the kernel runs no file that is open so
+    /// ("executable file busy").
     fn write(&self, script: &str) {
         let part = self.dir.join("part");
-        let mut file = std::fs::File::create(&part).unwrap();
-        write!(file, "#!/bin/sh\necho x >> {}\n", self.runs().display()).unwrap();
-        writeln!(file, "{script}").unwrap();
-        drop(file);
+        let text = format!("#!/bin/sh\necho x >> {}\n{script}\n", self.runs().display());
+        let wrote = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf %s "$1" > "$2""#, "sh", &text])
+            .arg(&part)
+            .status();
+        assert!(wrote.unwrap().success());
         mode(&part, 0o755);
         std::fs::rename(part, &self.program).unwrap();
     }
@@ -161,6 +165,7 @@ fn launcher(
         program: Config {
             executable: program.to_owned(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
+            agent_by_url: false,
         },
         installation,
         agent_address: "/run/agent.sock".into(),

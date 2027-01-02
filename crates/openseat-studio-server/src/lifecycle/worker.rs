@@ -20,7 +20,8 @@ use openseat_studio_types::launcher::{
 };
 use openseat_studio_types::secret::AgentSecretKind;
 use openseat_studio_types::session::{
-    Intent, ObjectRowStatus, Reason, Session, SessionState, Transition, is_starting_step,
+    Intent, ObjectRowStatus, Reason, Session, SessionState, StateReason, Transition,
+    is_starting_step,
 };
 use openseat_studio_types::time::Timestamp;
 use openseat_studio_types::units;
@@ -86,8 +87,12 @@ impl Progress {
             session.intent_at,
         );
         if self.operation != Some(operation) {
+            // What comes after another operation waited for the call of that
+            // one, so its time begins only here.
+            let began = self.operation.is_some().then_some(now);
             *self = Self {
                 operation: Some(operation),
+                began,
                 ..Self::default()
             };
         }
@@ -119,6 +124,17 @@ impl Progress {
             None => reason.sentence().to_owned(),
         }
     }
+}
+
+/// What stands first in the reason of a pod that failed to start where the
+/// cluster itself said nothing (KUBE-05): the last error of a call, or what
+/// did not happen.
+fn verdict(reason: &StateReason, last: Option<&Error>) -> String {
+    let code = match reason.code {
+        Reason::AgentNeverConnected => ErrorCode::AgentNotConnected,
+        _ => ErrorCode::LauncherStartFailed,
+    };
+    last.map_or_else(|| told(&Error::of(code)), told)
 }
 
 /// Five seconds, doubled after each failure, up to five minutes (LIFE-06).
@@ -186,7 +202,7 @@ impl Lifecycle {
         }
         let from = progress.follow(&session, since, self.now());
         match session.state {
-            SessionState::Pending => self.take(&session, from).await,
+            SessionState::Pending => self.take(&session, from, progress).await,
             SessionState::Starting => self.launch(&session, from, progress).await,
             SessionState::Stopping => self.finish_stop(&session, from, progress).await,
             SessionState::Deleting => self.finish_delete(&session, progress).await,
@@ -232,9 +248,20 @@ impl Lifecycle {
     }
 
     /// `pending`: judges the start once more, and takes it or ends it.
-    async fn take(&self, session: &Session, from: Timestamp) -> Result<Next> {
+    /// A backend that does not answer has refused nothing, so it is asked
+    /// again until the limit.
+    async fn take(
+        &self,
+        session: &Session,
+        from: Timestamp,
+        progress: &mut Progress,
+    ) -> Result<Next> {
         let limit = from.plus(self.parts.config.lifecycle.pending_timeout.std());
         let left = limit.since(self.now());
+        if let Some(at) = progress.next_at.filter(|at| self.now() < *at) {
+            return Ok(Next::At(at.min(limit)));
+        }
+        let mut unanswered = None;
         let judged = async {
             let owner = self.people.user(session.spec.owner).await?;
             if owner.is_none_or(|u| u.disabled_at.is_some()) {
@@ -243,10 +270,13 @@ impl Lifecycle {
             }
             let row = self.row(session).await?;
             let refused = |error: &Error| {
-                let code = if error.code == ErrorCode::LauncherProtectionMissing {
-                    Reason::LaunchRefusedProtection
-                } else {
-                    Reason::LauncherError
+                let code = match error.code {
+                    ErrorCode::LauncherProtectionMissing => Reason::LaunchRefusedProtection,
+                    // There the owner mapping is what keeps people apart.
+                    ErrorCode::IdentityMappingConflict if self.runs_pods(&row.backend) => {
+                        Reason::LaunchRefusedProtection
+                    }
+                    _ => Reason::LauncherError,
                 };
                 let text = format!("{} {}", code.sentence(), told(error));
                 Ok(Step::Transition(Transition::T3, because(code, text)))
@@ -272,13 +302,30 @@ impl Lifecycle {
                     Transition::T2,
                     plain(Reason::CreatingSession),
                 )),
+                Err(error)
+                    if error.code == ErrorCode::LauncherUnavailable
+                        && !is_not_understood(&error) =>
+                {
+                    unanswered = Some(error);
+                    Ok(Step::Same)
+                }
                 Err(error) => refused(&error),
             }
         };
         let step = match tokio::time::timeout(left, judged).await {
             Ok(step) if !left.is_zero() => step?,
-            _ => Step::Transition(Transition::T3, plain(Reason::PendingTimeout)),
+            _ => {
+                let code = Reason::PendingTimeout;
+                Step::Transition(Transition::T3, because(code, progress.told(code)))
+            }
         };
+        if let Some(error) = unanswered {
+            tracing::warn!(session = %session.id, %error, "a backend did not judge a start");
+            progress.failed(error, self.now());
+            // The limit is short, so the pauses do not grow as elsewhere.
+            progress.next_at = Some(self.now().plus(back_off(1)));
+            return Ok(Next::Again);
+        }
         if let Step::Transition(Transition::T3, reason) = &step {
             self.log_note(session, reason.detail.clone()).await;
         }
@@ -289,8 +336,7 @@ impl Lifecycle {
 
     fn start_limit(&self, backend: &str, from: Timestamp) -> Timestamp {
         let config = &self.parts.config;
-        let own = config.backends.iter().find(|b| b.name == backend);
-        let limit = own.and_then(|b| b.start_timeout);
+        let limit = self.entry(backend).and_then(|b| b.start_timeout);
         from.plus(limit.unwrap_or(config.lifecycle.start_timeout).std())
     }
 
@@ -306,10 +352,10 @@ impl Lifecycle {
         let limit = self.start_limit(&row.backend, from);
         let now = self.now();
         if now >= limit {
-            let detail = progress.told(Reason::StartTimeout);
-            return self
-                .fail_start(session, &row, because(Reason::StartTimeout, detail))
-                .await;
+            let reason = because(Reason::StartTimeout, progress.told(Reason::StartTimeout));
+            // With an object there, the call that failed was repeated and worked.
+            let last = progress.last.as_ref().filter(|_| row.nonce.is_none());
+            return self.fail_start(session, &row, reason, last).await;
         }
         if let Some(nonce) = row.nonce.clone() {
             return self.watch(session, &row, nonce, limit, progress).await;
@@ -422,7 +468,7 @@ impl Lifecycle {
 
         // A new token for each attempt: the agent of an earlier one may have
         // used the last.
-        let (credential, material) = self.launch_token(session)?;
+        let (credential, material) = self.launch_token(session, &row.backend)?;
         let store = &self.parts.store;
         self.watched(store.add_agent_credential(credential).await)?;
         // `start` judges an object that has the name already before it places
@@ -437,24 +483,32 @@ impl Lifecycle {
     }
 
     /// A new launch token, and the material that brings it to the agent.
-    fn launch_token(&self, session: &Session) -> Result<(AgentCredential, BootstrapMaterial)> {
+    fn launch_token(
+        &self,
+        session: &Session,
+        backend: &str,
+    ) -> Result<(AgentCredential, BootstrapMaterial)> {
         let token = AgentSecretKind::Launch.random()?;
-        let agent = &self.parts.config.agent;
+        let config = &self.parts.config;
+        let backend = config.backends.iter().find(|b| b.name == backend);
+        // The caller has the launcher of this name already.
+        let backend = backend.unwrap_or_else(|| config.default_backend());
+        let (server_address, trust_anchor) = config.agent_address(backend);
         let credential = AgentCredential {
             id: AgentCredentialId::new(),
             session_id: session.id,
             generation: session.generation,
             kind: AgentSecretKind::Launch,
             secret_hash: token.hash(),
-            expires_at: self.now().plus(agent.launch_token_ttl.std()),
+            expires_at: self.now().plus(config.agent.launch_token_ttl.std()),
             used_at: None,
             revoked_at: None,
             replaced_by: None,
         };
         let material = BootstrapMaterial {
             launch_token: token,
-            server_address: agent.unix_socket.display().to_string(),
-            trust_anchor: String::new(),
+            server_address,
+            trust_anchor,
             session_id: session.id,
             generation: session.generation,
             handle: session.handle.clone(),
@@ -479,7 +533,7 @@ impl Lifecycle {
         if let Some(at) = progress.token_at.filter(|at| now < *at) {
             return Ok(Some(at));
         }
-        let (credential, material) = self.launch_token(session)?;
+        let (credential, material) = self.launch_token(session, &row.backend)?;
         let (id, end) = (credential.id, credential.expires_at);
         let store = &self.parts.store;
         let renewed = store.renew_launch_token(credential, progress.undelivered, MOST_TOKENS, now);
@@ -572,7 +626,7 @@ impl Lifecycle {
             Ok(ObjectStatus::Exited { code, signal, .. }) => {
                 let detail = ended(code, signal);
                 return self
-                    .fail_start(session, row, because(Reason::ObjectExited, detail))
+                    .fail_start(session, row, because(Reason::ObjectExited, detail), None)
                     .await;
             }
             Ok(ObjectStatus::Running { .. }) => {
@@ -596,7 +650,7 @@ impl Lifecycle {
         if let Some(at) = hooks::overdue_at(row, reconnect_grace) {
             if now >= at {
                 let reason = hooks::never_answered(row);
-                return self.fail_start(session, row, reason).await;
+                return self.fail_start(session, row, reason, None).await;
             }
             next = next.min(at);
         }
@@ -606,7 +660,7 @@ impl Lifecycle {
             let connect = seen.plus(timeout);
             if now >= connect {
                 return self
-                    .fail_start(session, row, plain(Reason::AgentNeverConnected))
+                    .fail_start(session, row, plain(Reason::AgentNeverConnected), None)
                     .await;
             }
             next = next.min(connect);
@@ -621,13 +675,23 @@ impl Lifecycle {
     }
 
     /// Ends a start (T5). The object stays, and the log keeps its last lines.
+    /// A pod whose agent never connected goes: there is nothing in it that
+    /// the log has not, and it would hold the home of its person (LIFE-04,
+    /// rule 4).
     async fn fail_start(
         &self,
         session: &Session,
         row: &SessionObject,
-        reason: openseat_studio_types::session::StateReason,
+        mut reason: StateReason,
+        last: Option<&Error>,
     ) -> Result<Next> {
         self.copy_log(session, row).await;
+        let goes = self.runs_pods(&row.backend) && self.never_connected(session);
+        if goes {
+            let said = self.verdict_of_backend(session).await;
+            let said = said.unwrap_or_else(|| verdict(&reason, last));
+            reason.detail = format!("{said} {}", reason.detail);
+        }
         self.log_note(session, reason.detail.clone()).await;
         let step = Step::Transition(Transition::T5, reason);
         let mut failed = change(session, step, SYSTEM);
@@ -635,8 +699,40 @@ impl Lifecycle {
         failed.object = object;
         if self.write(session, failed, events).await?.is_some() {
             self.close_log(session.id, session.generation);
+            if goes {
+                self.clear_away(session, row).await?;
+            }
         }
         Ok(Next::Again)
+    }
+
+    fn never_connected(&self, session: &Session) -> bool {
+        is_starting_step(session.reason.code, Reason::StartingProduct)
+            && self.memory().connected.get(&session.id) != Some(&session.generation)
+    }
+
+    /// Deletes the object of a start that failed, once. Where that does not
+    /// work, it stays as after every other start that failed.
+    async fn clear_away(&self, session: &Session, row: &SessionObject) -> Result<()> {
+        let Some(nonce) = row.nonce.clone() else {
+            return Ok(());
+        };
+        let deadline = ahead(self.parts.config.lifecycle.delete_timeout.std());
+        let deleted = async {
+            let launcher = self.parts.backends.get(&row.backend)?;
+            launcher.delete(reference(row, nonce), deadline).await
+        };
+        if let Err(error) = deleted.await {
+            tracing::warn!(session = %session.id, %error, "the object of a start that failed stays");
+            return Ok(());
+        }
+        let removed = ObjectChange {
+            generation: row.generation,
+            status: Some(ObjectRowStatus::Removed),
+            ..ObjectChange::default()
+        };
+        let store = &self.parts.store;
+        self.watched(store.change_object(session.id, removed, self.now()).await)
     }
 
     /// `stopping`: ends and removes every object of the session, and says so
@@ -894,7 +990,14 @@ impl Lifecycle {
             self.parts
                 .catalogue
                 // A script has no say in how its session ends.
-                .plan(&session.spec.session_type, name, identity, &host, None)
+                .plan(
+                    &session.spec.session_type,
+                    &row.backend,
+                    name,
+                    identity,
+                    &host,
+                    None,
+                )
                 .ok()
         });
         match plan {

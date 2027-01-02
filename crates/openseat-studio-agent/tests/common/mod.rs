@@ -206,7 +206,12 @@ impl Host {
 
     /// Starts the agent as the person.
     pub fn start(&self) -> Running {
-        let mut child = self.command().kill_on_drop(true).spawn().unwrap();
+        self.watch(self.command())
+    }
+
+    /// Starts a command that is [`Host::command`] with something more.
+    pub fn watch(&self, mut command: Command) -> Running {
+        let mut child = command.kill_on_drop(true).spawn().unwrap();
         if let Some(group) = &self.group {
             group.take(child.id().unwrap());
         }
@@ -349,43 +354,9 @@ impl Server {
     }
 
     /// Takes a dial to its `hello`.
-    #[allow(clippy::result_large_err)] // The type is the library's.
     pub async fn accept(&self) -> Greeting {
         let (io, _) = within("a dial", self.listener.accept()).await.unwrap();
-        let mut bearer = String::new();
-        let check = |request: &Request, mut answer: Response| -> Result<Response, ErrorResponse> {
-            assert_eq!(request.uri().path(), AGENT_PATH);
-            let header = |name: &str| request.headers()[name].to_str().unwrap().to_owned();
-            assert_eq!(header("host"), "localhost");
-            assert_eq!(header("sec-websocket-protocol"), AGENT_SUBPROTOCOL);
-            header("authorization")
-                .strip_prefix("Bearer ")
-                .unwrap()
-                .clone_into(&mut bearer);
-            let protocol = AGENT_SUBPROTOCOL.parse().unwrap();
-            answer
-                .headers_mut()
-                .insert("sec-websocket-protocol", protocol);
-            Ok(answer)
-        };
-        let socket = accept_hdr_async_with_config(io, check, Some(websocket_config(MAX)))
-            .await
-            .unwrap();
-        let socket = WsByteStream::new(socket, MAX);
-        let code = socket.close_code();
-        let (mux, mut inbound) = Mux::start(socket, Role::Studio, 600);
-        let mut control = within("the control stream", inbound.recv()).await.unwrap();
-        let hello = within("hello", read_control(&mut control)).await.unwrap();
-        let AgentFrame::Hello(hello) = hello else {
-            panic!("the first frame is {hello:?}");
-        };
-        Greeting {
-            bearer,
-            hello,
-            mux,
-            code,
-            control,
-        }
+        greet(io, "localhost").await
     }
 
     /// Admits the agent of a new session and sends the plan.
@@ -394,6 +365,48 @@ impl Server {
         let mut channel = greeting.welcome(&welcome(true)).await;
         channel.send(ServerFrame::Plan(Box::new(plan))).await;
         channel
+    }
+}
+
+/// Takes the upgrade of an agent that asks for this host, and its `hello`.
+#[allow(clippy::result_large_err)] // The type is the library's.
+pub async fn greet<S>(io: S, host: &str) -> Greeting
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let mut bearer = String::new();
+    let check = |request: &Request, mut answer: Response| -> Result<Response, ErrorResponse> {
+        assert_eq!(request.uri().path(), AGENT_PATH);
+        let header = |name: &str| request.headers()[name].to_str().unwrap().to_owned();
+        assert_eq!(header("host"), host);
+        assert_eq!(header("sec-websocket-protocol"), AGENT_SUBPROTOCOL);
+        header("authorization")
+            .strip_prefix("Bearer ")
+            .unwrap()
+            .clone_into(&mut bearer);
+        let protocol = AGENT_SUBPROTOCOL.parse().unwrap();
+        answer
+            .headers_mut()
+            .insert("sec-websocket-protocol", protocol);
+        Ok(answer)
+    };
+    let socket = accept_hdr_async_with_config(io, check, Some(websocket_config(MAX)))
+        .await
+        .unwrap();
+    let socket = WsByteStream::new(socket, MAX);
+    let code = socket.close_code();
+    let (mux, mut inbound) = Mux::start(socket, Role::Studio, 600);
+    let mut control = within("the control stream", inbound.recv()).await.unwrap();
+    let hello = within("hello", read_control(&mut control)).await.unwrap();
+    let AgentFrame::Hello(hello) = hello else {
+        panic!("the first frame is {hello:?}");
+    };
+    Greeting {
+        bearer,
+        hello,
+        mux,
+        code,
+        control,
     }
 }
 

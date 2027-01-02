@@ -1,0 +1,132 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openseat-studio
+  namespace: openseat-studio
+  labels:
+    app.kubernetes.io/name: openseat-studio
+spec:
+  # OPENSEAT_STUDIO_REPLICAS below says the same number. Two or more need
+  # PostgreSQL: docs/kubernetes.md.
+  replicas: 1
+  # The old pod has to leave the volume before the new one starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: openseat-studio
+  template:
+    metadata:
+      labels:
+        # The network rule of the sessions selects by it.
+        app.kubernetes.io/name: openseat-studio
+      annotations:
+        # "kubectl exec" and "kubectl logs" then need no "-c studio".
+        kubectl.kubernetes.io/default-container: studio
+    spec:
+      serviceAccountName: openseat-studio-control
+      enableServiceLinks: false
+      # Longer than open requests and agents get to end, so that the lease is
+      # given back and the next replica need not wait for its time limit.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 8490
+        runAsGroup: 8490
+        fsGroup: 8490
+        # By default the kubelet opens every file to the group at each start,
+        # and the server refuses keys that a group can read.
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: openseat-studio
+      initContainers:
+        # A Secret in a volume belongs to root and is open to a group. The
+        # server takes no secret that anybody but itself can read.
+        - name: copy-secrets
+          image: openseat-studio
+          command: ["sh", "-ec", "install -m 0600 /secrets/* /run/openseat-studio-secrets/"]
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            - {name: secrets, mountPath: /secrets, readOnly: true}
+            - {name: own-secrets, mountPath: /run/openseat-studio-secrets}
+      containers:
+        - name: studio
+          image: openseat-studio
+          command: ["openseat-studio", "serve"]
+          env:
+            - name: OPENSEAT_STUDIO_REPLICAS
+              value: "1"
+          ports:
+            - {name: https, containerPort: 8490}
+            - {name: health, containerPort: 9180}
+          # Alive is a process that answers. Ready is the one replica that
+          # holds the lease, and a change is seen within 5 s.
+          startupProbe:
+            httpGet: {path: /health/live, port: health}
+            periodSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /health/live, port: health}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: /health/ready, port: health}
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 1
+          securityContext: *locked
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 2Gi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/openseat-studio, readOnly: true}
+            - {name: own-secrets, mountPath: /run/openseat-studio-secrets, readOnly: true}
+            - {name: data, mountPath: /var/lib/openseat-studio}
+            - {name: backups, mountPath: /var/backups/openseat-studio}
+            - {name: run, mountPath: /run/openseat-studio/agent}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap:
+            name: openseat-studio
+        - name: secrets
+          projected:
+            sources:
+              # tls.crt and tls.key, for the name of the Service.
+              - secret:
+                  name: openseat-studio-tls
+              # The files of other keys that end in _file, where one is set.
+              - secret:
+                  name: openseat-studio-secrets
+                  optional: true
+        - name: own-secrets
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: data
+          persistentVolumeClaim:
+            claimName: openseat-studio-data
+        - name: backups
+          persistentVolumeClaim:
+            claimName: openseat-studio-backups
+        - name: run
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        # With PostgreSQL a restore unpacks the backup here, so there is as much
+        # room as the volume of the backups has.
+        - name: tmp
+          emptyDir: {sizeLimit: 10Gi}

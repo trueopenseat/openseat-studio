@@ -100,6 +100,7 @@ pub fn session(spec: &UnitSpec) -> Vec<Property> {
     let runtime = spec.runtime_dir.to_string_lossy();
     let environment = [
         format!("HOME={home}"),
+        format!("{}={home}", names::HOME_ENV),
         format!("USER={name}"),
         format!("LOGNAME={name}"),
         format!("SHELL={}", who.shell.to_string_lossy()),
@@ -410,8 +411,11 @@ pub mod tests {
         assert_eq!(unit.flag("PrivateNetwork"), Some(false));
         assert_eq!(unit.flag("NoNewPrivileges"), Some(false));
         let environment = unit.texts("Environment");
-        assert_eq!(environment.len(), 11);
+        assert_eq!(environment.len(), 12);
+        let home = environment.iter().find_map(|l| l.strip_prefix("HOME="));
+        let named = format!("OPENSEAT_STUDIO_HOME={}", home.unwrap());
         for line in [
+            &*named,
             "XDG_RUNTIME_DIR=/run/openseat-studio/user-1000",
             "OPENSEAT_STUDIO_AGENT_BOOTSTRAP=/run/openseat-studio/s/abcdefghijklmnop-g2/bootstrap.json",
             "OPENSEAT_STUDIO_GENERATION=2",

@@ -203,6 +203,7 @@ async fn an_instance_without_the_lease_serves_nothing() {
 #[tokio::test]
 async fn a_connection_too_many_is_closed() {
     let studio = Studio::prepare(|_| {}).await;
+    let ana = studio.person("ana", false).await;
     let site = Site::new(studio.app.clone()).with_places(Places::new(1, 2));
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = socket.local_addr().unwrap();
@@ -218,8 +219,32 @@ async fn a_connection_too_many_is_closed() {
         let _ = stream.read_to_string(&mut answer).await;
         answer
     };
-    let first = TcpStream::connect(address).await.unwrap();
-    let _second = TcpStream::connect(address).await.unwrap();
+    // An answer that goes on: the server works for this client, so nobody
+    // takes the place away.
+    let follow = async || {
+        let id = studio.running(&ana).await;
+        for sql in [
+            format!("UPDATE sessions SET state = 'starting' WHERE id = '{id}'"),
+            format!(
+                "INSERT INTO session_startup_log (session_id, generation, tail, truncated, updated_at)
+                 VALUES ('{id}', 1, '[]', 0, 0)"
+            ),
+        ] {
+            // A test program is short, so its few statements may stay.
+            studio.store.seed(Box::leak(sql.into())).await.unwrap();
+        }
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let path = format!("/api/v1/sessions/{id}/logs?source=startup&follow=true");
+        let cookie = format!("Cookie: {}\r\n", ana.cookie);
+        let request = get("studio.example.org", &path, &cookie);
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut head = [0; 12];
+        stream.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head, b"HTTP/1.1 200");
+        stream
+    };
+    let first = follow().await;
+    let _second = follow().await;
     assert_eq!(ask().await, "");
     drop(first);
     let mut answer = String::new();
@@ -349,4 +374,27 @@ async fn at_prxy_03_1_another_origin_may_only_lead_to_the_studio() {
     let answer = ask("POST", "/auth/sign-out", &own, form).await;
     assert!(answer.starts_with("HTTP/1.1 303 "), "{answer}");
     studio.stop().await;
+}
+
+/// What dials while the server is busy waits at the door. The system drops
+/// what finds its queue full, and a flood would keep everybody else out there,
+/// before any place is given.
+#[tokio::test]
+async fn many_dials_at_one_moment_wait_at_the_door() {
+    let studio = Studio::prepare(|_| {}).await;
+    let site = Site::new(studio.app.clone());
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let limit = Duration::from_secs(5);
+    let server = tokio::spawn(serve(Arc::new(site), socket, None, stopped, limit));
+    tokio::task::yield_now().await;
+    // The one thread of this test is here, so the server accepts nobody. More
+    // dials would be more files than a test program may have open.
+    let dial = |_| std::net::TcpStream::connect_timeout(&address, Duration::from_millis(500));
+    let dials: Result<Vec<_>, _> = (0..400).map(dial).collect();
+    assert!(dials.is_ok(), "{dials:?}");
+    drop(dials);
+    stop.send(true).unwrap();
+    server.await.unwrap();
 }

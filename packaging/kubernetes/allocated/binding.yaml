@@ -1,0 +1,14 @@
+# Gives the rights of role.yaml to the server and to nobody else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openseat-studio-control
+  namespace: openseat-studio-sessions
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: openseat-studio-control
+subjects:
+  - kind: ServiceAccount
+    name: openseat-studio-control
+    namespace: openseat-studio

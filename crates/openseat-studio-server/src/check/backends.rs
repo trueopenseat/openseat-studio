@@ -6,7 +6,7 @@ use crate::lifecycle::{Counts, dry_run};
 use openseat_studio_launch::DynLauncher;
 use openseat_studio_types::config::{Backend, Config};
 use openseat_studio_types::error::{Error, ErrorCode};
-use openseat_studio_types::launcher::{Capabilities, Protection};
+use openseat_studio_types::launcher::{BackendKind, Capabilities, Protection};
 use std::time::{Duration, Instant};
 
 /// The time for the agent route and the whole life of a canary.
@@ -138,7 +138,14 @@ fn reachable(backend: &Backend, failure: Option<&Error>) -> Probe {
             REACHABLE,
             Area::Backends,
             format!("{line}{}", with_code(error)),
-            "start openseat-studio-helper.socket, and run check as root or as the account openseat-studio",
+            match backend.kind {
+                BackendKind::Kubernetes => {
+                    "look at the cluster and the way to it: openseat-studio check --probe-external tries each part"
+                }
+                _ => {
+                    "start openseat-studio-helper.socket, and run check as root or as the account openseat-studio"
+                }
+            },
         ),
     }
     .about(name)

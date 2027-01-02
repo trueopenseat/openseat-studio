@@ -16,6 +16,7 @@ use openseat_studio_types::agent::{
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::hooks::MAX_HOOK_OUTPUT;
 use openseat_studio_types::id::AgentCredentialId;
+use openseat_studio_types::launcher::BackendKind;
 use openseat_studio_types::launcher::Plan;
 use openseat_studio_types::secret::{AgentSecretKind, Secret};
 use openseat_studio_types::session::{Session, SessionState};
@@ -325,6 +326,10 @@ impl Connection<'_> {
             return self.refuse(ErrorCode::AgentWrongSession).await;
         }
         self.started_at = hello.started_at;
+        // Until the store was asked for the last time. Nothing in between waits
+        // for the agent, so no agent can keep the turn.
+        let shared = self.shared;
+        let turn = shared.welcomes.acquire().await;
         let kind = self.current.kind;
         let now = self.now();
         let config = &self.shared.config.agent;
@@ -384,11 +389,10 @@ impl Connection<'_> {
                 max_message: config.max_message,
             },
             server_time: now,
-            // The systemd backend is the only one of this stage, and its
-            // sessions share the network of the host.
-            shared_loopback: true,
+            shared_loopback: self.shares_loopback(),
             ssh: self.ssh_rules().await?,
         };
+        drop(turn);
         self.write(&ServerFrame::Welcome(Box::new(welcome))).await?;
         let streams = usize::try_from(config.max_streams).unwrap_or(usize::MAX);
         self.claim.set_open(Some(Open {
@@ -403,6 +407,14 @@ impl Connection<'_> {
             .welcomed(self.session.id, self.session.generation)
             .await?;
         Ok(())
+    }
+
+    /// Whether others can be on the loopback of this session. A pod has one of
+    /// its own. Everywhere else the agent looks whose a listener is.
+    fn shares_loopback(&self) -> bool {
+        let name = &self.session.spec.backend;
+        let mut backends = self.shared.config.backends.iter();
+        backends.all(|b| b.name != *name || b.kind != BackendKind::Kubernetes)
     }
 
     async fn plan(&mut self, plan: Option<Plan>) -> Result<(), End> {

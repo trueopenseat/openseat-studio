@@ -3,20 +3,26 @@
 //! in the store, so a session that failed to start still says why when its
 //! object is gone.
 
+use super::worker::reference;
 use super::{Lifecycle, ask, lock};
 use openseat_studio_launch::{LogQuery, LogStream};
 use openseat_studio_store::model::{SessionObject, StartupLog};
 use openseat_studio_types::api::LogLineView;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::SessionId;
-use openseat_studio_types::launcher::ObjectRef;
+use openseat_studio_types::kubernetes::pod::{ENDED_BY_CLUSTER, ENDED_BY_LIMIT};
+use openseat_studio_types::launcher::{ObjectRef, ObjectStatus};
 use openseat_studio_types::session::{Session, SessionState};
 use openseat_studio_types::time::Timestamp;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// The most lines that one copy asks of a backend.
 const COPY_LINES: u32 = 10_000;
+
+/// How long the end of a session may wait for the word of the cluster.
+const WORD: Duration = Duration::from_secs(10);
 
 pub(super) type Tails = HashMap<(SessionId, u32), Arc<tokio::sync::Mutex<Tail>>>;
 
@@ -306,6 +312,41 @@ impl Lifecycle {
             Ok((lines.into(), truncated))
         })
         .await
+    }
+
+    /// What the backend itself said last in the newest copy of its log, where
+    /// that begins with a code of the Studio (LCON-05).
+    pub(super) async fn verdict_of_backend(&self, session: &Session) -> Option<String> {
+        let key = (session.id, session.generation);
+        let tail = self.memory().tails.get(&key).cloned()?;
+        let tail = tail.lock().await;
+        let last = tail.copied.iter().rev().find(|l| l.stream == "system")?;
+        let (code, _) = last.text.split_once(": ")?;
+        code.parse::<ErrorCode>().ok().map(|_| last.text.clone())
+    }
+
+    /// Why the cluster ended the pod of a session that ran, or a limit of the
+    /// session did. Nothing where its program ended by itself, and where the
+    /// cluster does not say.
+    pub(super) async fn ended_by_cluster(&self, row: &SessionObject) -> Option<String> {
+        if !self.runs_pods(&row.backend) {
+            return None;
+        }
+        let object = reference(row, row.nonce.clone()?);
+        let asked = async {
+            let (lines, _) = self.backend_lines(object.clone(), 1, None).await.ok()?;
+            if let Some(line) = lines.iter().rev().find(|l| l.stream == "system") {
+                let (_, why) = line.text.split_once(": ")?;
+                let own = [ENDED_BY_CLUSTER, ENDED_BY_LIMIT];
+                return own
+                    .iter()
+                    .any(|o| why.starts_with(o))
+                    .then(|| why.to_owned());
+            }
+            let is_gone = self.status_at(object).await == Ok(ObjectStatus::Absent);
+            is_gone.then(|| format!("{ENDED_BY_CLUSTER}the pod is not there any more."))
+        };
+        tokio::time::timeout(WORD, asked).await.ok().flatten()
     }
 
     /// Ends the log of a generation. What is stored stays.

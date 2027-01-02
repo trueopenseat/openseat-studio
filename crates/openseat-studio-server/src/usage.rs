@@ -359,7 +359,11 @@ mod tests {
         assert_eq!(host.usage.lock().len(), 1);
         let odd = host.running(Some(BackendKind::Systemd));
         assert_eq!((odd.memory, odd.processes), (Reading(None), Reading(None)));
-        for kind in [Some(BackendKind::External), None] {
+        for kind in [
+            Some(BackendKind::Kubernetes),
+            Some(BackendKind::External),
+            None,
+        ] {
             let away = host.running(kind);
             assert_eq!(away.reason, Some(Unread::NoReadback));
             assert_eq!(away.source_backend, "host");

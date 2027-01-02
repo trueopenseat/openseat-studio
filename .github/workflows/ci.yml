@@ -44,6 +44,9 @@ jobs:
         run: cargo clippy -p openseat-studio-cli --no-default-features --all-targets --locked -- -D warnings
       - name: Dependency rule
         run: cargo xtask check-deps
+      # The parts of the suite for Kubernetes that need no cluster.
+      - name: The judgements of the Kubernetes suite
+        run: python3 tests/e2e/kubernetes/selftest.py
       # The binary is pinned by version and checksum.
       - name: Licences and advisories
         env:
@@ -287,3 +290,60 @@ jobs:
       - name: The way of two persons in containers
         if: ${{ !cancelled() && matrix.backend == 'container' }}
         run: sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes tests/e2e/session.sh "$RUNNER_TEMP/products" 127.0.0.1:5000/studio-test:1
+
+  # The manifests, the images and the sessions on Kubernetes. Each part has a
+  # machine of its own, which becomes a cluster of one node.
+  kubernetes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [images, allocated, directory, several]
+        # The newest version is tried once a week and by hand.
+        version: >-
+          ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && '["oldest", "newest"]' || '["oldest"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: kubernetes
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential debhelper musl-tools libpam0g-dev
+          rustup target add "$(uname -m)-unknown-linux-musl"
+      - name: The cluster
+        run: >-
+          sudo OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes KUBERNETES=${{ matrix.version }}
+          tests/e2e/kubernetes-host.sh
+      - name: The images
+        run: |
+          scripts/build-images.sh --profile dev --push 127.0.0.1:5000/openseat | tee "$RUNNER_TEMP/images"
+          podman build -q -t 127.0.0.1:5000/openseat/session:1 packaging/images/session
+          podman push -q --digestfile "$RUNNER_TEMP/digest" 127.0.0.1:5000/openseat/session:1
+          {
+            echo "STUDIO_IMAGE=$(grep '/studio@sha256:' "$RUNNER_TEMP/images")"
+            echo "AGENT_IMAGE=$(grep '/studio-agent@sha256:' "$RUNNER_TEMP/images")"
+            echo "SESSION_IMAGE=127.0.0.1:5000/openseat/session@$(cat "$RUNNER_TEMP/digest")"
+          } >> "$GITHUB_ENV"
+      - name: What is in the images
+        if: matrix.part == 'images'
+        run: |
+          sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml BUILT="$(cat "$RUNNER_TEMP/images")" \
+            tests/e2e/kubernetes-images.sh 127.0.0.1:5000
+      - name: The part ${{ matrix.part }}
+        if: matrix.part != 'images'
+        run: |
+          sudo --preserve-env=STUDIO_IMAGE,AGENT_IMAGE,SESSION_IMAGE \
+            OPENSEAT_STUDIO_CHANGE_THIS_HOST=yes KEEP=yes tests/e2e/kubernetes.sh ${{ matrix.part }}
+      - name: What the cluster says
+        if: failure()
+        run: |
+          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+          sudo --preserve-env=KUBECONFIG kubectl get pods,pvc,pv,networkpolicies -A -o wide || true
+          sudo --preserve-env=KUBECONFIG kubectl get events -A --sort-by=.lastTimestamp | tail -n 80 || true
+          sudo --preserve-env=KUBECONFIG kubectl -n openseat-studio logs -l app.kubernetes.io/name=openseat-studio \
+            --all-containers --tail=200 || true
+          sudo journalctl --no-pager -u k3s | tail -n 80

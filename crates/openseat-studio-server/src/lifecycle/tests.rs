@@ -9,6 +9,8 @@ mod extend;
 mod homes;
 mod hooks;
 mod idle;
+mod late;
+mod pods;
 mod ports;
 mod reconcile;
 mod requests;
@@ -114,6 +116,8 @@ struct Script {
     stuck: Mutex<Option<ObjectName>>,
     /// The backend refuses this operation with this answer.
     refuses: Mutex<Option<(&'static str, Error)>>,
+    /// What the backend itself says at the end of each log.
+    last_word: Mutex<Option<String>>,
     /// Tells of the restart of a program of the operator.
     restarts: Mutex<Option<UnboundedSender<Restart>>>,
 }
@@ -158,6 +162,30 @@ impl Script {
     }
 }
 
+/// A log with the last word of the backend behind it.
+struct Closing {
+    printed: Box<dyn Source<LogChunk>>,
+    word: Option<String>,
+    at: Timestamp,
+}
+
+impl Source<LogChunk> for Closing {
+    fn next(&mut self) -> BoxFuture<'_, Option<Result<LogChunk>>> {
+        Box::pin(async move {
+            if let Some(chunk) = self.printed.next().await {
+                return Some(chunk);
+            }
+            self.word.take().map(|word| {
+                Ok(LogChunk {
+                    at: self.at,
+                    stream: LogStream::System,
+                    bytes: word.into_bytes(),
+                })
+            })
+        })
+    }
+}
+
 impl Launcher for Gate {
     fn kind(&self) -> BackendKind {
         Launcher::kind(&self.inner)
@@ -169,6 +197,7 @@ impl Launcher for Gate {
         Launcher::check(&self.inner, deadline).await
     }
     async fn validate(&self, request: LaunchRequest) -> Result<Validation> {
+        self.script.admits("validate")?;
         Launcher::validate(&self.inner, request).await
     }
     async fn prepare_home(
@@ -245,7 +274,17 @@ impl Launcher for Gate {
         object: ObjectRef,
         query: LauncherLogs,
     ) -> Result<Box<dyn Source<LogChunk>>> {
-        Launcher::logs(&self.inner, object, query).await
+        let word = lock(&self.script.last_word).clone();
+        let printed = Launcher::logs(&self.inner, object, query).await?;
+        Ok(match word {
+            None => printed,
+            Some(word) => Box::new(Closing {
+                printed,
+                word: Some(word),
+                // Behind every other line.
+                at: Timestamp::from_millis(1_790_000_000_000),
+            }),
+        })
     }
     async fn events(&self, cursor: Option<String>) -> Result<Box<dyn Source<LauncherEvent>>> {
         // The stream of the fake host ends where a real one waits. Without a
@@ -642,7 +681,9 @@ async fn lifecycle(
         products,
         Folder::of_a_test(&own),
         Arc::new(extend::Answer(own.join("answer.json"))),
-    );
+    )
+    // What the mirrors of this site have, where a test says so.
+    .with_artefacts(config.agent.unix_socket.with_file_name("artefacts.toml"));
     catalogue.assume_installed();
     let parts = Parts {
         config: config.clone(),

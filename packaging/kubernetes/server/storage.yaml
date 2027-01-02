@@ -1,0 +1,25 @@
+# The store, the keys and the lock of the server. Whoever deletes this claim
+# deletes the installation. Without a class it is of the default one.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: openseat-studio-data
+  namespace: openseat-studio
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 10Gi
+---
+# Where "backup create" writes. Copy each backup to a place outside the
+# cluster.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: openseat-studio-backups
+  namespace: openseat-studio
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 10Gi

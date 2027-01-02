@@ -1,0 +1,185 @@
+# OpenSeat Studio on Kubernetes: the one file to set. Then, now and after
+# every change of it:
+#
+#   kubectl apply -k packaging/kubernetes
+#
+# docs/kubernetes.md goes with it step by step. A line that begins with # and
+# no space behind it is one to use by taking the # away.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  # The Studio itself, in the namespace openseat-studio.
+  - server
+  # The namespace openseat-studio-sessions, where the sessions run.
+  - allocated
+  # Sessions reach the Internet: with egress_destinations below.
+  #- allocated/internet
+  # The Studio may read, and only read, storage classes and volumes, so that
+  # "check" sees that yours keep the homes: docs/kubernetes.md.
+  #- storage-readback
+  # Sessions with the ids of your directory: with the second backend below.
+  #- directory
+  #- directory/internet
+  # Keeps the homes on NFS from every other namespace of the cluster: with the
+  # last patch below. Read docs/kubernetes.md before, it is for the whole cluster.
+  #- directory/nfs-guard
+  # One Job each, only while you do it, by the steps of docs/kubernetes.md.
+  #- server/upgrade
+  #- server/restore
+
+#components:
+  # A second replica that waits to take over. It needs PostgreSQL.
+  #- server/several
+  # The people of your directory, for the second backend below.
+  #- server/accounts
+  # No server at all, only during a restore.
+  #- server/stopped
+
+# The server of this release, by its digest.
+images:
+  - name: openseat-studio
+    newName: registry.example.com/openseat/studio
+    digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  # The server of the next release, for server/upgrade.
+  #- name: openseat-studio-next
+    #newName: registry.example.com/openseat/studio
+    #digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+# The class of your ingress controller, and your two names, which are in
+# studio.toml too.
+patches:
+  - target:
+      kind: Ingress
+      name: openseat-studio
+    patch: |-
+      - {op: replace, path: /spec/ingressClassName, value: "nginx"}
+      - {op: replace, path: /spec/tls/0/hosts/0, value: "studio.example.com"}
+      - {op: replace, path: /spec/rules/0/host, value: "studio.example.com"}
+      - {op: replace, path: /spec/tls/1/hosts/0, value: "*.content.example.org"}
+      - {op: replace, path: /spec/rules/1/host, value: "*.content.example.org"}
+  # The namespace of your ingress controller. Nobody else reaches the Studio.
+  - target:
+      kind: NetworkPolicy
+      name: openseat-studio
+    patch: |-
+      - op: replace
+        path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
+        value: "ingress-nginx"
+  # With directory/nfs-guard: every address of the servers of the homes, other
+  # NFS servers that your volumes name by a name, and volumes that are not
+  # for the Studio although they are on a server of the homes.
+  #- target:
+      #kind: ValidatingAdmissionPolicy
+      #name: openseat-studio-nfs-guard-.*
+    #patch: |-
+      #- {op: replace, path: /spec/variables/0/expression, value: "['10.20.0.5']"}
+      #- {op: replace, path: /spec/variables/1/expression, value: "[]"}
+      #- {op: replace, path: /spec/variables/2/expression, value: "[]"}
+
+# The configuration of the Studio. packaging/etc/studio.toml shows every key.
+# A change of it starts the server anew; the sessions go on.
+configMapGenerator:
+  - name: openseat-studio
+    namespace: openseat-studio
+    literals:
+      # What your registry has: the image of the agent and every image that a
+      # preset below names, each by its digest. No session starts from one
+      # that is not here (docs/offline.md).
+      - |-
+        artefacts.toml=
+        [[artefacts]]
+        kind = "image"
+        artefact = "registry.example.com/openseat/studio-agent"
+        digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+        [[artefacts]]
+        kind = "image"
+        artefact = "registry.example.com/team/ide"
+        digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      - |-
+        studio.toml=
+        [server]
+        # The name of the Studio in DNS.
+        host = "studio.example.com"
+        # The addresses of the pods of the ingress controller. Without them
+        # everybody seems to come from the controller: one person who guesses
+        # passwords then slows down the sign-in of all.
+        #trusted_proxies = ["10.42.0.7"]
+        # The rest of this table goes with the manifests.
+        public_port = 443
+        health_listen = "0.0.0.0:9180"
+        tls_cert = "/run/openseat-studio-secrets/tls.crt"
+        tls_key_file = "/run/openseat-studio-secrets/tls.key"
+        data_dir = "/var/lib/openseat-studio/data"
+        keys_dir = "/var/lib/openseat-studio/keys"
+
+        [content]
+        # Every session gets a name below this domain. It is another domain
+        # than that of the Studio.
+        domain = "content.example.org"
+
+        [store]
+        path = "/var/lib/openseat-studio/data/studio.db"
+
+        [agent]
+        # The Service of the Studio. It goes with the manifests.
+        url = "https://openseat-studio.openseat-studio.svc:8490/api/v1/agent/connect"
+        trust_anchor = "/run/openseat-studio-secrets/tls.crt"
+
+        [[backends]]
+        name = "cluster"
+        kind = "kubernetes"
+        default = true
+        session_namespace = "openseat-studio-sessions"
+        # The agent of this release, by its digest.
+        agent_image = "registry.example.com/openseat/studio-agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        # The class of the volumes with the homes. Its reclaim policy has to be
+        # Retain.
+        storage_class = "studio-homes"
+        home_claim_size = "10Gi"
+        # The Internet, without private addresses: with allocated/internet
+        # above.
+        #egress_destinations = ["0.0.0.0/0", "::/0"]
+        # Where your pods, services, nodes or API have public addresses, name
+        # them, and add them to the exceptions of the network rule.
+        #cluster_cidrs = []
+        # Where AppArmor of your nodes ends the sessions, and only after
+        # apparmor/load.sh ran on them: docs/kubernetes.md.
+        #apparmor_profile = "openseat-studio-session-1"
+
+        #[[backends]]
+        #name = "campus"
+        #kind = "kubernetes"
+        #identity_mode = "directory"
+        #session_namespace = "openseat-studio-campus"
+        #agent_image = "registry.example.com/openseat/studio-agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        # The claim with everybody's homes, and the servers behind it.
+        #shared_home_claim = "homes"
+        #shared_home_servers = ["10.20.0.5"]
+        #egress_destinations = ["0.0.0.0/0", "::/0"]
+
+        # A person who signs in with a password of the Studio has the account of
+        # the same name there, with server/accounts above.
+        #[auth.local]
+        #posix_name_from = "login_name"
+
+        [session_types]
+        enabled = ["code-server", "terminal"]
+
+        # What a person can choose: sizes, and images with the programs.
+        [[profiles]]
+        name = "standard"
+        cpu = "2"
+        memory = "4GiB"
+        processes = 2048
+
+        [[presets]]
+        name = "standard"
+        title = "Standard"
+        base = "registry.example.com/team/ide@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        session_types = ["code-server", "terminal"]
+        resource_profiles = ["standard"]
+        principals = ["role:user"]
+        default_session_type = "code-server"
+        default_resource_profile = "standard"

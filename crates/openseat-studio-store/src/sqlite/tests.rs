@@ -511,7 +511,7 @@ mod restore {
 
         judge(&config, &backup).await.unwrap();
         let old = old_store(&config).await.unwrap();
-        judge_old(&old, &backup, Order::default()).unwrap();
+        judge_old(&old, &backup, &Order::default()).unwrap();
         assert!(!old.is_served(SystemClock.now()));
         let before = names(&dir);
         let look = Look::at(&config, &backup, &SystemClock).await.unwrap();
@@ -526,7 +526,7 @@ mod restore {
         assert_eq!(second.err().unwrap().code, ErrorCode::StoreLeaseHeld);
         let served = dir.open().await;
         assert_eq!(served.err().unwrap().code, ErrorCode::ServerAlreadyRunning);
-        let done = restorer.run(&backup, Order::default(), &SystemClock).await;
+        let done = restorer.run(&backup, &Order::default(), &SystemClock).await;
         let done = done.unwrap();
         assert_eq!(done.ended, look.ended);
         assert!(done.replaced_was_read && done.administrator_left);
@@ -559,7 +559,7 @@ mod restore {
         store.close().await;
         let run = async |config: &config::Store| {
             let restorer = Restorer::begin(config).await.unwrap();
-            restorer.run(&backup, Order::default(), &SystemClock).await
+            restorer.run(&backup, &Order::default(), &SystemClock).await
         };
         let error = run(&config(other.file())).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::RestoreRefused);
@@ -598,12 +598,12 @@ mod restore {
             allocates: true,
             ..Order::default()
         };
-        let run = async |order| {
+        let run = async |order: Order| {
             let restorer = Restorer::begin(&config).await.unwrap();
-            restorer.run(&backup, order, &SystemClock).await
+            restorer.run(&backup, &order, &SystemClock).await
         };
         // Refused, it is as it was.
-        let error = run(allocates).await.unwrap_err();
+        let error = run(allocates.clone()).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::RestoreRefused);
         let log = beside(&dir.file(), "-wal");
         assert_eq!(std::fs::read(&log).unwrap(), b"the log");
@@ -647,7 +647,7 @@ mod restore {
         };
         let run = async || {
             let restorer = Restorer::begin(&config).await.unwrap();
-            restorer.run(&backup, Order::default(), &SystemClock).await
+            restorer.run(&backup, &Order::default(), &SystemClock).await
         };
         // One in the middle of reading, so that the log stays.
         let mut reads = shell().await;
@@ -703,7 +703,7 @@ mod restore {
         let mode = std::fs::Permissions::from_mode(0o400);
         std::fs::set_permissions(dir.file(), mode).unwrap();
         let restorer = Restorer::begin(&config(dir.file())).await.unwrap();
-        let done = restorer.run(&backup, Order::default(), &SystemClock).await;
+        let done = restorer.run(&backup, &Order::default(), &SystemClock).await;
         let done = done.unwrap();
         assert!(done.replaced_was_read);
         assert_eq!(done.set_back.len(), 1, "{:?}", done.set_back);
@@ -754,7 +754,7 @@ mod restore {
         store.close().await;
         std::fs::copy(dir.0.join("other"), backup.snapshot()).unwrap();
         let restorer = Restorer::begin(&config(dir.file())).await.unwrap();
-        let done = restorer.run(&backup, Order::default(), &SystemClock).await;
+        let done = restorer.run(&backup, &Order::default(), &SystemClock).await;
         assert_eq!(done.unwrap_err().code, ErrorCode::BackupInvalid);
         let store = dir.open().await.unwrap();
         assert_eq!(users(&store).await, ["ana"]);
@@ -807,7 +807,7 @@ mod restore {
         assert_eq!(look.ended.sign_in_sessions, 1);
         look.store.close().await;
         let restorer = Restorer::begin(&config).await.unwrap();
-        let done = restorer.run(&backup, Order::default(), &SystemClock).await;
+        let done = restorer.run(&backup, &Order::default(), &SystemClock).await;
         let done = done.unwrap();
         assert_eq!(done.schema_version_from, 3);
         assert_eq!(done.schema_version_to, own_version());

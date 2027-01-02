@@ -1,6 +1,10 @@
 //! From a user to the account that their sessions run as (SIGN-12, SIGN-13,
 //! SIGN-14). The Studio makes no account.
 
+mod elsewhere;
+
+pub use elsewhere::{MappedGroups, source_of};
+
 use crate::sign_in::outcome_of;
 use crate::{Admitted, Broker};
 use openseat_studio_store::Store;
@@ -13,6 +17,7 @@ use openseat_studio_types::id::{RequestId, UserId};
 use openseat_studio_types::identity::{
     IdentitySource, LookupAnswer, PosixIdentity, Resolution, SignInMethod,
 };
+use openseat_studio_types::kubernetes::identity::IdentityMode;
 use openseat_studio_types::launcher::{BackendKind, BoxFuture};
 use openseat_studio_types::time::Clock;
 use openseat_studio_types::{names, nss};
@@ -78,6 +83,7 @@ pub struct Accounts {
     clock: Arc<dyn Clock>,
     lookup: Arc<dyn Lookup>,
     broker: Broker,
+    mapped: Option<Arc<dyn MappedGroups>>,
 }
 
 impl Accounts {
@@ -96,7 +102,16 @@ impl Accounts {
             clock,
             lookup,
             broker,
+            mapped: None,
         }
+    }
+
+    /// With the owner mappings of the clusters. Without them nobody starts
+    /// there whose sign-in gives the uid.
+    #[must_use]
+    pub fn with_mapped_groups(mut self, mapped: Arc<dyn MappedGroups>) -> Self {
+        self.mapped = Some(mapped);
+        self
     }
 
     /// With another broker, for a test.
@@ -133,11 +148,20 @@ impl Accounts {
         backend: &str,
         request_id: RequestId,
     ) -> Result<PosixIdentity> {
+        let chosen = self.config.backends.iter().find(|b| b.name == backend);
+        if let Some(chosen) = chosen.filter(|b| b.identity_mode == IdentityMode::Allocated) {
+            return self.allocated(user, logins, chosen, request_id).await;
+        }
         let (name, mapped) = account_name(&self.config, logins).inspect_err(|error| {
             tracing::warn!(%user, backend, reason = error.code.as_str(), "{NO_ACCOUNT_HELP}");
         })?;
+        if let Some(chosen) = chosen.filter(|b| source_of(b) == IdentitySource::Directory)
+            && let Some(method) = elsewhere::gives_numbers(&self.config, logins)
+        {
+            return self.claimed(user, name, method, chosen, request_id).await;
+        }
         let Resolution { answer, local } = self.lookup.lookup(name.clone()).await?;
-        let identity = match answer {
+        let mut identity = match answer {
             LookupAnswer::Found(identity) => identity,
             LookupAnswer::NotFound => {
                 tracing::warn!(%user, backend, account = name, "the host has no such account; {NO_ACCOUNT_HELP}");
@@ -155,6 +179,9 @@ impl Accounts {
                 error
             }
         })?;
+        if let Some(chosen) = chosen {
+            elsewhere::adapt(&self.config, chosen, &mut identity)?;
+        }
         // The name service does not say that an account of a directory has
         // expired (DL-355). The helper judges those of the host itself.
         if !local && self.is_on_this_host(backend) {
@@ -163,38 +190,55 @@ impl Accounts {
                 tracing::warn!(%user, backend, account = identity.name, reason = error.code.as_str(), "the host does not let this account start a session");
             })?;
         }
+        let source = chosen.map_or(IdentitySource::Host, source_of);
+        self.pin(user, backend, source, &identity, request_id)
+            .await?;
+        Ok(identity)
+    }
+
+    /// Holds an account against the pin of the user, or pins it.
+    async fn pin(
+        &self,
+        user: UserId,
+        backend: &str,
+        source: IdentitySource,
+        identity: &PosixIdentity,
+        request_id: RequestId,
+    ) -> Result<()> {
         let now = self.clock.now();
         let account = identity.account();
         let event = |outcome| {
-            NewAuditEvent::new(AuditKind::IdentityPinned, Actor::user(user), outcome)
-                .about(user)
-                .from_request(request_id, None)
-                .with("backend", backend)
-                .with("uid", account.uid)
-                .with("gid", account.gid)
-                .with("name", account.name.clone())
+            pinned_event(user, backend, source, request_id, outcome).with_account(&account)
         };
         let pin = IdentityPin {
             user_id: user,
             backend: backend.to_owned(),
             account: account.clone(),
-            source: IdentitySource::Host,
+            source,
             pinned_at: now,
         };
         let pinned = self
             .store
             .pin_identity(pin, vec![event(Outcome::Success)], now)
             .await;
-        match pinned {
-            Ok(_) => Ok(identity),
-            Err(error) => {
-                if error.code == ErrorCode::IdentityMappingConflict {
-                    let failed = event(Outcome::Failed).because(error.code.as_str());
-                    self.store.record(vec![failed], now).await?;
-                }
-                Err(error)
-            }
+        self.pinned(pinned, || event(Outcome::Failed)).await?;
+        Ok(())
+    }
+
+    /// The answer of the store to a pin. Another user with the account is an
+    /// event too (SIGN-12, step 4).
+    async fn pinned(
+        &self,
+        answer: Result<IdentityPin>,
+        event: impl FnOnce() -> NewAuditEvent,
+    ) -> Result<IdentityPin> {
+        if let Err(error) = &answer
+            && error.code == ErrorCode::IdentityMappingConflict
+        {
+            let failed = event().because(error.code.as_str());
+            self.store.record(vec![failed], self.clock.now()).await?;
         }
+        answer
     }
 
     /// Clears the pin of a user, so that the next start writes another one.
@@ -270,6 +314,21 @@ impl Accounts {
             }
         }
     }
+}
+
+/// A pin that is written or refused, without its account.
+fn pinned_event(
+    user: UserId,
+    backend: &str,
+    source: IdentitySource,
+    request_id: RequestId,
+    outcome: Outcome,
+) -> NewAuditEvent {
+    NewAuditEvent::new(AuditKind::IdentityPinned, Actor::user(user), outcome)
+        .about(user)
+        .from_request(request_id, None)
+        .with("backend", backend)
+        .with("source", serde_json::to_value(source).unwrap_or_default())
 }
 
 /// For the log alone: the ways to give a person an account.
@@ -376,6 +435,8 @@ pub fn shared_accounts(mapping: &[Mapping]) -> Vec<(&Mapping, &Mapping)> {
 
 #[cfg(test)]
 mod tests {
+    mod elsewhere;
+
     use super::*;
     use crate::{Auth, Browser, By, NewUser, Origin, SignIn};
     use openseat_studio_store::SqliteStore;
@@ -584,6 +645,7 @@ mod tests {
         assert_eq!(events[0].detail["uid"], 1001);
         assert_eq!(events[0].detail["gid"], 1001);
         assert_eq!(events[0].detail["name"], "ana");
+        assert_eq!(events[0].detail["source"], "host");
 
         world.change(|a| {
             a.groups = vec![27, 100, 5000];

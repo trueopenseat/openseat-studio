@@ -41,7 +41,9 @@ pub(crate) use requests::with_decision;
 
 use crate::agents::Agents;
 use crate::catalogue::Catalogue;
-pub(crate) use lease::{Held, Keeper};
+#[cfg(test)]
+pub(crate) use boot_clock::boot_clock;
+pub(crate) use lease::{Held, Keeper, Term};
 use openseat_studio_auth::identity::Accounts;
 use openseat_studio_launch::{Backends, Capabilities};
 use openseat_studio_store::Store;
@@ -49,10 +51,11 @@ use openseat_studio_store::model::{Finding, Page, SessionChange, SessionFilter, 
 use openseat_studio_types::agent::PortListener;
 use openseat_studio_types::api::PolicyWarning;
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
-use openseat_studio_types::config::Config;
+use openseat_studio_types::config::{Backend, Config};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::Handle;
 use openseat_studio_types::id::{InstallationId, SessionEventId, SessionId};
+use openseat_studio_types::launcher::BackendKind;
 use openseat_studio_types::session::{
     EventActor, LifecycleActor, Reason, Session, SessionState, StateReason,
 };
@@ -137,6 +140,8 @@ pub struct Lifecycle {
     running: watch::Sender<bool>,
     /// A write found another holder of the lease.
     lost: Notify,
+    /// How long the lease is good if no renewal follows.
+    term: Arc<Term>,
     /// How the start asks for the lease, and the one that it took, until the
     /// run goes on with them.
     begun: Mutex<Option<(Keeper, Option<Held>)>>,
@@ -214,14 +219,27 @@ fn because(code: Reason, detail: impl Into<String>) -> StateReason {
     }
 }
 
-/// What a person may read of a failure of the backend: the code, and for a
-/// missing protection its name. The message can name things of the host.
+/// What a person may read of a failure of the backend: the code, for a missing
+/// protection its name, and the home claim and the volume that it is about. The message can
+/// name things of the host.
 fn told(error: &Error) -> String {
     if error.code == ErrorCode::LauncherProtectionMissing {
-        format!("{}: {}", error.code, error.message)
-    } else {
-        format!("{}: {}", error.code, error.code.title())
+        return format!("{}: {}", error.code, error.message);
     }
+    let mut text = format!("{}: {}", error.code, error.code.title());
+    // Nothing but the operator can cure this one.
+    let lacking = ErrorCode::KubernetesRoleInsufficient;
+    if error.detail.get("reason").and_then(|r| r.as_str()) == Some(lacking.as_str()) {
+        text = format!("{text} {lacking}: {}", lacking.title());
+    }
+    let named = |key: &str| error.detail.get(key).and_then(|name| name.as_str());
+    if let Some(claim) = named("claim") {
+        text = format!("{text} It is about the claim {claim}.");
+    }
+    if let Some(volume) = named("volume") {
+        text = format!("{text} Its files may still be on the volume {volume}.");
+    }
+    text
 }
 
 /// A change with nothing beside its step.
@@ -267,6 +285,7 @@ impl Lifecycle {
             ending: watch::Sender::new(false),
             running: watch::Sender::new(false),
             lost: Notify::new(),
+            term: Arc::default(),
             begun: Mutex::default(),
             left_running: OnceLock::new(),
             memory: Mutex::default(),
@@ -292,6 +311,11 @@ impl Lifecycle {
     #[must_use]
     pub fn active(&self) -> watch::Receiver<bool> {
         self.active.subscribe()
+    }
+
+    /// Until when the lease is good, for the health listener.
+    pub(crate) fn term(&self) -> Arc<Term> {
+        self.term.clone()
     }
 
     /// Has `tell` called after each committed change that takes a session out
@@ -336,6 +360,17 @@ impl Lifecycle {
             stale: !here || self.now() > due,
             listeners: listeners.clone(),
         })
+    }
+
+    /// The entry of a backend in the configuration.
+    fn entry(&self, backend: &str) -> Option<&Backend> {
+        let all = &self.parts.config.backends;
+        all.iter().find(|b| b.name == backend)
+    }
+
+    fn runs_pods(&self, backend: &str) -> bool {
+        let entry = self.entry(backend);
+        entry.is_some_and(|b| b.kind == BackendKind::Kubernetes)
     }
 
     fn now(&self) -> Timestamp {

@@ -2,35 +2,40 @@
 //! the control stream and the way back after a loss (AGNT-01 to AGNT-05).
 
 use crate::activity;
+use crate::backoff::Backoff;
 use crate::channel::{
     ChannelStream, Inbound, Mux, Role, VERSION, WsByteStream, read_body, read_control,
     websocket_config, write_control,
 };
+use crate::dial::Endpoint;
+use crate::pod::probe;
 use crate::product::{self, CREDENTIAL_FILE};
 use crate::session::{Accepted, Agent, Phase};
-use crate::{bootstrap, files, hooks, processes, ssh, streams};
+use crate::{files, hooks, processes, ssh, streams, terminal};
 use openseat_studio_types::agent::{
-    self, AgentFrame, AgentLogSource, AgentLogStream, Close, Credential, Dial, ExitReport, Hello,
+    self, AgentFrame, AgentLogSource, AgentLogStream, Close, Credential, ExitReport, Hello,
     HookResult, LogReport, MAX_LOG_FRAME, MAX_STREAMS, ReadyReport, SESSION_HOOKS, Seq,
     ServerFrame, SshHostKey, StopOrder, Welcome, close,
 };
+use openseat_studio_types::api::PROBLEM_JSON;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::kubernetes::pod::ACCOUNT_SHELL;
 use openseat_studio_types::launcher::Plan;
-use openseat_studio_types::names::{AGENT_PATH, AGENT_SUBPROTOCOL};
-use openseat_studio_types::secret::{AgentSecretKind, Secret, holds_agent_secret, random};
+use openseat_studio_types::names::AGENT_SUBPROTOCOL;
+use openseat_studio_types::secret::{AgentSecretKind, Secret, holds_agent_secret};
 use openseat_studio_types::time::Timestamp;
 use rustix::process::Signal;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{ReadHalf, WriteHalf};
-use tokio::net::UnixStream;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::time::{Instant, MissedTickBehavior, timeout};
 use tokio_tungstenite::client_async_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::{HeaderValue, header};
+use tokio_tungstenite::tungstenite::http::{HeaderMap, HeaderValue, header};
 use tokio_tungstenite::tungstenite::{self};
 
 /// The longest message that the agent takes. Its own limit, because it hears
@@ -39,13 +44,13 @@ const MAX_INBOUND: usize = 4 * 1024 * 1024;
 /// The longest message that it sends: the smallest value that a server may
 /// be set to.
 const MAX_OUTBOUND: usize = 64 * 1024;
-/// How long the way from the dial to `welcome` may take.
-const CONNECT: Duration = Duration::from_secs(30);
+/// How long the way from the dial to `welcome` may take. In a crowd that
+/// comes back at one moment a handshake waits for its turn, and an attempt
+/// that is given up before that begins at the end of the queue (DL-429).
+const CONNECT: Duration = Duration::from_secs(90);
 /// How long a new launch token is looked for after the first refusal of the
 /// old one (AGNT-02).
 const TOKEN_WAIT: Duration = Duration::from_secs(5 * 60);
-const FIRST_WAIT: Duration = Duration::from_secs(1);
-const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// How long the end of a connection may take.
 const CLOSE: Duration = Duration::from_secs(1);
 
@@ -73,29 +78,28 @@ const fn is_final(code: ErrorCode) -> bool {
 
 /// Connects again and again. It returns when the server refuses the agent
 /// for good, and when the session ends.
-pub(crate) async fn run(agent: Arc<Agent>) {
+pub(crate) async fn run(agent: Arc<Agent>, mut endpoint: Endpoint) {
     let mut held = stored_credential(&agent);
-    let mut token = Some(agent.bootstrap.launch_token.clone());
+    let mut token = agent.bootstrap.launch_token.clone();
     let mut first_refusal: Option<Instant> = None;
-    let mut backoff = FIRST_WAIT;
+    let mut backoff = Backoff::new();
     let mut finished = agent.finished.subscribe();
     loop {
-        let secret = held.clone().or_else(|| token.clone());
-        let end = match secret {
-            Some(secret) => connect(&agent, &secret, &mut held).await,
-            None => LOST,
-        };
-        match end {
+        if held.is_none()
+            && first_refusal.is_some()
+            && let Some(new) = replaced(&agent)
+        {
+            (token, endpoint) = new;
+        }
+        let secret = held.clone().unwrap_or_else(|| token.clone());
+        match connect(&agent, &endpoint, &secret, &mut held).await {
             End::Refused(ErrorCode::AgentLaunchTokenInvalid) if held.is_none() => {
+                // The Studio may have replaced the token.
                 let since = *first_refusal.get_or_insert_with(Instant::now);
                 if since.elapsed() >= TOKEN_WAIT {
                     tracing::error!("The server refuses the launch token of this session.");
                     return;
                 }
-                // The Studio may have replaced the token.
-                token = bootstrap::read(&agent.places.file)
-                    .ok()
-                    .map(|b| b.launch_token.clone());
             }
             End::Refused(code) if is_final(code) => {
                 tracing::error!(code = code.as_str(), "The server refuses this agent.");
@@ -104,30 +108,29 @@ pub(crate) async fn run(agent: Arc<Agent>) {
             End::Refused(code) => {
                 tracing::info!(code = code.as_str(), "The server refused the connection.");
             }
-            End::Lost { good } => {
-                if good {
-                    backoff = FIRST_WAIT;
-                }
-            }
+            End::Lost { good: true } => backoff.reset(),
+            End::Lost { good: false } => {}
         }
         if agent.ending.borrow().is_some() {
             return;
         }
-        let wait = jitter(backoff);
+        let wait = backoff.wait(endpoint.is_remote());
         tracing::info!("The agent connects again in {} ms.", wait.as_millis());
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
             _ = finished.wait_for(|f| *f) => return,
         }
-        backoff = (backoff * 2).min(LONGEST_WAIT);
     }
 }
 
-/// A random time between half of the back-off and all of it, so that the
-/// agents of a server do not come back at one instant.
-fn jitter(backoff: Duration) -> Duration {
-    let part = random::<2>().map_or(u16::MAX, u16::from_le_bytes);
-    backoff / 2 + backoff.mul_f64(f64::from(part) / f64::from(u16::MAX) / 2.0)
+/// The token and the address of the bootstrap file as it is now. One that
+/// cannot be used changes nothing: the next attempt looks again.
+fn replaced(agent: &Agent) -> Option<(Secret, Endpoint)> {
+    let (new, old) = (agent.places.read().ok()?, &agent.bootstrap);
+    let same = (new.session_id, new.generation, &new.handle)
+        == (old.session_id, old.generation, &old.handle);
+    let endpoint = same.then(|| Endpoint::of(&new).ok()).flatten()?;
+    Some((new.launch_token, endpoint))
 }
 
 /// The credential that an agent of this generation left before it was
@@ -150,6 +153,16 @@ fn store_credential(agent: &Agent, credential: &Credential) {
     }
 }
 
+/// Whether an answer is one of the Studio. A controller or a wall between
+/// the agent and the server has pages of its own for the same statuses, and
+/// what it refuses now it may let through a minute later.
+fn is_of_studio(headers: &HeaderMap) -> bool {
+    let kind = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    kind.is_some_and(|k| k.split(';').next().map(str::trim) == Some(PROBLEM_JSON))
+}
+
 /// The meaning of a refusal before the upgrade. One answer serves every
 /// cause, so the status and the secret that was shown say which it is.
 fn refusal(status: u16, secret: &Secret) -> End {
@@ -168,9 +181,24 @@ fn refusal(status: u16, secret: &Secret) -> End {
 }
 
 /// One connection from its dial to its end.
-async fn connect(agent: &Arc<Agent>, secret: &Secret, held: &mut Option<Secret>) -> End {
-    match timeout(CONNECT, open(agent, secret)).await {
-        Ok(Ok(link)) => link.serve(agent, held).await,
+async fn connect(
+    agent: &Arc<Agent>,
+    endpoint: &Endpoint,
+    secret: &Secret,
+    held: &mut Option<Secret>,
+) -> End {
+    let mut finished = agent.finished.subscribe();
+    let opened = tokio::select! {
+        opened = timeout(CONNECT, open(agent, endpoint, secret)) => opened,
+        _ = finished.wait_for(|f| *f) => return LOST,
+    };
+    match opened {
+        Ok(Ok(link)) => {
+            probe::note(&agent.places, true);
+            let end = link.serve(agent, held).await;
+            probe::note(&agent.places, false);
+            end
+        }
         Ok(Err(end)) => end,
         Err(_) => {
             tracing::warn!("The server did not answer in {} s.", CONNECT.as_secs());
@@ -188,19 +216,22 @@ struct Link {
     welcome: Box<Welcome>,
 }
 
-async fn open(agent: &Agent, secret: &Secret) -> std::result::Result<Link, End> {
+async fn open(
+    agent: &Agent,
+    endpoint: &Endpoint,
+    secret: &Secret,
+) -> std::result::Result<Link, End> {
     let lost = |what: &str, error: &dyn std::fmt::Display| {
         tracing::warn!("{what}: {error}.");
         LOST
     };
-    let Some(Dial::Socket(path)) = agent.bootstrap.dial() else {
-        // No backend of this release gives a URL.
-        return Err(lost("The agent cannot dial", &"the address is no socket"));
-    };
-    let io = UnixStream::connect(&path)
+    let io = endpoint
+        .connect()
         .await
         .map_err(|e| lost("The server cannot be reached", &e))?;
-    let mut request = format!("ws://localhost{AGENT_PATH}")
+    let mut request = endpoint
+        .request
+        .clone()
         .into_client_request()
         .map_err(|e| lost("The agent cannot dial", &e))?;
     let mut bearer = HeaderValue::try_from(format!("Bearer {}", secret.expose()))
@@ -216,7 +247,12 @@ async fn open(agent: &Agent, secret: &Secret) -> std::result::Result<Link, End> 
     let socket = match client_async_with_config(request, io, config).await {
         Ok((socket, _)) => WsByteStream::new(socket, MAX_OUTBOUND),
         Err(tungstenite::Error::Http(answer)) => {
-            return Err(refusal(answer.status().as_u16(), secret));
+            let status = answer.status().as_u16();
+            if endpoint.is_remote() && !is_of_studio(answer.headers()) {
+                let what = format!("the status {status}");
+                return Err(lost("Something else than the Studio answered", &what));
+            }
+            return Err(refusal(status, secret));
         }
         Err(error) => return Err(lost("The dial failed", &error)),
     };
@@ -433,9 +469,16 @@ async fn read(
     }
 }
 
+/// Puts the shell of the person where the plan has the sign for it.
+fn name_shell(command: &mut [String], env: &mut BTreeMap<String, String>, shell: &str) {
+    for text in command.iter_mut().chain(env.values_mut()) {
+        *text = text.replace(ACCOUNT_SHELL, shell);
+    }
+}
+
 /// Starts the product of the first plan. A later one is not followed, so
 /// that a product is never started twice.
-fn take_on(agent: &Arc<Agent>, plan: Plan) -> Result<()> {
+fn take_on(agent: &Arc<Agent>, mut plan: Plan) -> Result<()> {
     if agent.accepted.get().is_some() || agent.ending.borrow().is_some() {
         tracing::warn!("A further plan was ignored.");
         return Ok(());
@@ -445,6 +488,8 @@ fn take_on(agent: &Arc<Agent>, plan: Plan) -> Result<()> {
     if texts.any(|t| holds_agent_secret(t)) {
         return Err(agent::protocol_error("the plan holds an agent secret"));
     }
+    let shell = terminal::login_shell();
+    name_shell(&mut plan.command, &mut plan.env, &shell.to_string_lossy());
     let accepted = Accepted {
         plan,
         injection: OnceLock::new(),
@@ -608,11 +653,20 @@ async fn send(
 mod tests {
     use super::*;
 
+    /// KUBE-03: the program gets the shell of the account in the pod, and no
+    /// other text of the plan changes.
     #[test]
-    fn a_wait_is_between_half_of_the_backoff_and_all_of_it() {
-        for _ in 0..200 {
-            let wait = jitter(FIRST_WAIT);
-            assert!(wait >= FIRST_WAIT / 2 && wait <= FIRST_WAIT, "{wait:?}");
+    fn the_shell_of_the_account_takes_its_place_in_the_plan() {
+        let texts = |shell: &str| {
+            let command = ["tmux", "/bin/sh", shell, "-l"].map(str::to_owned);
+            let env = [("SUDO_ASKPASS", "/x"), ("SHELL", shell)];
+            let env = env.map(|(k, v)| (k.to_owned(), v.to_owned()));
+            (command.to_vec(), BTreeMap::from(env))
+        };
+        for shell in ["/bin/bash", "/bin/sh"] {
+            let (mut command, mut env) = texts(ACCOUNT_SHELL);
+            name_shell(&mut command, &mut env, shell);
+            assert_eq!((command, env), texts(shell));
         }
     }
 

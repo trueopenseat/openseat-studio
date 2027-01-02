@@ -25,6 +25,7 @@ const AHEAD: &[&str] = &[
     "restore.apply",
     "upgrade.prepare",
     "telemetry.status",
+    "backend.record_network_evidence",
 ];
 
 /// An HTTP method.

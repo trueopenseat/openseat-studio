@@ -922,14 +922,18 @@ async fn three_connections_are_enough() {
     store.close().await;
 }
 
-/// How many connections the store has, as the database counts them.
+/// How many connections the store has, as the database counts them. A worker
+/// of the database that cleans up is none.
 async fn connections(dir: &Dir) -> i64 {
     let mut admin = Connection::connect(&dir.server).await.unwrap();
-    let count = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname = $1")
-        .bind(&dir.name)
-        .fetch_one(&mut admin)
-        .await
-        .unwrap();
+    let count = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity
+         WHERE datname = $1 AND backend_type = 'client backend'",
+    )
+    .bind(&dir.name)
+    .fetch_one(&mut admin)
+    .await
+    .unwrap();
     admin.close().await.unwrap();
     count
 }
@@ -1247,7 +1251,7 @@ mod restore {
         while done.is_none() && !waiting.is_finished() && Instant::now() < end {
             let restorer = begin(&config).await.unwrap();
             done = restorer
-                .run(&backup, Order::default(), &SystemClock)
+                .run(&backup, &Order::default(), &SystemClock)
                 .await
                 .ok();
         }
@@ -1282,7 +1286,7 @@ mod restore {
         let restorer = begin(&config).await.unwrap();
         let second = begin(&config).await;
         assert_eq!(second.err().unwrap().code, ErrorCode::StoreLeaseHeld);
-        let done = restorer.run(&backup, Order::default(), &SystemClock).await;
+        let done = restorer.run(&backup, &Order::default(), &SystemClock).await;
         let done = done.unwrap();
         assert!(done.replaced_was_read);
         let new = dir.open().await.unwrap();
@@ -1304,7 +1308,7 @@ mod restore {
         let served = dir.connect().await;
         assert!(take(&served).await.is_some());
         let restorer = begin(&config).await.unwrap();
-        let error = restorer.run(&backup, Order::default(), &SystemClock).await;
+        let error = restorer.run(&backup, &Order::default(), &SystemClock).await;
         assert_eq!(error.unwrap_err().code, ErrorCode::StoreLeaseHeld);
         assert_eq!(schemas(&served).await.len(), 2);
         served.close().await;
@@ -1333,7 +1337,7 @@ mod restore {
         );
         let mut cut = begin(&config).await.unwrap();
         let old = cut
-            .set_aside(&marker, &kept, &backup, Order::default())
+            .set_aside(&marker, &kept, &backup, &Order::default())
             .await
             .unwrap();
         assert!(matches!(old, Old::Readable(_)));
@@ -1445,7 +1449,7 @@ mod restore {
             "openseat_studio_before_restore_20270101t000000z",
         );
         let mut cut = begin(&config).await.unwrap();
-        cut.set_aside(marker, kept, &backup, Order::default())
+        cut.set_aside(marker, kept, &backup, &Order::default())
             .await
             .unwrap();
         let dump = std::fs::File::open(backup.snapshot()).unwrap();
@@ -1505,7 +1509,7 @@ mod restore {
                     .unwrap();
             }
             let restorer = begin(&config).await.unwrap();
-            let done = restorer.run(backup, Order::default(), &SystemClock).await;
+            let done = restorer.run(backup, &Order::default(), &SystemClock).await;
             assert_eq!(done.unwrap_err().code, ErrorCode::BackupInvalid);
             assert_eq!(schemas(&store).await, left);
             if !left.is_empty() {
@@ -1540,7 +1544,7 @@ mod restore {
         assert_eq!(backup.manifest.store_kind, StoreKind::Sqlite);
         judge(&config, &backup).await.unwrap();
         let restorer = begin(&config).await.unwrap();
-        let done = restorer.run(&backup, Order::default(), &SystemClock).await;
+        let done = restorer.run(&backup, &Order::default(), &SystemClock).await;
         assert!(done.unwrap().kept.is_none());
         let store = dir.connect().await;
         assert_eq!(schemas(&store).await, ["openseat_studio"]);
@@ -1594,7 +1598,7 @@ mod restore {
             .await;
         source.close().await;
         let restorer = begin(&config).await.unwrap();
-        let error = restorer.run(&backup, Order::default(), &SystemClock).await;
+        let error = restorer.run(&backup, &Order::default(), &SystemClock).await;
         assert_eq!(error.unwrap_err().code, ErrorCode::StoreUnavailable);
         let store = dir.connect().await;
         assert!(schemas(&store).await.is_empty());

@@ -17,6 +17,7 @@ use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::handle::{Handle, ObjectName};
 use openseat_studio_types::id::{InstallationId, RequestId, SessionId, UserId};
 use openseat_studio_types::identity::PosixIdentity;
+use openseat_studio_types::kubernetes::identity::IdentityMode;
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::AgentSecretKind;
 use openseat_studio_types::time::Timestamp;
@@ -71,6 +72,21 @@ pub trait Subject: Send + Sync {
     }
     /// The accounts A and B of the attempts. Both have a home.
     fn accounts(&self) -> [PosixIdentity; 2];
+    /// The users of A and B for one case. A backend can keep a home by its
+    /// user and not by the account, so its subject remembers them.
+    fn owners(&self) -> [UserId; 2] {
+        [UserId::new(), UserId::new()]
+    }
+    /// The limits of an ordinary session. Without any, where the backend
+    /// takes that.
+    fn profile(&self) -> ResourceProfile {
+        ResourceProfile {
+            name: "none".into(),
+            cpu: None,
+            memory: None,
+            processes: None,
+        }
+    }
     /// The time of the host.
     fn now(&self) -> Timestamp;
     /// The cases that this host cannot run, each with the reason. The report
@@ -254,6 +270,7 @@ struct Run<'a> {
     launcher: Arc<dyn DynLauncher>,
     a: PosixIdentity,
     b: PosixIdentity,
+    owners: [UserId; 2],
 }
 
 impl<'a> Run<'a> {
@@ -266,11 +283,22 @@ impl<'a> Run<'a> {
             launcher: subject.launcher(installation),
             a,
             b,
+            owners: subject.owners(),
         }
     }
 
     fn request(&self) -> Outcome<LaunchRequest> {
-        request(self.subject, self.installation).step("a request")
+        let mut request = request(self.subject, self.installation).step("a request")?;
+        request.owner = self.owners[0];
+        Ok(request)
+    }
+
+    /// Prepares the home of A or B, as the server does before each start.
+    async fn prepare(&self, account: usize) -> Result<crate::HomeReady> {
+        let identity = [&self.a, &self.b][account].clone();
+        self.launcher
+            .prepare_home(self.owners[account], identity, HomeSpec::User, deadline())
+            .await
     }
 
     fn material(request: &LaunchRequest) -> Outcome<BootstrapMaterial> {
@@ -278,6 +306,7 @@ impl<'a> Run<'a> {
     }
 
     async fn start(&self, request: &LaunchRequest) -> Outcome<ObjectRef> {
+        self.prepare(0).await.step("prepare_home")?;
         let object = self
             .launcher
             .start(request.clone(), Self::material(request)?, deadline())
@@ -459,6 +488,7 @@ impl<'a> Run<'a> {
         };
         // Material may come before there is an object.
         deliver(&request).await?;
+        self.prepare(0).await.step("prepare_home")?;
         let (one, two) = tokio::join!(start(&request), start(&request));
         let (one, two) = (one?.1.step("start")?, two?.1.step("start beside it")?);
         expect(one == two, "two starts at once gave two objects")?;
@@ -685,11 +715,7 @@ impl<'a> Run<'a> {
     }
 
     async fn delete_keeps_home(&self) -> Outcome {
-        let ready = self
-            .launcher
-            .prepare_home(UserId::new(), self.a.clone(), HomeSpec::User, deadline())
-            .await
-            .step("prepare_home")?;
+        let ready = self.prepare(0).await.step("prepare_home")?;
         expect(ready.path == self.a.home, "the home is another directory")?;
         let request = self.request()?;
         let file = format!("conformance-{}", request.handle);
@@ -702,11 +728,7 @@ impl<'a> Run<'a> {
         self.delete(&object).await?;
         self.has(&self.a, &file, Some(true), "after a removal")
             .await?;
-        let again = self
-            .launcher
-            .prepare_home(UserId::new(), self.a.clone(), HomeSpec::User, deadline())
-            .await
-            .step("prepare_home again")?;
+        let again = self.prepare(0).await.step("prepare_home again")?;
         expect(
             again.created_by == crate::HomeCreator::Existing,
             "a home that exists was made",
@@ -975,27 +997,28 @@ impl<'a> Run<'a> {
     }
 
     async fn remove_home_scope(&self) -> Outcome {
-        for account in [&self.a, &self.b] {
-            self.launcher
-                .prepare_home(UserId::new(), account.clone(), HomeSpec::User, deadline())
-                .await
-                .step("prepare_home")?;
+        for (at, account) in [&self.a, &self.b].into_iter().enumerate() {
+            self.prepare(at).await.step("prepare_home")?;
             self.subject
                 .write_home(account, "conformance-home")
                 .await
                 .step("the file in the home")?;
         }
-        let authority = |account: &PosixIdentity| {
+        let authority = |account: &PosixIdentity, owner: UserId| {
             HomeRemovalAuthority::for_deleted_user(
                 account,
-                UserId::new(),
+                owner,
                 RequestId::new(),
                 self.subject.now(),
             )
         };
         let forged = self
             .launcher
-            .remove_home(self.a.clone(), authority(&self.b), deadline())
+            .remove_home(
+                self.a.clone(),
+                authority(&self.b, self.owners[1]),
+                deadline(),
+            )
             .await;
         refused(
             forged,
@@ -1010,7 +1033,11 @@ impl<'a> Run<'a> {
         )
         .await?;
         self.launcher
-            .remove_home(self.a.clone(), authority(&self.a), deadline())
+            .remove_home(
+                self.a.clone(),
+                authority(&self.a, self.owners[0]),
+                deadline(),
+            )
             .await
             .step("remove_home")?;
         self.has(&self.a, "conformance-home", None, "after its removal")
@@ -1022,11 +1049,8 @@ impl<'a> Run<'a> {
             "after the removal of another",
         )
         .await?;
-        self.launcher
-            .prepare_home(UserId::new(), self.a.clone(), HomeSpec::User, deadline())
-            .await
-            .step("prepare_home after the removal")
-            .map(drop)
+        let ready = self.prepare(0).await;
+        ready.step("prepare_home after the removal").map(drop)
     }
 
     async fn report_honest(&self) -> Outcome {
@@ -1158,12 +1182,7 @@ pub fn request(subject: &dyn Subject, installation: InstallationId) -> Result<La
             session_host: format!("{handle}.studio.example.com"),
             start_hooks: Vec::new(),
         },
-        profile: ResourceProfile {
-            name: "none".into(),
-            cpu: None,
-            memory: None,
-            processes: None,
-        },
+        profile: subject.profile(),
         home: HomeSpec::User,
         labels: Labels {
             installation_id: installation,
@@ -1232,7 +1251,9 @@ pub fn test_backend(name: &str, kind: BackendKind) -> Backend {
         start_timeout: None,
         canary_users: None,
         canary_evidence_max_age: None,
+        identity_mode: IdentityMode::Directory,
         external: None,
+        kubernetes: None,
     }
 }
 

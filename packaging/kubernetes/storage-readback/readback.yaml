@@ -1,0 +1,27 @@
+# With it "check" says how the class of the homes keeps them, and a cleanup
+# sees that a volume is really gone. It holds for the whole cluster and changes
+# nothing.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: openseat-studio-storage-readback
+rules:
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: openseat-studio-storage-readback
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: openseat-studio-storage-readback
+subjects:
+  - kind: ServiceAccount
+    name: openseat-studio-control
+    namespace: openseat-studio

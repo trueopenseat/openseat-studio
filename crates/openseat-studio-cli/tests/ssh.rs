@@ -674,7 +674,8 @@ async fn the_programs_of_openssh_reach_the_session() {
         std::net::TcpStream::connect(("127.0.0.1", free)).is_ok()
     })
     .await;
-    assert!(get(free).await.contains("200 OK"));
+    let answer = get(free).await;
+    assert!(answer.contains("200 OK"), "{answer:?}");
     assert_eq!(get(outside).await, "");
     let refused = world.events("ssh.refused", 1).await;
     assert_eq!(refused[0].detail["channel"], "direct-tcpip");

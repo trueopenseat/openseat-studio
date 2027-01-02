@@ -1,17 +1,18 @@
 //! What agents say (parts 20 and 23).
 
 use super::hooks::Before;
+use super::worker::ended;
 use super::{Lifecycle, SYSTEM, because, by, change, plain};
 use crate::agents::{Events, Greeting};
 use futures_util::future::join_all;
-use openseat_studio_store::model::Step;
+use openseat_studio_store::model::{SessionObject, Step};
 use openseat_studio_types::agent::{AgentFrame, AgentLogStream, ExitReason, ExitReport};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::hooks::HookProgress;
 use openseat_studio_types::id::SessionId;
 use openseat_studio_types::launcher::{BoxFuture, ObjectStatus, Plan};
 use openseat_studio_types::session::{
-    LifecycleActor, Reason, Session, SessionState, Transition, is_starting_step,
+    LifecycleActor, Reason, Session, SessionState, StateReason, Transition, is_starting_step,
 };
 
 /// How many objects of a backend are asked for at one time.
@@ -104,6 +105,7 @@ impl Lifecycle {
         let returned = row.as_ref().and_then(|r| r.extension.scripted.as_ref());
         let mut plan = self.parts.catalogue.plan(
             &session.spec.session_type,
+            &session.spec.backend,
             &name,
             identity,
             &host,
@@ -227,20 +229,34 @@ impl Lifecycle {
             let Some(session) = session.filter(|s| s.generation == generation) else {
                 return Ok(());
             };
-            let transition = match session.state {
+            let row = self.parts.store.object(id, generation).await?;
+            let agent = by(LifecycleActor::Agent);
+            let own = because(reason, detail);
+            let (transition, reason, actor) = match session.state {
                 SessionState::Starting => {
-                    if let Some(row) = self.parts.store.object(id, generation).await? {
-                        self.copy_log(&session, &row).await;
+                    if let Some(row) = &row {
+                        self.copy_log(&session, row).await;
                     }
                     self.log_note(&session, detail.to_owned()).await;
-                    Transition::T5
+                    (Transition::T5, own, agent)
                 }
-                SessionState::Running if reason == Reason::ProductExited => Transition::T10,
+                SessionState::Running if reason == Reason::ProductExited => {
+                    // The agent ends its product well where the cluster ends
+                    // the pod, so what it reports is not the cause.
+                    let why = match &row {
+                        Some(row) => self.ended_by_cluster(row).await,
+                        None => None,
+                    };
+                    match why {
+                        Some(why) => (Transition::T10, taken(&why), by(LifecycleActor::Launcher)),
+                        None => (Transition::T10, own, agent),
+                    }
+                }
                 // It was asked to end, or the end is known.
                 _ => return Ok(()),
             };
-            let step = Step::Transition(transition, because(reason, detail));
-            let ended = change(&session, step, by(LifecycleActor::Agent));
+            let step = Step::Transition(transition, reason);
+            let ended = change(&session, step, actor);
             if self.write(&session, ended, vec![]).await?.is_some() {
                 self.close_log(id, generation);
                 return Ok(());
@@ -303,6 +319,19 @@ impl Lifecycle {
         now >= from.plus(self.parts.config.agent.reconnect_grace.std())
     }
 
+    /// Why an object that ran has ended.
+    pub(super) async fn end_of(
+        &self,
+        row: &SessionObject,
+        code: Option<i32>,
+        signal: Option<i32>,
+    ) -> StateReason {
+        match self.ended_by_cluster(row).await {
+            Some(why) => taken(&why),
+            None => because(Reason::ObjectExited, ended(code, signal)),
+        }
+    }
+
     async fn judge_unheard(&self, session: &Session) -> Result<()> {
         let row = self
             .parts
@@ -316,7 +345,7 @@ impl Lifecycle {
             }
             Ok(ObjectStatus::Exited { code, signal, .. }) => (
                 Transition::T10,
-                because(Reason::ObjectExited, super::worker::ended(code, signal)),
+                self.end_of(&row, code, signal).await,
                 by(LifecycleActor::Launcher),
             ),
             Ok(ObjectStatus::Absent | ObjectStatus::Unknown { .. }) | Err(_) => return Ok(()),
@@ -335,6 +364,15 @@ impl Lifecycle {
         }
         Ok(())
     }
+}
+
+/// The end of a session that the cluster ended.
+fn taken(why: &str) -> StateReason {
+    let sentence = Reason::ObjectExited.sentence();
+    because(
+        Reason::ObjectExited,
+        format!("{sentence} This is why: {why}"),
+    )
 }
 
 impl Events for Lifecycle {

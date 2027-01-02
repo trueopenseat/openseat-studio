@@ -1,0 +1,54 @@
+# The packages whose files are in the image of the server. Nothing adds what
+# they depend on, so the list is whole. The build stops where a library is
+# missing.
+
+# The system: names of directories, the C library.
+base-files
+gcc-14-base
+libc6
+libgcc-s1
+
+# What the server reads (the package of the server depends on them too).
+ca-certificates
+publicsuffix
+
+# sh, install and tar. The manifests copy the secrets of the server with the
+# first two, because a Secret in a volume is open to a group, and the keys are
+# saved with the third. The scripts of an operator need a shell too.
+coreutils
+dash
+libacl1
+libattr1
+libgmp10
+libpcre2-8-0
+libselinux1
+tar
+
+# pg_dump and pg_restore of every version that the store can be on, with the
+# libraries of libpq.
+libcom-err2
+libffi8
+libgnutls30t64
+libgssapi-krb5-2
+libhogweed6t64
+libidn2-0
+libk5crypto3
+libkeyutils1
+libkrb5-3
+libkrb5support0
+libldap2
+liblz4-1
+libnettle8t64
+libp11-kit0
+libpq5
+libsasl2-2
+libssl3t64
+libtasn1-6
+libunistring5
+libzstd1
+postgresql-client-15
+postgresql-client-16
+postgresql-client-17
+postgresql-client-18
+postgresql-client-19
+zlib1g

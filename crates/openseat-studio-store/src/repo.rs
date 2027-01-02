@@ -11,6 +11,8 @@ use openseat_studio_types::id::{
     PortGrantId, SessionId, SignInSessionId, UserId,
 };
 use openseat_studio_types::identity::SignInMethod;
+use openseat_studio_types::kubernetes::evidence::NetworkEvidence;
+use openseat_studio_types::kubernetes::homes::KeptHome;
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::{ApiTokenId, SecretHash};
 use openseat_studio_types::session::{Session, SessionEvent, SessionState};
@@ -149,7 +151,7 @@ repository! {
         fn rehash_password(identity: LoginIdentityId, old: String, new: String) -> ();
         /// Removes a user and writes the tombstone, with everything that
         /// DATA-05 puts into the same transaction.
-        fn delete_user(user: UserId, actor: Actor, grace: std::time::Duration, by: Option<Proof>, events: Events, now: Timestamp) -> DeletedUser;
+        fn delete_user(user: UserId, actor: Actor, grace: Grace, by: Option<Proof>, events: Events, now: Timestamp) -> DeletedUser;
         /// The tombstone of a deleted user.
         fn deleted_user(id: UserId) -> Option<DeletedUser>;
     }
@@ -164,6 +166,10 @@ repository! {
         /// Who has the uid or the name of an account by a pin, and the
         /// sessions that have not ended and run as it or belong to `user`.
         fn account_use(user: UserId, uid: u32, name: String) -> AccountUse;
+        /// Notes something in the open entry of a user on a backend. For a
+        /// claim it makes the entry where the deletion made none. One that is
+        /// closed is `storage.cleanup_refused`.
+        fn mark_home_cleanup(user: UserId, backend: String, mark: CleanupMark, events: Events, now: Timestamp) -> ();
         /// Closes the entry of a user on a backend. One that is not open is
         /// `storage.cleanup_refused`.
         fn close_home_cleanup(user: UserId, backend: String, events: Events, now: Timestamp) -> ();
@@ -197,6 +203,9 @@ repository! {
         fn end_sign_ins(user: UserId, reason: String, by: Option<Proof>, events: Events, now: Timestamp) -> u32;
         /// The live sessions of a user, the newest first.
         fn sign_ins(user: UserId, now: Timestamp, page: Page<SignInSessionId>) -> Vec<SignInSession>;
+        /// What the newest sign-in of a user by a method proposed, also where
+        /// that sign-in has ended. `None` where the store has none any more.
+        fn proposed_ids(user: UserId, method: SignInMethod) -> Option<ProposedIds>;
         /// Computes the stored end of every session that has not ended again,
         /// for limits that may have changed.
         fn recompute_sign_in_ends(idle: std::time::Duration, max: std::time::Duration) -> ();
@@ -271,9 +280,25 @@ repository! {
         /// than the pinned one is `identity.changed`; an account of
         /// another user is `identity.mapping_conflict`.
         fn pin_identity(pin: IdentityPin, events: Events, now: Timestamp) -> IdentityPin;
+        /// Gives the pin of a user on a backend of allocated ids. Without one
+        /// it pins the uid that the user has from another such backend, or
+        /// else the next one that nobody ever had, and adds the account to
+        /// the events. The range with none left is
+        /// `identity.allocation_exhausted`, a pin of another kind
+        /// `identity.changed`, a name of another user
+        /// `identity.mapping_conflict`, and a user who is gone
+        /// `access.denied`.
+        fn allocate_identity(want: Allocation, events: Events, now: Timestamp) -> IdentityPin;
         /// Removes a pin. `false` where there was none. `by` is judged again,
-        /// and is none for a command of the server host.
+        /// and is none for a command of the server host. The user has no
+        /// allocated uid any more where the pin held one.
+        /// It goes with what is known of a home claim there.
         fn clear_pin(user: UserId, backend: String, by: Option<Proof>, events: Events, now: Timestamp) -> bool;
+        /// The home claim that the user of a pin got on a cluster, as it was
+        /// seen last. None where there never was one.
+        fn kept_home(user: UserId, backend: String) -> Option<KeptHome>;
+        /// Keeps what is known of it. Without a pin nothing is kept.
+        fn keep_home(user: UserId, backend: String, home: KeptHome) -> ();
     }
 
     /// Sessions, their objects and their history. Every write stands under
@@ -281,7 +306,8 @@ repository! {
     trait Sessions {
         /// Adds a session with its first object row and its first event
         /// (T1). The cap of the owner is counted in the same transaction and
-        /// is `session.limit_reached`. A kept answer that stands already for
+        /// is `session.limit_reached`, as is another session of theirs on a
+        /// backend where they may have one alone. A kept answer that stands already for
         /// its key is `request.idempotency_conflict`: another request with the
         /// key came first.
         fn create_session(new: NewSession, events: Events, now: Timestamp) -> ();
@@ -386,6 +412,14 @@ repository! {
         fn standing_grants() -> Vec<StandingGrant>;
     }
 
+    /// The network tests that the operator recorded (KINS-04).
+    trait NetworkTests {
+        /// The newest test of a backend.
+        fn network_evidence(backend: String) -> Option<NetworkEvidence>;
+        /// Keeps a test in the place of the one before it.
+        fn record_network_evidence(backend: String, evidence: NetworkEvidence, events: Events, now: Timestamp) -> ();
+    }
+
     /// Kept answers to creates.
     trait Idempotency {
         /// The answer of a key that has not expired.
@@ -410,6 +444,7 @@ pub trait Store:
     + AgentCredentials
     + ContentCookies
     + Sharing
+    + NetworkTests
     + Idempotency
 {
 }
@@ -427,6 +462,7 @@ impl<
         + AgentCredentials
         + ContentCookies
         + Sharing
+        + NetworkTests
         + Idempotency,
 > Store for T
 {

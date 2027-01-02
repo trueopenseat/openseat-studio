@@ -12,6 +12,7 @@ use openseat_studio_types::id::SessionId;
 use openseat_studio_types::launcher::ListScope;
 use openseat_studio_types::session::{Intent, Reason};
 use openseat_studio_types::time::{Clock, Timestamp};
+use openseat_studio_types::units;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -205,6 +206,18 @@ pub(super) fn describe(
             None,
             format!("The record is {state} and no object exists."),
         ),
+        Class::GarbageCollect if found.is_late() => (
+            "remove",
+            None,
+            Some(units::Duration::secs(0)),
+            "The session failed while it was being stopped.".to_owned(),
+        ),
+        Class::Orphan if found.is_late() => (
+            "remove",
+            None,
+            Some(units::Duration::secs(0)),
+            "A start made the object after its session had ended.".to_owned(),
+        ),
         Class::GarbageCollect => (
             "remove",
             None,
@@ -233,7 +246,7 @@ pub(super) fn describe(
             (_, Some(true)) => " The grace has passed.",
             _ => " The grace has not passed.",
         };
-        why += if found.class == Class::Orphan && !config.remove_orphans {
+        why += if found.class == Class::Orphan && !config.remove_orphans && !found.is_late() {
             " The action is report."
         } else {
             " It also needs two complete listings, the last one in the run that acts."

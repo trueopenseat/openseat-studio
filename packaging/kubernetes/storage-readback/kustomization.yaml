@@ -1,0 +1,4 @@
+# The Studio may look at the storage of the cluster. Nothing needs it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [readback.yaml]

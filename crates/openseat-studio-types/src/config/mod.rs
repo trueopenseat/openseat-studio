@@ -7,19 +7,23 @@
 
 mod extend;
 mod keys;
+mod kubernetes;
 mod ldap;
 mod reader;
 mod sign_in;
 
 use crate::catalogue::{Limits, Preset, Principal, ResourceProfile};
+use crate::endpoint::{AgentUrl, read_trust_anchor};
 use crate::error::{Error, ErrorCode};
 use crate::hooks::Hooks;
+use crate::kubernetes::identity::IdentityMode;
 use crate::launcher::{BackendKind, ContainerMode};
 use crate::names;
 use crate::policy::Policy;
 use crate::session_type::{is_defined, is_type_name};
 use crate::sharing::{Ceiling, Sharing};
 use crate::units::{Duration, Size};
+pub use kubernetes::{Homes, Kubernetes};
 pub use ldap::{Ldap, LdapMode, LdapSearch, MAX_LDAP_SUBJECT, Protection, USERNAME};
 use reader::Document;
 pub use sign_in::{Auth, External, Mapping, NameFrom, Oidc, OidcMode, ProxyHeader};
@@ -196,8 +200,12 @@ pub struct Backend {
     /// The two canary accounts, both or none.
     pub canary_users: Option<(String, String)>,
     pub canary_evidence_max_age: Option<Duration>,
+    /// Where the ids of its sessions come from.
+    pub identity_mode: IdentityMode,
     /// The program of a backend of the kind `external`.
     pub external: Option<Program>,
+    /// The keys of a backend of the kind `kubernetes`.
+    pub kubernetes: Option<Kubernetes>,
 }
 
 /// The program of an external backend.
@@ -207,6 +215,8 @@ pub struct Program {
     pub executable: PathBuf,
     /// Its arguments, as they were written.
     pub args: Vec<String>,
+    /// Whether its agents dial `agent.url` and not the socket.
+    pub agent_by_url: bool,
 }
 
 impl Backend {
@@ -253,11 +263,25 @@ pub struct Identity {
     pub mapping: Vec<Mapping>,
 }
 
+/// Where an agent dials that does not run on this host, and what it trusts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    /// `agent.url`.
+    pub url: AgentUrl,
+    /// `agent.trust_anchor`.
+    pub trust_anchor_file: PathBuf,
+    /// The certificates of that file. [`Config::load`] reads them, and
+    /// [`Config::parse`] opens no file and leaves this empty.
+    pub trust_anchor: String,
+}
+
 /// `[agent]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct Agent {
     pub unix_socket: PathBuf,
+    /// Set wherever a backend needs it.
+    pub endpoint: Option<Endpoint>,
     pub connect_timeout: Duration,
     pub launch_token_ttl: Duration,
     pub reconnect_grace: Duration,
@@ -359,12 +383,8 @@ pub(crate) const PUBLIC_GALLERIES: [&str; 4] = [
     "visualstudio.microsoft.com",
 ];
 
-const BACKEND_KINDS: [(&str, u8); 4] = [
-    ("systemd", 1),
-    ("container", 3),
-    ("kubernetes", 4),
-    ("external", 6),
-];
+/// Where a pod finds the name of its own namespace.
+const OWN_NAMESPACE: &str = "/var/run/secrets/kubernetes.io/serviceaccount/namespace";
 
 impl Config {
     /// Reads a file. Every error names the file or a key and never a secret.
@@ -377,7 +397,46 @@ impl Config {
             );
             vec![Error::new(ErrorCode::ConfigFileUnreadable, what)]
         })?;
-        Self::parse(&text)
+        let mut config = Self::parse(&text)?;
+        if let Some(endpoint) = &mut config.agent.endpoint {
+            endpoint.trust_anchor =
+                read_trust_anchor(&endpoint.trust_anchor_file).map_err(|e| vec![e])?;
+        }
+        if let Ok(own) = std::fs::read_to_string(OWN_NAMESPACE) {
+            config
+                .check_own_namespace(own.trim())
+                .map_err(|e| vec![e])?;
+        }
+        Ok(config)
+    }
+
+    /// Refuses a backend whose sessions would stand in the namespace of the
+    /// Studio itself (KINS-01). A backend with a kubeconfig may mean another
+    /// cluster, and is judged as if it did not.
+    pub fn check_own_namespace(&self, own: &str) -> crate::Result<()> {
+        for (n, backend) in (1..).zip(&self.backends) {
+            let kube = backend.kubernetes.as_ref();
+            if kube.is_some_and(|k| k.session_namespace == own) {
+                let key = format!("backends[{n}].session_namespace");
+                let what = format!(
+                    "{key} is the namespace of the Studio itself; sessions need one of their own"
+                );
+                return Err(Error::new(ErrorCode::ConfigBadValue, what).with("key", key));
+            }
+        }
+        Ok(())
+    }
+
+    /// Where the agents of a backend dial, and the certificates that they
+    /// trust there, which are none for the socket.
+    #[must_use]
+    pub fn agent_address(&self, backend: &Backend) -> (String, String) {
+        let by_url = backend.kubernetes.is_some()
+            || backend.external.as_ref().is_some_and(|p| p.agent_by_url);
+        match self.agent.endpoint.as_ref().filter(|_| by_url) {
+            Some(there) => (there.url.as_str().to_owned(), there.trust_anchor.clone()),
+            None => (self.agent.unix_socket.display().to_string(), String::new()),
+        }
     }
 
     /// Reads the text of a file.
@@ -509,7 +568,12 @@ impl Config {
             .url_file
             .iter()
             .map(|file| ("store.url_file", file.as_path()));
+        let kube = self.backends.iter().filter_map(|b| {
+            let file = b.kubernetes.as_ref()?.kubeconfig_file.as_deref()?;
+            Some(("backends[].kubeconfig_file", file))
+        });
         server
+            .chain(kube)
             .chain(store)
             .chain(content)
             .chain(auth)
@@ -535,6 +599,16 @@ impl Config {
         }
         if self.server.allow_insecure_cookies {
             out.push("server.allow_insecure_cookies is true: cookies are set over plain HTTP, for development only");
+        }
+        let kube = || self.backends.iter().filter_map(|b| b.kubernetes.as_ref());
+        if kube().any(|k| k.skip_tls_verify) {
+            out.push("backends[].allow_insecure_skip_tls_verify is true: the certificate of the Kubernetes API is not checked, for development only");
+        }
+        if kube().any(|k| k.unverified_network_policy) {
+            out.push("backends[].allow_insecure_unverified_network_policy is true: sessions start in a cluster that was not shown to keep them apart");
+        }
+        if kube().any(Kubernetes::may_reach_the_cluster) {
+            out.push("backends[].egress_destinations has a default route and backends[].cluster_cidrs is empty: where pods, services, nodes or the API have public addresses, sessions reach them");
         }
         if self.auth.ldap.as_ref().is_some_and(|l| l.allow_insecure) {
             out.push("auth.ldap.allow_insecure_ldap is true: passwords may cross the network to the directory as clear text, for development only");
@@ -645,7 +719,39 @@ fn store(d: &mut Document<'_>) -> Store {
 /// The keys of a backend that only the kind `external` has, and those that it
 /// has not: its program has accounts of its own for its attempts.
 const EXTERNAL: [&str; 3] = ["executable", "agent_carrier", "external_args"];
+/// Every key of a backend that came with it is for the kind `kubernetes`, and
+/// `identity_mode` for `external` too.
+const KUBERNETES_STAGE: u8 = 4;
 const CANARY: [&str; 3] = ["canary_user_a", "canary_user_b", "canary_evidence_max_age"];
+
+/// Whether its sessions run on this host, as accounts of it.
+const fn is_of_host(kind: BackendKind) -> bool {
+    matches!(kind, BackendKind::Systemd | BackendKind::Container)
+}
+
+/// Reports every key of an entry that belongs to another kind of backend.
+fn foreign_keys(d: &mut Document<'_>, entry: &str, kind: BackendKind) {
+    const CONTAINER: [&str; 2] = ["runtime", "container_mode"];
+    let mut foreign: Vec<&str> = Vec::new();
+    for (keys, is_own) in [
+        (&EXTERNAL[..], kind == BackendKind::External),
+        (&CANARY, is_of_host(kind)),
+        (&CONTAINER, kind == BackendKind::Container),
+    ] {
+        foreign.extend(keys.iter().filter(|_| !is_own));
+    }
+    let mut paths: Vec<_> = foreign.iter().map(|key| format!("{entry}.{key}")).collect();
+    paths.retain(|path| d.is_set(path));
+    if kind != BackendKind::Kubernetes {
+        paths.extend(d.keys_of_stage("backends[]", entry, KUBERNETES_STAGE));
+    }
+    if kind == BackendKind::External {
+        paths.retain(|path| !path.ends_with(".identity_mode"));
+    }
+    for path in paths {
+        d.unknown_on_kind(&path, kind.as_str());
+    }
+}
 
 /// The backend of a file that names none.
 const ONLY_BACKEND: &str = "host";
@@ -663,11 +769,14 @@ fn backends(d: &mut Document<'_>) -> Vec<Backend> {
             start_timeout: None,
             canary_users: None,
             canary_evidence_max_age: None,
+            identity_mode: IdentityMode::Directory,
             external: None,
+            kubernetes: None,
         }];
     }
     let mut seen = HashSet::new();
     let mut out: Vec<Backend> = Vec::new();
+    let mut needs_url = false;
     for n in 1..=count {
         let entry = format!("backends[{n}]");
         let at = |key: &str| format!("{entry}.{key}");
@@ -689,33 +798,17 @@ fn backends(d: &mut Document<'_>) -> Vec<Backend> {
             }
         }
         let kind = d.text(&at("kind"));
-        let containers = kind == BackendKind::Container.as_str();
-        let is_external = kind == BackendKind::External.as_str();
-        match BACKEND_KINDS.iter().find(|(word, _)| *word == kind) {
-            Some((_, 1 | 3 | 6)) => {
-                for path in d.later_keys_of("backends[]", &entry) {
-                    d.unknown_on_kind(&path, &kind);
-                }
-                let others = if is_external { CANARY } else { EXTERNAL };
-                let of_containers: &[&str] = if containers {
-                    &[]
-                } else {
-                    &["runtime", "container_mode"]
-                };
-                for path in others.iter().chain(of_containers) {
-                    let path = at(path);
-                    if d.is_set(&path) {
-                        d.unknown_on_kind(&path, &kind);
-                    }
-                }
-            }
-            Some((_, stage)) => d.later(&at("kind"), *stage),
+        let known = BackendKind::from_word(&kind);
+        match known {
+            Some(known) => foreign_keys(d, &entry, known),
             None if kind.is_empty() => {}
             None => d.wrong(
                 &at("kind"),
                 "has to be one of \"systemd\", \"container\", \"kubernetes\", \"external\"",
             ),
         }
+        // Without a known kind the file is refused, whatever stands here.
+        let known = known.unwrap_or(BackendKind::Systemd);
         let allow_roles = d.texts(&at("allow_roles"));
         if allow_roles
             .iter()
@@ -726,11 +819,8 @@ fn backends(d: &mut Document<'_>) -> Vec<Backend> {
                 "takes \"administrator\" and \"user\" only",
             );
         }
-        let (a, b) = (
-            d.opt_text(&at("canary_user_a")),
-            d.opt_text(&at("canary_user_b")),
-        );
-        let canary_users = match (a, b) {
+        let canary = |key| d.opt_text(&at(key)).filter(|_| is_of_host(known));
+        let canary_users = match (canary("canary_user_a"), canary("canary_user_b")) {
             (Some(a), Some(b)) if a == b => {
                 d.wrong(
                     &at("canary_user_b"),
@@ -749,31 +839,26 @@ fn backends(d: &mut Document<'_>) -> Vec<Backend> {
             }
             (None, None) => None,
         };
-        let external = is_external.then(|| {
+        let external = (known == BackendKind::External).then(|| {
             if !d.is_set(&at("executable")) {
                 d.refuse(ErrorCode::ConfigMissingKey, &at("executable"), "is missing");
-            }
-            if d.text(&at("agent_carrier")) == "url" && !d.is_set("agent.url") {
-                d.refuse(
-                    ErrorCode::ConfigMissingKey,
-                    "agent.url",
-                    "is missing: the agents of a backend with agent_carrier = \"url\" dial it",
-                );
             }
             Program {
                 executable: d.path(&at("executable")),
                 args: d.texts(&at("external_args")),
+                agent_by_url: d.text(&at("agent_carrier")) == "url",
             }
         });
+        let kubernetes = (known == BackendKind::Kubernetes).then(|| kubernetes::read(d, &entry));
+        if external.as_ref().is_some_and(|p| p.agent_by_url) || kubernetes.is_some() {
+            needs_url = true;
+        }
+        // Only a cluster gives ids of its own unless it is told not to.
+        let allocated = d.text(&at("identity_mode")) == IdentityMode::Allocated.as_str()
+            && (kubernetes.is_some() || (external.is_some() && d.is_set(&at("identity_mode"))));
         out.push(Backend {
             name,
-            kind: if containers {
-                BackendKind::Container
-            } else if is_external {
-                BackendKind::External
-            } else {
-                BackendKind::Systemd
-            },
+            kind: known,
             default: d.flag(&at("default")),
             allow_users: d.texts(&at("allow_users")),
             allow_groups: d.texts(&at("allow_groups")),
@@ -781,9 +866,23 @@ fn backends(d: &mut Document<'_>) -> Vec<Backend> {
             start_timeout: d.opt_span(&at("start_timeout")),
             canary_users,
             canary_evidence_max_age: d.opt_span(&at("canary_evidence_max_age")),
+            identity_mode: if allocated {
+                IdentityMode::Allocated
+            } else {
+                IdentityMode::Directory
+            },
             external,
+            kubernetes,
         });
     }
+    if needs_url && !d.is_set("agent.url") {
+        d.refuse(
+            ErrorCode::ConfigMissingKey,
+            "agent.url",
+            "is missing: the agents of a backend of the kind kubernetes, and of one with agent_carrier = \"url\", dial it",
+        );
+    }
+    kubernetes::one_namespace_each(d, &out);
     if out.iter().filter(|b| b.default).count() != 1 {
         d.refuse(
             ErrorCode::ConfigDefaultBackend,
@@ -889,8 +988,21 @@ fn identity(d: &mut Document<'_>) -> Identity {
 }
 
 fn agent(d: &mut Document<'_>) -> Agent {
+    if d.is_set("agent.url") && !d.is_set("agent.trust_anchor") {
+        d.refuse(
+            ErrorCode::ConfigMissingKey,
+            "agent.trust_anchor",
+            "is missing: it names the file with the certificates that an agent trusts at agent.url",
+        );
+    }
+    let endpoint = d.opt_text("agent.url").and_then(|t| AgentUrl::parse(&t));
     let agent = Agent {
         unix_socket: d.path("agent.unix_socket"),
+        endpoint: endpoint.map(|url| Endpoint {
+            url,
+            trust_anchor_file: d.path("agent.trust_anchor"),
+            trust_anchor: String::new(),
+        }),
         connect_timeout: d.span("agent.connect_timeout"),
         launch_token_ttl: d.span("agent.launch_token_ttl"),
         reconnect_grace: d.span("agent.reconnect_grace"),
@@ -934,13 +1046,16 @@ fn lifecycle(d: &mut Document<'_>) -> Lifecycle {
         tombstone_retention: d.span("lifecycle.tombstone_retention"),
         lease_ttl: d.span("lifecycle.lease_ttl"),
     };
-    // An external backend gets the grace as it is.
+    // Another backend gets the grace as it is.
     let count = d.count("backends");
-    let is_external = |n| d.text(&format!("backends[{n}].kind")) == "external";
-    if (count == 0 || !(1..=count).all(is_external)) && lifecycle.stop_grace.millis() > 30_000 {
+    let is_far = |n| {
+        let kind = d.text(&format!("backends[{n}].kind"));
+        ["external", "kubernetes"].contains(&kind.as_str())
+    };
+    if (count == 0 || !(1..=count).all(is_far)) && lifecycle.stop_grace.millis() > 30_000 {
         d.wrong(
             "lifecycle.stop_grace",
-            "is at most \"30s\" with a backend of the kind systemd",
+            "is at most \"30s\" with a backend of the kind systemd or container",
         );
     }
     for (path, limit) in [

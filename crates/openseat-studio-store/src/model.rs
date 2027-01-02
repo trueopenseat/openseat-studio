@@ -23,7 +23,8 @@ use openseat_studio_types::sharing::{Audience, Member};
 use openseat_studio_types::{Handle, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::time::Duration;
 
 /// A part of a list: at most `limit` entries after the one that `after`
 /// names. The order is the list's own.
@@ -226,6 +227,48 @@ pub struct HomeCleanup {
     /// Its name, which is erased with the name of the user.
     #[serde(default)]
     pub name: Option<String>,
+    /// The home was removed, and the entry is open for what else the user has
+    /// there.
+    #[serde(default)]
+    pub home_is_gone: bool,
+}
+
+/// What a cleanup notes in an entry that stays open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CleanupMark {
+    /// A home claim is about to be removed.
+    Claim {
+        /// The volume behind it, which nothing else names afterwards.
+        volume: Option<String>,
+        /// The end of the grace period, for a backend without an entry.
+        deadline: Timestamp,
+    },
+    /// The home of the account was removed.
+    HomeGone,
+}
+
+/// How long the storage of a deleted user stays.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Grace {
+    /// Where the backend has no period of its own.
+    pub usual: Duration,
+    /// By the names of the backends.
+    pub of: BTreeMap<String, Duration>,
+}
+
+impl Grace {
+    /// The period of a backend.
+    #[must_use]
+    pub fn on(&self, backend: &str) -> Duration {
+        self.of.get(backend).copied().unwrap_or(self.usual)
+    }
+}
+
+impl From<Duration> for Grace {
+    fn from(usual: Duration) -> Self {
+        let of = BTreeMap::new();
+        Self { usual, of }
+    }
 }
 
 /// The last session of a deleted user on a backend.
@@ -295,6 +338,14 @@ pub enum SignedInWith {
         proposed_uid: Option<u32>,
         proposed_gid: Option<u32>,
     },
+}
+
+/// The numbers that the method of a sign-in proposed for the host account.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct ProposedIds {
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
 }
 
 /// What became of a new token.
@@ -433,6 +484,19 @@ pub struct IdentityPin {
     pub pinned_at: Timestamp,
 }
 
+/// What a start wants on a backend where the Studio gives the ids (SIGN-12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Allocation {
+    /// Who starts.
+    pub user_id: UserId,
+    /// The backend.
+    pub backend: String,
+    /// The account name. Without one it is `u` and the uid.
+    pub name: Option<String>,
+    /// The first and the last uid that may be given.
+    pub range: (u32, u32),
+}
+
 /// The object row of one generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -475,6 +539,8 @@ pub struct NewSession {
     pub event: SessionEvent,
     /// The most sessions of the owner. `None` is no limit.
     pub cap: Option<u32>,
+    /// Whether the owner may have no other session on this backend.
+    pub alone: bool,
     /// The answer to keep for the idempotency key of the request.
     pub kept: Option<KeptAnswer>,
     /// Who asks. Where their sign-in or token has ended, nothing is written
@@ -495,6 +561,8 @@ pub struct ObjectChange {
     /// With T15 only: as [`Extension::scripted`].
     pub scripted: Option<Returned>,
     pub start_hooks: Option<Vec<StartHook>>,
+    /// With T15 only: as [`NewSession::alone`].
+    pub alone: bool,
     /// The first that is recorded stays.
     pub stop_hooks_started_at: Option<Timestamp>,
 }

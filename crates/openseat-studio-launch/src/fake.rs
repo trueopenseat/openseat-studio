@@ -500,6 +500,7 @@ impl Launcher for FakeLauncher {
         let arguments = json!({
             "object_name": object, "launch_token": "redacted", "session_id": material.session_id,
             "generation": material.generation, "server_address": material.server_address,
+            "trust_anchor": material.trust_anchor,
         });
         self.call("agent_bootstrap", arguments, |s| {
             if s.objects.get(&object).is_some_and(|o| !self.mine(o)) {

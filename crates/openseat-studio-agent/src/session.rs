@@ -5,10 +5,12 @@
 //! its state into it, and the connection of the moment tells the server.
 
 use crate::bootstrap::Places;
+use crate::dial::Endpoint;
 use crate::holders::Holders;
 use crate::hooks::Hooks;
 use crate::http::Injection;
 use crate::logs::Ring;
+use crate::pod::probe;
 use crate::processes::{Children, end_all, signal_of};
 use crate::ssh::{HostKey, MAX_FILES};
 use crate::streams::Traffic;
@@ -178,6 +180,7 @@ pub async fn run(start: Start) -> Result<u8> {
         lines,
         mut stops,
     } = start;
+    let endpoint = Endpoint::of(&bootstrap)?;
     openseat_shim::sweep::become_reaper();
     let runtime_dir = places
         .runtime_dir
@@ -214,7 +217,8 @@ pub async fn run(start: Start) -> Result<u8> {
         }
     });
 
-    let mut link = tokio::spawn(link::run(Arc::clone(&agent)));
+    probe::note(&agent.places, false);
+    let mut link = tokio::spawn(link::run(Arc::clone(&agent), endpoint));
     let mut ending = agent.ending.subscribe();
     let mut status = 0;
     let mut link_ended = false;

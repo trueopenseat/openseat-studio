@@ -1,0 +1,14 @@
+# Only the replica that serves is ready, so this name always leads to it. The
+# agents of the sessions dial it, and the ingress controller sends browsers.
+apiVersion: v1
+kind: Service
+metadata:
+  name: openseat-studio
+  namespace: openseat-studio
+spec:
+  selector:
+    app.kubernetes.io/name: openseat-studio
+  ports:
+    - name: https
+      port: 8490
+      targetPort: https

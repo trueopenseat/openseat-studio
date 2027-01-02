@@ -194,6 +194,21 @@ pub fn confirm(what: &str, names: &[&str], yes: bool) -> Result<()> {
     agrees(&line, names)
 }
 
+/// Asks for one line. `option` gives the same without a question.
+#[cfg(feature = "server")]
+pub fn ask(question: &str, option: &str) -> Result<String> {
+    if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        return Err(Failure::usage(format!(
+            "there is nobody to ask here; give {option}"
+        )));
+    }
+    eprint!("{question}: ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    Ok(line.trim().to_owned())
+}
+
 fn agrees(answer: &str, names: &[&str]) -> Result<()> {
     if names.contains(&answer.trim()) {
         Ok(())

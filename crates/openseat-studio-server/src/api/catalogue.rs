@@ -194,12 +194,12 @@ async fn session_type(app: &App, name: &str) -> Result<SessionTypeStatus> {
                 }
                 // What an image holds is known when a person has it.
                 let has_product = match b.kind {
-                    BackendKind::Container => {
+                    BackendKind::Container | BackendKind::Kubernetes => {
                         definition.is_some() && app.catalogue.is_served(name, &b.backend)
                     }
                     // What there is with an external backend, only it knows.
                     BackendKind::External => definition.is_some(),
-                    _ => installed,
+                    BackendKind::Systemd => installed,
                 };
                 SessionTypeOnBackend {
                     backend: b.backend,
@@ -304,6 +304,16 @@ mod tests {
     }
 
     async fn app(dir: &std::path::Path, host: &FakeHost) -> App {
+        let app = app_of(dir, host, |_| ()).await;
+        app.catalogue.assume_installed();
+        app
+    }
+
+    async fn app_of(
+        dir: &std::path::Path,
+        host: &FakeHost,
+        change: impl FnOnce(&mut Config),
+    ) -> App {
         let config = Config::parse(
             r#"
 [server]
@@ -325,7 +335,9 @@ session_types = ["terminal"]
 resource_profiles = ["small"]
 "#,
         );
-        let config = Arc::new(config.unwrap());
+        let mut config = config.unwrap();
+        change(&mut config);
+        let config = Arc::new(config);
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let wait = Duration::from_secs(5);
         let file = dir.join("studio.db");
@@ -339,9 +351,33 @@ resource_profiles = ["small"]
         let mut backends = Backends::default();
         let launcher = host.launcher("local", InstallationId::new());
         backends.insert("local", Arc::new(launcher));
-        let app = App::new(config, store, clock, accounts, backends);
-        app.catalogue.assume_installed();
-        app
+        App::new(config, store, clock, accounts, backends)
+    }
+
+    /// A pod runs what its image holds. The server has no product beside it,
+    /// and can itself be a pod.
+    #[tokio::test]
+    async fn a_type_in_an_image_is_there_without_the_products_of_this_host() {
+        let host = FakeHost::new(Arc::new(FakeClock::at(SystemClock.now())));
+        let image = format!("registry.example/ide@sha256:{}", "1".repeat(64));
+        for kind in [BackendKind::Container, BackendKind::Kubernetes] {
+            let name = format!("studio-catalogue-{}", RequestId::new());
+            let dir = std::env::temp_dir().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let app = app_of(&dir, &host, |config| {
+                config.backends[0].kind = kind;
+                config.presets[0].base.clone_from(&image);
+            });
+            let app = app.await;
+            // The one preset offers a terminal and no code-server.
+            for (name, is_there) in [("terminal", true), ("code-server", false)] {
+                let status = ask(&app, "session_type.status", name, true, Scope::Admin);
+                let status = status.await.unwrap();
+                let found = &status["backends"][0]["available"];
+                assert_eq!(found, is_there, "{kind:?} {name}");
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     async fn ask(

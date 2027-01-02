@@ -1,0 +1,769 @@
+{
+  "admitted": {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "annotations": {
+        "container.apparmor.security.beta.kubernetes.io/init-pod": "localhost/studio",
+        "container.apparmor.security.beta.kubernetes.io/install-agent": "localhost/studio",
+        "container.apparmor.security.beta.kubernetes.io/session": "localhost/studio",
+        "studio.openseat.eu/start-mark": "2784b5d9e5f4d2c8d9614cc3fef02cc9"
+      },
+      "creationTimestamp": "2027-01-02T01:26:48Z",
+      "generation": 1,
+      "labels": {
+        "studio.openseat.eu/generation": "1",
+        "studio.openseat.eu/installation-id": "01a2d401-a9b6-7211-b329-3a06a6b75edf",
+        "studio.openseat.eu/managed-by": "openseat-studio",
+        "studio.openseat.eu/owner": "01a2d401-a9b6-7211-b329-3a08ce5b4766",
+        "studio.openseat.eu/session-id": "01a2d401-a9b6-7211-b329-3a071004e809"
+      },
+      "name": "s-wpztgixiamaaglon-g1",
+      "namespace": "sessions",
+      "uid": "83a490ef-f4c1-4220-bd26-7c280cdfac16"
+    },
+    "spec": {
+      "automountServiceAccountToken": false,
+      "containers": [
+        {
+          "command": [
+            "/usr/lib/openseat-studio/openseat-studio-agent",
+            "run",
+            "--bootstrap-from-secret",
+            "--max-processes",
+            "100"
+          ],
+          "env": [
+            {
+              "name": "HOME",
+              "value": "/home/openseat-studio/home"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_HOME",
+              "value": "/home/openseat-studio/home"
+            },
+            {
+              "name": "USER",
+              "value": "someone"
+            },
+            {
+              "name": "LOGNAME",
+              "value": "someone"
+            },
+            {
+              "name": "LANG",
+              "value": "C.UTF-8"
+            },
+            {
+              "name": "XDG_RUNTIME_DIR",
+              "value": "/run/openseat-studio/s/wpztgixiamaaglon-g1/xdg"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_RUNTIME_DIR",
+              "value": "/run/openseat-studio/s/wpztgixiamaaglon-g1"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_AGENT_BOOTSTRAP",
+              "value": "/run/openseat-studio-bootstrap/bootstrap.json"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_SESSION_ID",
+              "value": "01a2d401-a9b6-7211-b329-3a071004e809"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_GENERATION",
+              "value": "1"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_LOCAL_STATE",
+              "value": "/home/openseat-studio/state"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_HOME_VOLUME",
+              "value": "/home/openseat-studio"
+            }
+          ],
+          "image": "registry.example.com/base@sha256:abababababababababababababababababababababababababababababababab",
+          "imagePullPolicy": "IfNotPresent",
+          "name": "session",
+          "readinessProbe": {
+            "exec": {
+              "command": [
+                "/usr/lib/openseat-studio/openseat-studio-agent",
+                "probe",
+                "readiness"
+              ]
+            },
+            "failureThreshold": 3,
+            "periodSeconds": 10,
+            "successThreshold": 1,
+            "timeoutSeconds": 5
+          },
+          "resources": {
+            "limits": {
+              "cpu": "1",
+              "ephemeral-storage": "10Gi",
+              "memory": "1073741824"
+            },
+            "requests": {
+              "cpu": "1",
+              "ephemeral-storage": "10Gi",
+              "memory": "1073741824"
+            }
+          },
+          "securityContext": {
+            "allowPrivilegeEscalation": false,
+            "appArmorProfile": {
+              "localhostProfile": "studio",
+              "type": "Localhost"
+            },
+            "capabilities": {
+              "drop": [
+                "ALL"
+              ]
+            },
+            "privileged": false,
+            "readOnlyRootFilesystem": true,
+            "runAsGroup": 200001,
+            "runAsNonRoot": true,
+            "runAsUser": 200001,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "startupProbe": {
+            "exec": {
+              "command": [
+                "/usr/lib/openseat-studio/openseat-studio-agent",
+                "probe",
+                "startup"
+              ]
+            },
+            "failureThreshold": 60,
+            "periodSeconds": 2,
+            "successThreshold": 1,
+            "timeoutSeconds": 5
+          },
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File",
+          "volumeMounts": [
+            {
+              "mountPath": "/usr/lib/openseat-studio",
+              "name": "agent",
+              "readOnly": true
+            },
+            {
+              "mountPath": "/run/openseat-studio",
+              "name": "run"
+            },
+            {
+              "mountPath": "/tmp",
+              "name": "tmp"
+            },
+            {
+              "mountPath": "/home/openseat-studio",
+              "name": "home"
+            },
+            {
+              "mountPath": "/run/openseat-studio-bootstrap",
+              "name": "bootstrap",
+              "readOnly": true
+            },
+            {
+              "mountPath": "/etc/passwd",
+              "name": "identity",
+              "readOnly": true,
+              "subPath": "passwd"
+            },
+            {
+              "mountPath": "/etc/group",
+              "name": "identity",
+              "readOnly": true,
+              "subPath": "group"
+            }
+          ]
+        }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "enableServiceLinks": false,
+      "imagePullSecrets": [
+        {
+          "name": "registry"
+        }
+      ],
+      "initContainers": [
+        {
+          "command": [
+            "/openseat-studio-agent",
+            "install",
+            "/usr/lib/openseat-studio"
+          ],
+          "image": "registry.example.com/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "imagePullPolicy": "IfNotPresent",
+          "name": "install-agent",
+          "resources": {
+            "limits": {
+              "cpu": "1",
+              "ephemeral-storage": "10Gi",
+              "memory": "1073741824"
+            },
+            "requests": {
+              "cpu": "1",
+              "ephemeral-storage": "10Gi",
+              "memory": "1073741824"
+            }
+          },
+          "securityContext": {
+            "allowPrivilegeEscalation": false,
+            "appArmorProfile": {
+              "localhostProfile": "studio",
+              "type": "Localhost"
+            },
+            "capabilities": {
+              "drop": [
+                "ALL"
+              ]
+            },
+            "privileged": false,
+            "readOnlyRootFilesystem": true,
+            "runAsGroup": 200001,
+            "runAsNonRoot": true,
+            "runAsUser": 200001,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File",
+          "volumeMounts": [
+            {
+              "mountPath": "/usr/lib/openseat-studio",
+              "name": "agent"
+            }
+          ]
+        },
+        {
+          "command": [
+            "/usr/lib/openseat-studio/openseat-studio-agent",
+            "init-pod",
+            "--identity-mode",
+            "allocated",
+            "--uid",
+            "200001",
+            "--gid",
+            "200001",
+            "--groups",
+            "",
+            "--name",
+            "someone"
+          ],
+          "env": [
+            {
+              "name": "OPENSEAT_STUDIO_RUNTIME_DIR",
+              "value": "/run/openseat-studio/s/wpztgixiamaaglon-g1"
+            }
+          ],
+          "image": "registry.example.com/base@sha256:abababababababababababababababababababababababababababababababab",
+          "imagePullPolicy": "IfNotPresent",
+          "name": "init-pod",
+          "resources": {
+            "limits": {
+              "cpu": "1",
+              "ephemeral-storage": "10Gi",
+              "memory": "1073741824"
+            },
+            "requests": {
+              "cpu": "1",
+              "ephemeral-storage": "10Gi",
+              "memory": "1073741824"
+            }
+          },
+          "securityContext": {
+            "allowPrivilegeEscalation": false,
+            "appArmorProfile": {
+              "localhostProfile": "studio",
+              "type": "Localhost"
+            },
+            "capabilities": {
+              "drop": [
+                "ALL"
+              ]
+            },
+            "privileged": false,
+            "readOnlyRootFilesystem": true,
+            "runAsGroup": 200001,
+            "runAsNonRoot": true,
+            "runAsUser": 200001,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File",
+          "volumeMounts": [
+            {
+              "mountPath": "/usr/lib/openseat-studio",
+              "name": "agent",
+              "readOnly": true
+            },
+            {
+              "mountPath": "/run/openseat-studio-identity",
+              "name": "identity"
+            },
+            {
+              "mountPath": "/run/openseat-studio",
+              "name": "run"
+            },
+            {
+              "mountPath": "/home/openseat-studio",
+              "name": "home"
+            }
+          ]
+        }
+      ],
+      "preemptionPolicy": "PreemptLowerPriority",
+      "priority": 0,
+      "restartPolicy": "Never",
+      "schedulerName": "default-scheduler",
+      "securityContext": {
+        "appArmorProfile": {
+          "localhostProfile": "studio",
+          "type": "Localhost"
+        },
+        "fsGroup": 200001,
+        "fsGroupChangePolicy": "OnRootMismatch",
+        "runAsGroup": 200001,
+        "runAsNonRoot": true,
+        "runAsUser": 200001,
+        "seccompProfile": {
+          "type": "RuntimeDefault"
+        }
+      },
+      "serviceAccount": "openseat-studio-session-account",
+      "serviceAccountName": "openseat-studio-session-account",
+      "terminationGracePeriodSeconds": 15,
+      "tolerations": [
+        {
+          "effect": "NoExecute",
+          "key": "node.kubernetes.io/not-ready",
+          "operator": "Exists",
+          "tolerationSeconds": 300
+        },
+        {
+          "effect": "NoExecute",
+          "key": "node.kubernetes.io/unreachable",
+          "operator": "Exists",
+          "tolerationSeconds": 300
+        }
+      ],
+      "volumes": [
+        {
+          "emptyDir": {
+            "sizeLimit": "128Mi"
+          },
+          "name": "agent"
+        },
+        {
+          "emptyDir": {
+            "sizeLimit": "16Mi"
+          },
+          "name": "identity"
+        },
+        {
+          "emptyDir": {
+            "medium": "Memory",
+            "sizeLimit": "16Mi"
+          },
+          "name": "run"
+        },
+        {
+          "emptyDir": {
+            "sizeLimit": "10Gi"
+          },
+          "name": "tmp"
+        },
+        {
+          "name": "home",
+          "persistentVolumeClaim": {
+            "claimName": "openseat-studio-home-01a2d401a9b67211b3293a08ce5b4766"
+          }
+        },
+        {
+          "name": "bootstrap",
+          "secret": {
+            "defaultMode": 292,
+            "secretName": "s-wpztgixiamaaglon-g1-bootstrap"
+          }
+        }
+      ]
+    },
+    "status": {
+      "phase": "Pending",
+      "qosClass": "Guaranteed"
+    }
+  },
+  "sent": {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "annotations": {
+        "studio.openseat.eu/start-mark": "2784b5d9e5f4d2c8d9614cc3fef02cc9"
+      },
+      "labels": {
+        "studio.openseat.eu/generation": "1",
+        "studio.openseat.eu/installation-id": "01a2d401-a9b6-7211-b329-3a06a6b75edf",
+        "studio.openseat.eu/managed-by": "openseat-studio",
+        "studio.openseat.eu/owner": "01a2d401-a9b6-7211-b329-3a08ce5b4766",
+        "studio.openseat.eu/session-id": "01a2d401-a9b6-7211-b329-3a071004e809"
+      },
+      "name": "s-wpztgixiamaaglon-g1",
+      "namespace": "sessions"
+    },
+    "spec": {
+      "automountServiceAccountToken": false,
+      "containers": [
+        {
+          "command": [
+            "/usr/lib/openseat-studio/openseat-studio-agent",
+            "run",
+            "--bootstrap-from-secret",
+            "--max-processes",
+            "100"
+          ],
+          "env": [
+            {
+              "name": "HOME",
+              "value": "/home/openseat-studio/home"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_HOME",
+              "value": "/home/openseat-studio/home"
+            },
+            {
+              "name": "USER",
+              "value": "someone"
+            },
+            {
+              "name": "LOGNAME",
+              "value": "someone"
+            },
+            {
+              "name": "LANG",
+              "value": "C.UTF-8"
+            },
+            {
+              "name": "XDG_RUNTIME_DIR",
+              "value": "/run/openseat-studio/s/wpztgixiamaaglon-g1/xdg"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_RUNTIME_DIR",
+              "value": "/run/openseat-studio/s/wpztgixiamaaglon-g1"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_AGENT_BOOTSTRAP",
+              "value": "/run/openseat-studio-bootstrap/bootstrap.json"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_SESSION_ID",
+              "value": "01a2d401-a9b6-7211-b329-3a071004e809"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_GENERATION",
+              "value": "1"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_LOCAL_STATE",
+              "value": "/home/openseat-studio/state"
+            },
+            {
+              "name": "OPENSEAT_STUDIO_HOME_VOLUME",
+              "value": "/home/openseat-studio"
+            }
+          ],
+          "image": "registry.example.com/base@sha256:abababababababababababababababababababababababababababababababab",
+          "imagePullPolicy": "IfNotPresent",
+          "name": "session",
+          "readinessProbe": {
+            "exec": {
+              "command": [
+                "/usr/lib/openseat-studio/openseat-studio-agent",
+                "probe",
+                "readiness"
+              ]
+            },
+            "failureThreshold": 3,
+            "periodSeconds": 10,
+            "timeoutSeconds": 5
+          },
+          "resources": {
+            "limits": {
+              "cpu": "1",
+              "ephemeral-storage": "10Gi",
+              "memory": "1073741824"
+            },
+            "requests": {
+              "cpu": "1",
+              "ephemeral-storage": "10Gi",
+              "memory": "1073741824"
+            }
+          },
+          "securityContext": {
+            "allowPrivilegeEscalation": false,
+            "appArmorProfile": {
+              "localhostProfile": "studio",
+              "type": "Localhost"
+            },
+            "capabilities": {
+              "drop": [
+                "ALL"
+              ]
+            },
+            "privileged": false,
+            "readOnlyRootFilesystem": true,
+            "runAsGroup": 200001,
+            "runAsNonRoot": true,
+            "runAsUser": 200001,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "startupProbe": {
+            "exec": {
+              "command": [
+                "/usr/lib/openseat-studio/openseat-studio-agent",
+                "probe",
+                "startup"
+              ]
+            },
+            "failureThreshold": 60,
+            "periodSeconds": 2,
+            "timeoutSeconds": 5
+          },
+          "volumeMounts": [
+            {
+              "mountPath": "/usr/lib/openseat-studio",
+              "name": "agent",
+              "readOnly": true
+            },
+            {
+              "mountPath": "/run/openseat-studio",
+              "name": "run"
+            },
+            {
+              "mountPath": "/tmp",
+              "name": "tmp"
+            },
+            {
+              "mountPath": "/home/openseat-studio",
+              "name": "home"
+            },
+            {
+              "mountPath": "/run/openseat-studio-bootstrap",
+              "name": "bootstrap",
+              "readOnly": true
+            },
+            {
+              "mountPath": "/etc/passwd",
+              "name": "identity",
+              "readOnly": true,
+              "subPath": "passwd"
+            },
+            {
+              "mountPath": "/etc/group",
+              "name": "identity",
+              "readOnly": true,
+              "subPath": "group"
+            }
+          ]
+        }
+      ],
+      "enableServiceLinks": false,
+      "hostIPC": false,
+      "hostNetwork": false,
+      "hostPID": false,
+      "initContainers": [
+        {
+          "command": [
+            "/openseat-studio-agent",
+            "install",
+            "/usr/lib/openseat-studio"
+          ],
+          "image": "registry.example.com/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "imagePullPolicy": "IfNotPresent",
+          "name": "install-agent",
+          "resources": {
+            "limits": {
+              "cpu": "1",
+              "ephemeral-storage": "10Gi",
+              "memory": "1073741824"
+            },
+            "requests": {
+              "cpu": "1",
+              "ephemeral-storage": "10Gi",
+              "memory": "1073741824"
+            }
+          },
+          "securityContext": {
+            "allowPrivilegeEscalation": false,
+            "appArmorProfile": {
+              "localhostProfile": "studio",
+              "type": "Localhost"
+            },
+            "capabilities": {
+              "drop": [
+                "ALL"
+              ]
+            },
+            "privileged": false,
+            "readOnlyRootFilesystem": true,
+            "runAsGroup": 200001,
+            "runAsNonRoot": true,
+            "runAsUser": 200001,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumeMounts": [
+            {
+              "mountPath": "/usr/lib/openseat-studio",
+              "name": "agent"
+            }
+          ]
+        },
+        {
+          "command": [
+            "/usr/lib/openseat-studio/openseat-studio-agent",
+            "init-pod",
+            "--identity-mode",
+            "allocated",
+            "--uid",
+            "200001",
+            "--gid",
+            "200001",
+            "--groups",
+            "",
+            "--name",
+            "someone"
+          ],
+          "env": [
+            {
+              "name": "OPENSEAT_STUDIO_RUNTIME_DIR",
+              "value": "/run/openseat-studio/s/wpztgixiamaaglon-g1"
+            }
+          ],
+          "image": "registry.example.com/base@sha256:abababababababababababababababababababababababababababababababab",
+          "imagePullPolicy": "IfNotPresent",
+          "name": "init-pod",
+          "resources": {
+            "limits": {
+              "cpu": "1",
+              "ephemeral-storage": "10Gi",
+              "memory": "1073741824"
+            },
+            "requests": {
+              "cpu": "1",
+              "ephemeral-storage": "10Gi",
+              "memory": "1073741824"
+            }
+          },
+          "securityContext": {
+            "allowPrivilegeEscalation": false,
+            "appArmorProfile": {
+              "localhostProfile": "studio",
+              "type": "Localhost"
+            },
+            "capabilities": {
+              "drop": [
+                "ALL"
+              ]
+            },
+            "privileged": false,
+            "readOnlyRootFilesystem": true,
+            "runAsGroup": 200001,
+            "runAsNonRoot": true,
+            "runAsUser": 200001,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumeMounts": [
+            {
+              "mountPath": "/usr/lib/openseat-studio",
+              "name": "agent",
+              "readOnly": true
+            },
+            {
+              "mountPath": "/run/openseat-studio-identity",
+              "name": "identity"
+            },
+            {
+              "mountPath": "/run/openseat-studio",
+              "name": "run"
+            },
+            {
+              "mountPath": "/home/openseat-studio",
+              "name": "home"
+            }
+          ]
+        }
+      ],
+      "restartPolicy": "Never",
+      "securityContext": {
+        "appArmorProfile": {
+          "localhostProfile": "studio",
+          "type": "Localhost"
+        },
+        "fsGroup": 200001,
+        "fsGroupChangePolicy": "OnRootMismatch",
+        "runAsGroup": 200001,
+        "runAsNonRoot": true,
+        "runAsUser": 200001,
+        "seccompProfile": {
+          "type": "RuntimeDefault"
+        }
+      },
+      "serviceAccountName": "openseat-studio-session-account",
+      "terminationGracePeriodSeconds": 15,
+      "volumes": [
+        {
+          "emptyDir": {
+            "sizeLimit": "128Mi"
+          },
+          "name": "agent"
+        },
+        {
+          "emptyDir": {
+            "sizeLimit": "16Mi"
+          },
+          "name": "identity"
+        },
+        {
+          "emptyDir": {
+            "medium": "Memory",
+            "sizeLimit": "16Mi"
+          },
+          "name": "run"
+        },
+        {
+          "emptyDir": {
+            "sizeLimit": "10Gi"
+          },
+          "name": "tmp"
+        },
+        {
+          "name": "home",
+          "persistentVolumeClaim": {
+            "claimName": "openseat-studio-home-01a2d401a9b67211b3293a08ce5b4766"
+          }
+        },
+        {
+          "name": "bootstrap",
+          "secret": {
+            "defaultMode": 292,
+            "secretName": "s-wpztgixiamaaglon-g1-bootstrap"
+          }
+        }
+      ]
+    }
+  }
+}

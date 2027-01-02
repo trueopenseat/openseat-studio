@@ -8,8 +8,8 @@
 //! touches only objects that carry the mark of this installation; it writes
 //! what it is about to do before it does it.
 
-use super::worker::{ended, made_for, reference};
-use super::{Lifecycle, SYSTEM, ask, because, by, change, every_session, plain};
+use super::worker::{made_for, reference};
+use super::{Lifecycle, SYSTEM, ask, by, change, every_session, plain};
 use openseat_studio_store::Store;
 use openseat_studio_store::model::{Finding, ObjectChange, SessionObject, Step};
 use openseat_studio_types::api::{ForeignCount, Orphan, OrphanList};
@@ -73,6 +73,18 @@ pub(super) struct Found {
 }
 
 impl Found {
+    /// Whether the object came to be when its session had been ended already:
+    /// a start was cut, and the backend carried its request out later. The
+    /// session wants nothing of it, and its secrets are revoked, so it goes
+    /// without the grace of an orphan. The start mark says that it is ours.
+    pub(super) fn is_late(&self) -> bool {
+        match (self.class, &self.record, &self.row) {
+            (Class::Orphan, _, row) => row.is_some(),
+            (Class::GarbageCollect, Some(record), Some(row)) => row.generation == record.generation,
+            _ => false,
+        }
+    }
+
     /// What a finding of it is stored under. Everything after the name of the
     /// backend is free of slashes, and the session of an orphan is kept for
     /// the event of its removal, when there is no label left to read.
@@ -117,12 +129,23 @@ pub(super) struct Picture {
     /// The sessions of the backend, but for those that hold no object.
     records: Vec<Session>,
     rows: Vec<(Session, SessionObject)>,
+    /// The rows of objects that a backend had confirmed to be gone, and that
+    /// are in the listing.
+    late: Vec<SessionObject>,
     /// The sessions of which the store has a row that cannot be read. What
     /// they want is not known, so a pass leaves them and their objects alone.
     unreadable: HashSet<String>,
     /// The sessions about whose person the listing does not know everything.
     /// What is not in it can be there, so nothing of them ends or goes.
     unsure: HashSet<SessionId>,
+}
+
+/// Whether an object was made by the start of a row, and has its name.
+fn is_of(row: &SessionObject, object: &ListedObject) -> bool {
+    row.session_id == object.session_id
+        && row.object_name == object.reference.name
+        && row.backend == object.reference.backend
+        && made_for(row, object)
 }
 
 impl Picture {
@@ -149,10 +172,24 @@ impl Picture {
             let known: HashSet<SessionId> = live.rows.iter().map(|(s, _)| s.id).collect();
             unsure.extend(records.iter().map(|s| s.id).filter(|s| !known.contains(s)));
         }
+        let mut late = Vec::new();
+        for object in &listing.objects {
+            if live.rows.iter().any(|(_, row)| is_of(row, object)) {
+                continue;
+            }
+            let row = store.object(object.session_id, object.generation).await;
+            // One that cannot be read says nothing of its object.
+            late.extend(
+                row.ok()
+                    .flatten()
+                    .filter(|row| row.status == ObjectRowStatus::Removed && is_of(row, object)),
+            );
+        }
         Ok(Self {
             listing,
             records,
             rows: live.rows,
+            late,
             unreadable: live.unreadable,
             unsure,
         })
@@ -201,7 +238,7 @@ impl Picture {
                 _ => found.push(Found {
                     class: Class::Orphan,
                     record: None,
-                    row: None,
+                    row: self.late.iter().find(|row| is_of(row, object)).cloned(),
                     object: Some(object.clone()),
                 }),
             }
@@ -211,7 +248,10 @@ impl Picture {
             let unsure = self.unsure.contains(&record.id);
             if record.intent == openseat_studio_types::session::Intent::None && !unsure {
                 for (object, row) in &objects {
-                    if row.generation < record.generation {
+                    // Where a stop gave up, its person has decided already.
+                    let was_stopped = record.state == SessionState::Failed
+                        && row.status == ObjectRowStatus::Removing;
+                    if row.generation < record.generation || was_stopped {
                         found.push(Found {
                             class: Class::GarbageCollect,
                             record: Some(record.clone()),
@@ -361,7 +401,7 @@ impl Lifecycle {
         self.status_at(reference(row, nonce)).await
     }
 
-    async fn status_at(&self, object: ObjectRef) -> Result<ObjectStatus> {
+    pub(super) async fn status_at(&self, object: ObjectRef) -> Result<ObjectStatus> {
         let backend = object.backend.clone();
         let answer = match self.parts.backends.get(&backend) {
             Ok(launcher) => ask(launcher.status(object)).await,
@@ -521,11 +561,18 @@ impl Lifecycle {
         if self.is_carried(session.id, first) {
             events.push(Self::adopted(session, Outcome::Failed));
         }
-        let detail = match object.status {
-            ObjectStatus::Exited { code, signal, .. } => ended(code, signal),
+        let reason = match (&object.status, &found.row) {
+            (ObjectStatus::Exited { code, signal, .. }, Some(row)) => {
+                // The row may be from before its nonce was known.
+                let row = SessionObject {
+                    nonce: Some(object.reference.nonce.clone()),
+                    ..row.clone()
+                };
+                self.end_of(&row, *code, *signal).await
+            }
             _ => return Ok(()),
         };
-        let step = Step::Transition(Transition::T10, because(Reason::ObjectExited, detail));
+        let step = Step::Transition(Transition::T10, reason);
         let failed = change(session, step, by(LifecycleActor::Launcher));
         self.write(session, failed, events).await?;
         self.memory().carried.remove(&session.id);
@@ -609,14 +656,15 @@ impl Lifecycle {
         let finding = findings.seen(found, backend);
         self.keep(finding.clone(), vec![]).await?;
         let grace = self.parts.config.lifecycle.gc_grace.std();
-        if finding.listings_seen < LISTINGS
-            || findings.now < finding.first_seen_at.plus(grace)
-            || !self.may_remove(object).await?
-        {
+        let waits = !found.is_late() && findings.now < finding.first_seen_at.plus(grace);
+        if finding.listings_seen < LISTINGS || waits || !self.may_remove(object).await? {
             return Ok(());
         }
         let store = &self.parts.store;
         let still = store.session(session.id).await?.is_some_and(|s| {
+            if found.is_late() {
+                return s.generation == row.generation && s.state == SessionState::Failed;
+            }
             s.generation > row.generation
                 && matches!(
                     s.state,
@@ -677,11 +725,10 @@ impl Lifecycle {
         self.keep(finding.clone(), events).await?;
 
         let config = &self.parts.config.lifecycle;
-        if !config.remove_orphans
-            || finding.listings_seen < LISTINGS
-            || findings.now < finding.first_seen_at.plus(config.orphan_grace.std())
-            || !self.may_remove(object).await?
-        {
+        let may_go = found.is_late()
+            || config.remove_orphans
+                && findings.now >= finding.first_seen_at.plus(config.orphan_grace.std());
+        if !may_go || finding.listings_seen < LISTINGS || !self.may_remove(object).await? {
             return Ok(());
         }
         let again = finding.removing_since.is_some();

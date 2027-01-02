@@ -1,11 +1,12 @@
 //! Sign-in sessions, failure counters and single steps.
 
+use super::common::maybe_number;
 use super::tokens::deny_approved_grants;
 use super::users::{get, json, must_time, time, to_json, user_by_id, word};
 use super::{Connection, Engine, Record, db, finish};
 use crate::model::{
-    Counter, FlowStep, FlowStepKind, NewSignIn, Page, Proof, Shown, SignInSession, SignedInWith,
-    ThrottleKind, User,
+    Counter, FlowStep, FlowStepKind, NewSignIn, Page, Proof, ProposedIds, Shown, SignInSession,
+    SignedInWith, ThrottleKind, User,
 };
 use crate::repo::{Events, SignIns, unavailable};
 use openseat_studio_types::Timestamp;
@@ -13,6 +14,7 @@ use openseat_studio_types::audit::{AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::authz::Role;
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::{LoginIdentityId, SignInSessionId, UserId};
+use openseat_studio_types::identity::SignInMethod;
 use openseat_studio_types::launcher::BoxFuture;
 use openseat_studio_types::secret::SecretHash;
 use serde_json::Value;
@@ -634,6 +636,32 @@ impl SignIns for Engine {
         })
     }
 
+    fn proposed_ids(
+        &self,
+        user: UserId,
+        method: SignInMethod,
+    ) -> BoxFuture<'_, Result<Option<ProposedIds>>> {
+        Box::pin(async move {
+            let newest = sqlx::query(
+                "SELECT proposed_uid, proposed_gid FROM sign_in_sessions
+                 WHERE user_id = $1 AND method = $2 ORDER BY id DESC LIMIT 1",
+            )
+            .bind(user.to_string())
+            .bind(method.as_str())
+            .fetch_optional(&self.readers())
+            .await
+            .map_err(db)?;
+            newest
+                .map(|row| {
+                    Ok(ProposedIds {
+                        uid: maybe_number(&row, "proposed_uid")?,
+                        gid: maybe_number(&row, "proposed_gid")?,
+                    })
+                })
+                .transpose()
+        })
+    }
+
     fn recompute_sign_in_ends(&self, idle: Duration, max: Duration) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let millis = |span: Duration| i64::try_from(span.as_millis()).unwrap_or(i64::MAX / 4);
@@ -816,7 +844,7 @@ mod tests {
     use super::super::tests::{Dir, NOW};
     use super::*;
     use crate::repo::Users;
-    use openseat_studio_types::identity::{KeptName, SignInMethod};
+    use openseat_studio_types::identity::KeptName;
     use openseat_studio_types::secret::Secret;
     use std::time::Duration;
 
@@ -889,6 +917,46 @@ mod tests {
             limit: 20,
         };
         assert_eq!(store.sign_ins(user, NOW, page).await.unwrap().len(), 2);
+    }
+
+    /// SIGN-12: the numbers of the last sign-in count, also after it ended,
+    /// and one that proposes none takes the older ones away.
+    #[tokio::test]
+    async fn the_last_sign_in_says_the_numbers() {
+        let Some(dir) = Dir::ready() else { return };
+        let store = with_user(&dir).await;
+        let user = UserId::parse(USER).unwrap();
+        let proposed = async || {
+            let newest = store.proposed_ids(user, SignInMethod::Oidc).await.unwrap();
+            newest.map(|ids| (ids.uid, ids.gid))
+        };
+        assert_eq!(proposed().await, None);
+        for ids in [
+            (Some(70001), Some(70000)),
+            (Some(4_294_967_295), None),
+            (None, None),
+        ] {
+            let mut new = external("i|s-1", None);
+            let SignedInWith::External {
+                proposed_uid,
+                proposed_gid,
+                ..
+            } = &mut new.with
+            else {
+                unreachable!()
+            };
+            (*proposed_uid, *proposed_gid) = ids;
+            store.create_sign_in(new, vec![], NOW).await.unwrap();
+            assert_eq!(proposed().await, Some(ids));
+        }
+        store
+            .end_sign_ins(user, "sign_out".into(), None, vec![], NOW)
+            .await
+            .unwrap();
+        assert_eq!(proposed().await, Some((None, None)));
+        let other = store.proposed_ids(user, SignInMethod::Saml).await.unwrap();
+        assert_eq!(other, None);
+        store.close().await;
     }
 
     /// The verifier of a flow is gone from the row as soon as it was used.

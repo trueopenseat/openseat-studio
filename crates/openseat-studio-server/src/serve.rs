@@ -4,7 +4,7 @@ use crate::health::{self, Health};
 use crate::lifecycle::Keeper;
 use crate::listener::{self, Site};
 use crate::telemetry::{self, Telemetry};
-use crate::{App, keys, lifecycle};
+use crate::{App, clusters, keys, lifecycle, network_evidence};
 use openseat_studio_auth::Methods;
 use openseat_studio_auth::identity::{Accounts, ChildLookup};
 use openseat_studio_launch::Backends;
@@ -195,8 +195,10 @@ fn join(parts: Parts) -> Result<App> {
         program,
         timeout: config.identity.lookup_timeout.std(),
     });
-    let accounts = Accounts::new(config.clone(), store.clone(), clock.clone(), lookup);
-    let backends = Backends::from_config(&config, installation, HELPER_SOCKET.into());
+    let evidence = network_evidence::of(Some(store.clone()));
+    let backends = Backends::from_config(&config, installation, HELPER_SOCKET.into(), evidence);
+    let accounts = Accounts::new(config.clone(), store.clone(), clock.clone(), lookup)
+        .with_mapped_groups(Arc::new(clusters::Mappings(backends.clone())));
     Ok(App::new(config, store, clock, accounts, backends))
 }
 
@@ -364,6 +366,10 @@ pub async fn drive(
     // does not wait for it.
     let catalogue = app.catalogue.clone();
     aside.spawn(async move { catalogue.warm().await });
+    aside.spawn(clusters::watch(
+        app.backends.clone(),
+        app.lifecycle.active(),
+    ));
     if app.telemetry.is_on() {
         let app = app.clone();
         aside.spawn(async move { app.telemetry.watch(&app).await });
@@ -436,7 +442,7 @@ async fn serve(
         let _ = listening.send(address);
     }
     // The listeners are open, so a probe may send work from here on.
-    let serving = app.health.serving(app.store.clone());
+    let serving = app.health.serving(app.store.clone(), app.lifecycle.term());
     tokio::select! {
         // The agent socket is there before the first request is read.
         biased;

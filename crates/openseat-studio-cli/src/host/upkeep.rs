@@ -288,6 +288,12 @@ fn report_text(report: &Report, file: &ConfigFile, floor: Option<u32>) -> String
     rows.extend(ended(&report.ended));
     let mut text = facts(&rows);
     text.push_str(&orphans(&report.orphans));
+    if !report.taken_over.is_empty() {
+        text.push_str("\n\nuids that the apply takes from the replaced store:");
+        for line in &report.taken_over {
+            text.push_str(&format!("\n  {}", clean(line)));
+        }
+    }
     text.push_str("\n\naccounts to check:\n");
     text.push_str(&accounts(&report.accounts));
     match report.replaced_store {

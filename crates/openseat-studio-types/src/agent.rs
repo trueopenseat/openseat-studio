@@ -4,6 +4,7 @@
 //! [`StreamResult`] and is raw bytes after them.
 
 use crate::Handle;
+use crate::endpoint::{AgentUrl, certificates};
 use crate::error::{Error, ErrorCode, Result};
 use crate::frame;
 use crate::hooks::{HOOKS_VERSION, Hook, HookOutcome, HookPoint, digest};
@@ -884,16 +885,29 @@ impl From<&BootstrapMaterial> for BootstrapFile {
     }
 }
 
+/// The longest bootstrap file that is read. The certificates are the most of
+/// it, at 64 KiB, and JSON writes the end of each line with two characters.
+pub const MAX_BOOTSTRAP: u64 = 192 * 1024;
+
 impl BootstrapFile {
-    /// Reads and checks the file.
+    /// Reads and checks the file. A URL that cannot be dialled and a trust
+    /// anchor that holds no certificate are named by their members.
     pub fn parse(text: &str) -> Result<Self> {
-        let bad = || {
-            Error::new(
-                ErrorCode::AgentLaunchTokenInvalid,
-                "The bootstrap file is not valid.",
-            )
-        };
+        let refuse = |what: &str| Error::new(ErrorCode::AgentLaunchTokenInvalid, what);
+        let bad = || refuse("The bootstrap file is not valid.");
         let file: Self = serde_json::from_str(text).map_err(|_| bad())?;
+        if let Some(url) = &file.url {
+            if AgentUrl::parse(url).is_none() {
+                return Err(refuse(
+                    "The bootstrap file is not valid: its member url is no https URL without a user, a query and a fragment.",
+                ));
+            }
+            if let Err(what) = certificates(&file.trust_anchor) {
+                return Err(refuse(&format!(
+                    "The bootstrap file is not valid: its member trust_anchor {what}."
+                )));
+            }
+        }
         let canary = file.is_canary();
         let good = file.generation > 0
             && file.url.is_some() != file.unix_socket.is_some()
@@ -1100,13 +1114,49 @@ mod tests {
             file.dial(),
             Some(Dial::Socket(material.server_address.clone().into()))
         );
-        value["url"] = "wss://studio.example.com".into();
+        value["url"] = "https://studio.example.com/x".into();
+        value["trust_anchor"] = ANCHOR.into();
         assert!(BootstrapFile::parse(&value.to_string()).is_err());
         value.as_object_mut().unwrap().remove("url");
         value["launch_token"] = AgentSecretKind::Session.random().unwrap().expose().into();
         assert!(BootstrapFile::parse(&value.to_string()).is_err());
         value["launch_token"] = CANARY_TOKEN.into();
         assert!(BootstrapFile::parse(&value.to_string()).is_ok_and(|f| f.is_canary()));
+    }
+
+    /// 90 bytes that begin like a certificate.
+    const ANCHOR: &str = "-----BEGIN CERTIFICATE-----\nMAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\n-----END CERTIFICATE-----\n";
+
+    /// AT-SESS-02, the broken materials: each names its member.
+    #[test]
+    fn a_url_comes_with_its_trust_anchor() {
+        let material = BootstrapMaterial {
+            launch_token: AgentSecretKind::Launch.random().unwrap(),
+            server_address: "https://studio.example.com/x".into(),
+            trust_anchor: ANCHOR.into(),
+            session_id: SessionId::new(),
+            generation: 1,
+            handle: Handle::random().unwrap(),
+        };
+        let good = serde_json::to_value(BootstrapFile::from(&material)).unwrap();
+        let file = BootstrapFile::parse(&good.to_string()).ok().unwrap();
+        assert_eq!(
+            file.dial(),
+            Some(Dial::Url(material.server_address.clone()))
+        );
+        for (member, value) in [
+            ("url", "wss://studio.example.com/x"),
+            ("url", "http://studio.example.com/x"),
+            ("url", "https://ada@studio.example.com/x"),
+            ("url", "https://studio.example.com/x?a"),
+            ("trust_anchor", ""),
+            ("trust_anchor", "none"),
+        ] {
+            let mut bad = good.clone();
+            bad[member] = value.into();
+            let error = BootstrapFile::parse(&bad.to_string()).err().unwrap();
+            assert!(error.message.contains(member), "{}", error.message);
+        }
     }
 
     #[test]

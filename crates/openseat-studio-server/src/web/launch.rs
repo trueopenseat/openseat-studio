@@ -255,8 +255,8 @@ const fn place(kind: BackendKind) -> &'static str {
     match kind {
         BackendKind::Systemd => "On the host of the Studio",
         BackendKind::Container => "In a container on the host of the Studio",
+        BackendKind::Kubernetes => "In a cluster of your organisation",
         BackendKind::External => "Where your organisation runs its own sessions",
-        _ => "",
     }
 }
 

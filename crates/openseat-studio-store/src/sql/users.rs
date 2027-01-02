@@ -6,7 +6,7 @@ use super::sign_ins::{end_live_sign_ins, still_admitted, use_step_in};
 use super::tokens::revoke_live_tokens;
 use super::{Connection, Database, Engine, Record, Tx, db, dialect, finish};
 use crate::model::{
-    CleanupState, DeletedUser, HomeCleanup, LastSession, LoginIdentity, NewPassword, Page,
+    CleanupState, DeletedUser, Grace, HomeCleanup, LastSession, LoginIdentity, NewPassword, Page,
     PasswordChange, Proof, Shown, User, UserChange,
 };
 use crate::repo::{Events, Users, unavailable};
@@ -21,7 +21,6 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::Row;
-use std::time::Duration;
 
 /// A column of a row.
 pub(super) fn get<'r, T>(row: &'r Record, name: &str) -> Result<T>
@@ -639,7 +638,7 @@ impl Users for Engine {
         &self,
         id: UserId,
         actor: Actor,
-        grace: Duration,
+        grace: Grace,
         by: Option<Proof>,
         mut events: Events,
         now: Timestamp,
@@ -650,7 +649,7 @@ impl Users for Engine {
                 still_admitted(&mut tx, by, now).await?;
             }
             let user = present(&mut tx, id).await?;
-            let tombstone = tombstone(&mut tx, &user, actor, grace, now).await?;
+            let tombstone = tombstone(&mut tx, &user, actor, &grace, now).await?;
             if let Some(event) = events.first_mut() {
                 let state = tombstone.home_cleanup_state.clone();
                 let deadline = tombstone.home_cleanup_deadline.to_string();
@@ -774,7 +773,7 @@ async fn tombstone(
     tx: &mut Connection,
     user: &User,
     actor: Actor,
-    grace: Duration,
+    grace: &Grace,
     now: Timestamp,
 ) -> Result<DeletedUser> {
     let id = user.id.to_string();
@@ -786,11 +785,6 @@ async fn tombstone(
     .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
-    let deadline = if backends.is_empty() {
-        now
-    } else {
-        now.plus(grace)
-    };
     let mut entries = Vec::with_capacity(backends.len());
     for backend in backends {
         let last = sqlx::query(
@@ -828,15 +822,17 @@ async fn tombstone(
             None => (None, None),
         };
         entries.push(HomeCleanup {
-            backend,
             state: CleanupState::Pending,
-            deadline,
+            deadline: now.plus(grace.on(&backend)),
+            backend,
             volume: None,
             last_session,
             uid,
             name,
+            home_is_gone: false,
         });
     }
+    let deadline = entries.iter().map(|e| e.deadline).max().unwrap_or(now);
     let state = if entries.is_empty() {
         "complete"
     } else {

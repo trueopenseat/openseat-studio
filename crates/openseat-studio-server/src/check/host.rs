@@ -36,6 +36,16 @@ const CANARY: &str = "CHK-HOST-14";
 const LINGER: &str = "CHK-HOST-15";
 
 pub(super) async fn probes(config: &Config, around: &Surroundings, out: &mut Vec<Probe>) {
+    // A server in a cluster has no helper, and its host is a pod (KINS-07).
+    let mut backends = config.backends.iter();
+    if backends.all(|b| b.kind == BackendKind::Kubernetes) {
+        let ids = ["CHK-HOST-01"].into_iter().chain(OF_FACTS);
+        out.extend(ids.chain([CANARY, LINGER]).map(|id| {
+            let line = "host: every session runs in a cluster, so there is no host helper";
+            Probe::not_applicable(id, Area::Host, line)
+        }));
+        return;
+    }
     let is_server = around.server.as_ref().is_some_and(|s| s.uid == around.uid);
     if !is_server {
         let with_containers = config
@@ -115,6 +125,14 @@ pub(super) async fn probes(config: &Config, around: &Surroundings, out: &mut Vec
                 Area::Host,
                 format!(
                     "backend {}: a program of the operator has no canary accounts",
+                    backend.name
+                ),
+            ),
+            _ if backend.kind == BackendKind::Kubernetes => Probe::not_applicable(
+                CANARY,
+                Area::Host,
+                format!(
+                    "backend {}: a cluster has no canary accounts of this host",
                     backend.name
                 ),
             ),

@@ -1,0 +1,26 @@
+# Every public address, and none of the cluster, of private networks or of the
+# services with which clouds give credentials away. "2000::/3" are the public
+# addresses of IPv6: a plugin was seen to ignore exceptions below "::/0".
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openseat-studio-allow-egress
+  namespace: openseat-studio-campus
+spec:
+  podSelector:
+    matchLabels:
+      studio.openseat.eu/managed-by: openseat-studio
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 168.63.129.16/32
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+        - ipBlock:
+            cidr: 2000::/3

@@ -1,0 +1,86 @@
+# Two replicas, of which one serves and the other waits to take over. It is no
+# more capacity. It needs PostgreSQL and the same keys for both:
+# docs/kubernetes.md. The volume of the backups has to be of a class that
+# several nodes can mount, such as NFS.
+#
+# For another number change the two lines that say 2.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: openseat-studio
+        namespace: openseat-studio
+      spec:
+        replicas: 2
+        # Only the one that serves is ever ready. So "kubectl rollout status"
+        # waits in vain, and a rollout has to be allowed to stop every pod.
+        strategy:
+          type: RollingUpdate
+          rollingUpdate:
+            maxSurge: 1
+            maxUnavailable: 100%
+  # The pod, and with it that of each Job.
+  - target:
+      kind: Deployment|Job
+      name: openseat-studio.*
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: any
+      spec:
+        template:
+          spec:
+            initContainers:
+              - name: copy-keys
+                image: openseat-studio
+                command:
+                  - sh
+                  - -ec
+                  - >-
+                    install -d -m 0700 /var/lib/openseat-studio/keys;
+                    install -m 0600 /keys/* /var/lib/openseat-studio/keys/
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  readOnlyRootFilesystem: true
+                  capabilities:
+                    drop: ["ALL"]
+                resources:
+                  requests: {cpu: 10m, memory: 32Mi}
+                  limits: {memory: 64Mi}
+                volumeMounts:
+                  - {name: keys, mountPath: /keys, readOnly: true}
+                  - {name: data, mountPath: /var/lib/openseat-studio}
+            containers:
+              - name: studio
+                env:
+                  - name: OPENSEAT_STUDIO_REPLICAS
+                    value: "2"
+            volumes:
+              - name: keys
+                secret:
+                  secretName: openseat-studio-keys
+              # Each has a directory of its own, with a copy of the keys. The
+              # store is in the database.
+              - name: data
+                persistentVolumeClaim: null
+                emptyDir: {medium: Memory, sizeLimit: 64Mi}
+  - patch: |-
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: openseat-studio-data
+        namespace: openseat-studio
+      $patch: delete
+  # Every replica mounts the volume of the backups, on whichever node it is.
+  - patch: |-
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: openseat-studio-backups
+        namespace: openseat-studio
+      spec:
+        accessModes: ["ReadWriteMany"]

@@ -6,7 +6,7 @@ no telemetry unless you name a collector of your own ([telemetry.md](telemetry.m
 and never any to us.
 
 What you do have to bring are the artefacts that sessions are made of. There
-are two kinds: the images of the presets on a container backend, and the
+are two kinds: images, for presets on a container or Kubernetes backend, and the
 extensions on `allow_list`. Presets on a systemd backend use what is installed
 on the host.
 
@@ -14,10 +14,13 @@ on the host.
 
 1. Copy each image into a registry of your site.
 2. Name it in the preset by its digest: `base = "registry.example.org/ide@sha256:..."`.
-   Podman refuses other bytes than those of the digest.
+   Podman and the nodes of a cluster refuse other bytes than those of the digest.
 
-The name has to be that of your registry, for Podman asks the registry that
-the name has. The digest stays the same in every registry. No session starts
+On Kubernetes each session needs the image of the agent too, which `agent_image`
+of the backend names.
+
+The name has to be that of your registry, for Podman or the node asks the
+registry that the name has. The digest stays the same in every registry. No session starts
 from the name of a public registry, such as `docker.io`, `ghcr.io` or
 `quay.io`, whatever the list below says. The Studio knows the usual ones and
 not all of them.
@@ -75,19 +78,21 @@ platform = "linux-x64"                  # optional: see below
 An extension with a file for each platform has an entry for each, with the
 platform in the words of the gallery: `linux-x64`, `linux-arm64`. The account
 of the server has to be able to read the file. It is read each time, so a
-change needs no restart.
+change needs no restart. On Kubernetes the list is a part of
+`packaging/kubernetes/kustomization.yaml`; applying a change of it starts the
+server anew, and the sessions go on.
 
 | The list | A start or resume with an image |
 | --- | --- |
 | names the digest | goes on |
-| does not name it, or the preset has only a tag | is refused with `offline.artefact_missing`; nothing is fetched |
+| does not name it, or the preset has only a tag | is refused with `offline.artefact_missing`; nothing is fetched. On Kubernetes a tag is `environment.forbidden_property` |
 | is not there, or is a link to something that is not there | is refused in the same way |
 | cannot be used | is refused in the same way |
 
 So a site with images needs the list, with or without the Internet. The Studio
 believes it: an image that is in the list and not in the registry is found when
-Podman asks. The session then shows the same code and is not tried again. It
-fails when the time for a start is over.
+Podman or the node asks. With Podman the session then shows the same code and is
+not tried again. It fails when the time for a start is over.
 
 An extension that is not in the list stops no session. Nothing is fetched for
 it: the editor asks your gallery and no other.

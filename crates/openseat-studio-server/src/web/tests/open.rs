@@ -156,6 +156,7 @@ impl World {
             },
             session: session.clone(),
             cap: None,
+            alone: false,
             kept: None,
             by: None,
         };

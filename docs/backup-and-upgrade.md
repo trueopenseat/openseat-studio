@@ -1,6 +1,9 @@
 # Backup, restore and upgrade
 
-These commands run on the host of the server, as the account of the server.
+These commands run on the host of the server, as the account of the server. On
+Kubernetes they run in the pod and in two Jobs: [kubernetes.md](kubernetes.md#backup-upgrade-and-restore)
+has the steps, and this page says what they do.
+
 The package makes no place for backups, so make one first that this account can
 write to and nobody else can read:
 
@@ -55,11 +58,16 @@ What a restore does beside putting the state back:
   state has to be there and readable. Where it is not, as after a lost disk,
   the command lists the accounts, and you repeat by hand what you did since the
   backup. Until then a user that you deleted can sign in again.
+- Everybody keeps the uid of the own files, also one that was given after the
+  backup. That too needs the old state. The dry run lists what it takes over
+  and warns of anybody for whom it cannot.
 - Sessions are compared with what really runs, and those that the backup knows
   go on. One that somebody started or resumed later is not known:
   its programs end when the server starts, because its agent is refused. Its
   object stays and is shown to administrators. Let people save their work
   before you restore.
+- The network tests of Kubernetes backends are forgotten, for a later one may have
+  failed. No new session starts there until the test was done again.
 - The old state is kept under the name that the command prints, with the
   command that removes it.
 

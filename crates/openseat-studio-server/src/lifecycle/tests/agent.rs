@@ -5,6 +5,7 @@ use super::*;
 use crate::agents::tests::{Agent, dial, redial, uid, until};
 use openseat_studio_store::model::UserChange;
 use openseat_studio_types::agent::ServerFrame;
+use openseat_studio_types::config::Program;
 use openseat_studio_types::secret::Secret;
 use openseat_studio_types::units;
 
@@ -95,6 +96,40 @@ impl World {
         let name = session.handle.object_name(1);
         world.host.set_status(&name, ObjectStatus::Creating);
         (world, session)
+    }
+}
+
+/// AT-SESS-02: an agent that runs on another host gets the URL with its trust
+/// anchor, and never the socket of this one.
+#[tokio::test]
+async fn an_agent_elsewhere_is_told_the_url() {
+    const URL: &str = "https://studio.example.org/api/v1/agent/connect";
+    let more = format!(
+        "[agent]\nurl = \"{URL}\"\ntrust_anchor = \"/ca.pem\"\nlaunch_token_ttl = \"60s\"\n"
+    );
+    for by_url in [false, true] {
+        let world = World::tuned(&more, |config| {
+            config.agent.endpoint.as_mut().unwrap().trust_anchor = "the root".into();
+            config.backends[0].external = Some(Program {
+                executable: "/opt/batch".into(),
+                args: Vec::new(),
+                agent_by_url: by_url,
+            });
+        })
+        .await;
+        let id = world.start().await.id;
+        let session = world.drive(id).await;
+        let name = session.handle.object_name(1);
+        world.host.set_status(&name, ObjectStatus::Creating);
+        world.work(id, seconds(61)).await;
+        let calls = world.host.records();
+        let told = calls.iter().find(|c| c.operation == "agent_bootstrap");
+        let told = &told.expect("a second token").arguments;
+        let socket = world.socket().display().to_string();
+        let there = if by_url { URL } else { &socket };
+        let anchor = if by_url { "the root" } else { "" };
+        assert_eq!(told["server_address"], there);
+        assert_eq!(told["trust_anchor"], anchor);
     }
 }
 

@@ -58,7 +58,7 @@ impl Lifecycle {
 
     async fn waiting(self: &Arc<Self>) -> Result<()> {
         let begun = super::lock(&self.begun).take();
-        let (keeper, mut begun) = match begun {
+        let (mut keeper, mut begun) = match begun {
             Some(begun) => begun,
             None => {
                 let (parts, ttl) = (&self.parts, self.parts.config.lifecycle.lease_ttl.std());
@@ -66,6 +66,8 @@ impl Lifecycle {
                 (keeper, None)
             }
         };
+        // The one that the health listener asks.
+        keeper.term = self.term.clone();
         loop {
             // One that the start took may be some seconds old.
             let still = match begun.take() {
@@ -96,6 +98,7 @@ impl Lifecycle {
                     Err(error) => End::Failed(error),
                 },
             };
+            keeper.term.end();
             self.end_run();
             // Said before the next question to a store that may not answer.
             if matches!(end, End::Lost) {

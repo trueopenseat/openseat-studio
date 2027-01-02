@@ -17,7 +17,10 @@ use openseat_studio_types::handle::Handle;
 use openseat_studio_types::hooks::StartHook;
 use openseat_studio_types::id::{RequestId, SessionEventId, SessionId, UserId};
 use openseat_studio_types::identity::PosixIdentity;
-use openseat_studio_types::launcher::{BoxFuture, Labels, LaunchRequest, NetworkRule, StartMark};
+use openseat_studio_types::kubernetes::identity::IdentityMode;
+use openseat_studio_types::launcher::{
+    BackendKind, BoxFuture, Labels, LaunchRequest, NetworkRule, StartMark,
+};
 use openseat_studio_types::policy::Decision;
 use openseat_studio_types::scripted::Returned;
 use openseat_studio_types::session::{
@@ -87,6 +90,12 @@ impl Asker {
             event
         }
     }
+}
+
+/// The states of the sessions that a limit counts.
+fn active_states() -> Vec<SessionState> {
+    let all = SessionState::ALL.iter().copied();
+    all.filter(|s| s.counts_towards_cap()).collect()
 }
 
 /// How a refusal is audited: `failed` where the Studio could not decide.
@@ -188,6 +197,7 @@ impl Lifecycle {
             .people
             .account(caller.user, backend.clone(), from.request_id)
             .await?;
+        self.is_alone(caller.user, backend, None).await?;
         let spec = catalogue.resolve(caller, request).await?;
         let returned = catalogue.script(caller.into(), &spec).await?;
         self.has_room(caller.user, None).await?;
@@ -271,6 +281,7 @@ impl Lifecycle {
             },
             session: session.clone(),
             cap: self.parts.config.lifecycle.max_active_per_user,
+            alone: self.has_one_home_at_a_time(&session.spec.backend),
             kept,
             by: Some(who.proof(false)?),
         };
@@ -366,11 +377,7 @@ impl Lifecycle {
         };
         let filter = SessionFilter {
             owner: Some(owner),
-            states: SessionState::ALL
-                .iter()
-                .copied()
-                .filter(|s| s.counts_towards_cap())
-                .collect(),
+            states: active_states(),
             ..SessionFilter::default()
         };
         let page = Page {
@@ -384,6 +391,39 @@ impl Lifecycle {
         } else {
             Err(Error::of(ErrorCode::SessionLimitReached))
         }
+    }
+
+    /// Whether a second session of a person is refused on a backend: their home is
+    /// a claim that one node has (HOME-02).
+    fn has_one_home_at_a_time(&self, backend: &str) -> bool {
+        self.entry(backend).is_some_and(|b| {
+            b.kind == BackendKind::Kubernetes && b.identity_mode == IdentityMode::Allocated
+        })
+    }
+
+    /// Refuses there where the owner has another session that is not stopped
+    /// (KUBE-05, step 3). The store asks again when it writes the start.
+    async fn is_alone(&self, owner: UserId, backend: &str, but: Option<SessionId>) -> Result<()> {
+        if !self.has_one_home_at_a_time(backend) {
+            return Ok(());
+        }
+        let filter = SessionFilter {
+            owner: Some(owner),
+            states: active_states(),
+            backend: Some(backend.to_owned()),
+            ..SessionFilter::default()
+        };
+        let page = Page {
+            after: None,
+            limit: 2,
+        };
+        let found = self.parts.store.sessions(filter, page).await?;
+        if found.iter().all(|s| Some(s.id) == but) {
+            return Ok(());
+        }
+        Err(Error::of(ErrorCode::SessionLimitReached)
+            .with("limit", 1)
+            .with("backend", backend))
     }
 
     /// The request of a generation, as every call of it carries it.
@@ -507,21 +547,24 @@ impl Lifecycle {
         by: Option<Proof>,
     ) -> Result<Session> {
         let id = session.id;
-        let event = |outcome, session: &Session| {
+        let event = |outcome, session: &Session, generation: u32| {
             let event = asker
                 .event(AuditKind::SessionResumed, outcome)
                 .about(id)
-                .with("generation", session.generation + 1);
+                .with("generation", generation);
             with_names(event, &names_of(session))
         };
         let mut now = session;
         let mut tries = 0;
+        let mut generation;
         let error = loop {
-            let done = Event(event(Outcome::Success, &now));
-            match self
-                .renew(&asker, who, &now, request, by.clone(), done)
-                .await
-            {
+            generation = self.next_generation(&now).await?;
+            let next = Next {
+                session: &now,
+                generation,
+                event: Event(event(Outcome::Success, &now, generation)),
+            };
+            match self.renew(&asker, who, next, request, by.clone()).await {
                 Ok(Some(session)) => {
                     // A connection of the old generation ends at its next
                     // frame; its secrets are revoked already.
@@ -536,9 +579,17 @@ impl Lifecycle {
                 Err(error) => break error,
             }
         };
-        let event = event(outcome_of(&error), &now).because(error.code);
+        let event = event(outcome_of(&error), &now, generation).because(error.code);
         self.record_with_refusals(event).await?;
         Err(error)
+    }
+
+    /// The generation that the store gives to a resume: one after the last
+    /// that gave an object its name (SOPS-04).
+    async fn next_generation(&self, session: &Session) -> Result<u32> {
+        let rows = self.parts.store.objects(session.id).await?;
+        let last = rows.iter().map(|row| row.generation).max();
+        Ok(last.unwrap_or(0).max(session.generation).saturating_add(1))
     }
 
     /// The seven checks of a resume and its transaction.
@@ -546,11 +597,15 @@ impl Lifecycle {
         &self,
         asker: &Asker,
         who: Person<'_>,
-        session: &Session,
+        next: Next<'_>,
         request: RequestId,
         by: Option<Proof>,
-        event: Event,
     ) -> Result<Option<Session>> {
+        let Next {
+            session,
+            generation,
+            event,
+        } = next;
         let actor = asker.part(session.spec.owner)?;
         if actor.kind != LifecycleActor::User {
             return Err(Error::of(ErrorCode::AccessDenied));
@@ -563,10 +618,12 @@ impl Lifecycle {
             .people
             .account(session.spec.owner, backend.clone(), request)
             .await?;
+        self.is_alone(session.spec.owner, backend, Some(session.id))
+            .await?;
         self.parts.catalogue.recheck(who, &session.spec).await?;
         let returned = self.parts.catalogue.script(who, &session.spec).await?;
         self.has_room(session.spec.owner, Some(session.id)).await?;
-        let (generation, intent_at) = (session.generation + 1, self.now());
+        let intent_at = self.now();
         let mark = StartMark::random()?;
         let launch = self
             .launch_request(
@@ -597,6 +654,7 @@ impl Lifecycle {
             identity: Some(identity),
             scripted: returned,
             start_hooks: Some(StartHook::rows(&self.parts.config.hooks.start)),
+            alone: self.has_one_home_at_a_time(backend),
             ..ObjectChange::default()
         });
         resume.end_content_access = Some(ContentCookie::RESUMED.to_owned());
@@ -775,6 +833,14 @@ impl Lifecycle {
 
 /// The event of a success, which goes into its transaction.
 struct Event(NewAuditEvent);
+
+/// What a resume makes of a session.
+struct Next<'a> {
+    session: &'a Session,
+    /// The generation that it gets.
+    generation: u32,
+    event: Event,
+}
 
 impl Resume for Lifecycle {
     fn resume_for_open(&self, session: SessionId, request: RequestId) -> BoxFuture<'_, Result<()>> {

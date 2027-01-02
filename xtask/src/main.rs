@@ -1,5 +1,7 @@
 //! `cargo xtask check-deps`: the rules about dependencies that cargo-deny
-//! cannot hold.
+//! cannot hold. `cargo xtask licences`: see [`licences`].
+
+mod licences;
 
 use std::collections::BTreeSet;
 use std::process::{Command, ExitCode};
@@ -52,8 +54,21 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+        Some("licences") => {
+            let arguments: Vec<String> = std::env::args().skip(2).collect();
+            match licences::licences(&arguments) {
+                Ok(text) => {
+                    print!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         _ => {
-            eprintln!("usage: cargo xtask check-deps");
+            eprintln!("usage: cargo xtask check-deps | licences ARGUMENTS OF CARGO TREE");
             ExitCode::from(2)
         }
     }

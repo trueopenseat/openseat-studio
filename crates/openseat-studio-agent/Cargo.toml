@@ -19,8 +19,10 @@ session = [
     "dep:russh",
     "dep:russh-sftp",
     "dep:rustix",
+    "dep:rustls",
     "dep:serde",
     "dep:serde_json",
+    "dep:tokio-rustls",
     "dep:tracing-subscriber",
 ]
 
@@ -44,11 +46,14 @@ pty-process = { workspace = true, optional = true }
 russh = { workspace = true, optional = true }
 russh-sftp = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
+rcgen.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

@@ -39,6 +39,8 @@ pub const BOOTSTRAP_FILE: &str = "bootstrap.json";
 pub const BOOTSTRAP_ENV: &str = "OPENSEAT_STUDIO_AGENT_BOOTSTRAP";
 /// The variable that names the runtime directory of the generation.
 pub const RUNTIME_DIR_ENV: &str = "OPENSEAT_STUDIO_RUNTIME_DIR";
+/// The variable that names the home of the person, in every session.
+pub const HOME_ENV: &str = "OPENSEAT_STUDIO_HOME";
 /// How much sooner the kernel ends a program of the person than the agent,
 /// when the memory of the session is used up. The unit is a thousandth of the
 /// memory that the session may use.

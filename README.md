@@ -22,6 +22,7 @@ cargo test --workspace
 cargo xtask check-deps
 ```
 
+`docs/kubernetes.md` says how to install it in a cluster,
 `docs/build-plan.md` lists the work packages of the first stage, and
 `docs/spec-findings.md` the places where the code had to choose a reading
 of its specification. For the operator of a server there are

@@ -1,6 +1,8 @@
-//! The socket that agents dial and its one route (AGNT-01).
+//! The socket that agents of this host dial and its one route (AGNT-01), and
+//! what serves every agent after its upgrade.
 
-use super::admission::{self, Admitted, Peer};
+use super::admission::{self, Admitted, Carrier, Peer};
+use super::endpoint::{self, Arrivals};
 use super::handshakes::{Handshake, Handshakes};
 use super::{Events, Shared, connection, lock};
 use crate::api::problem;
@@ -83,13 +85,14 @@ impl Drop for Socket {
     }
 }
 
-pub(super) async fn serve(shared: &Arc<Shared>, events: &Arc<dyn Events>) -> Result<()> {
-    let mut ending = shared.ending.subscribe();
+/// The socket, as soon as no other process holds it. `None` where the end
+/// comes first.
+async fn bind(shared: &Shared, ending: &mut watch::Receiver<bool>) -> Result<Option<Socket>> {
     let path = &shared.config.agent.unix_socket;
     let again = shared.config.lifecycle.lease_ttl.std() / 3;
-    let socket = loop {
+    loop {
         match Socket::bind(path).await {
-            Ok(Some(socket)) => break socket,
+            Ok(Some(socket)) => return Ok(Some(socket)),
             Ok(None) => {
                 tracing::warn!(path = %path.display(), "a live process holds the agent socket");
             }
@@ -103,17 +106,40 @@ pub(super) async fn serve(shared: &Arc<Shared>, events: &Arc<dyn Events>) -> Res
         }
         tokio::select! {
             () = tokio::time::sleep(again) => {}
-            () = asked_to_end(&mut ending) => return Ok(()),
+            () = asked_to_end(ending) => return Ok(None),
         }
+    }
+}
+
+/// The next connection to the socket, where there is one.
+async fn accept(socket: Option<&Socket>) -> io::Result<UnixStream> {
+    match socket {
+        Some(socket) => Ok(socket.listener.accept().await?.0),
+        None => std::future::pending().await,
+    }
+}
+
+pub(super) async fn serve(shared: &Arc<Shared>, events: &Arc<dyn Events>) -> Result<()> {
+    let mut ending = shared.ending.subscribe();
+    // Where every agent dials a URL nobody needs the socket, and a server in
+    // a cluster has no place for it.
+    let socket = if endpoint::needs_socket(&shared.config) {
+        match bind(shared, &mut ending).await? {
+            Some(socket) => Some(socket),
+            None => return Ok(()),
+        }
+    } else {
+        None
     };
+    let mut arrivals = Arrivals::open(shared);
     // Dropped with this future, and every connection with it.
     let mut connections = JoinSet::new();
     let handshakes = Handshakes::of_process();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
-            accepted = socket.listener.accept() => match accepted {
-                Ok((stream, _)) => {
+            accepted = accept(socket.as_ref()) => match accepted {
+                Ok(stream) => {
                     let Ok(peer) = stream.peer_cred() else { continue };
                     handshakes.learn(shared).await;
                     if let Some(handshake) = handshakes.begin(peer.uid()) {
@@ -126,6 +152,9 @@ pub(super) async fn serve(shared: &Arc<Shared>, events: &Arc<dyn Events>) -> Res
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             },
+            Some(arrival) = arrivals.next() => {
+                connections.spawn(arrival.run(shared.clone(), events.clone()));
+            }
             Some(done) = connections.join_next() => {
                 if let Err(error) = done {
                     tracing::error!(%error, "an agent connection failed");
@@ -145,7 +174,7 @@ pub(super) async fn serve(shared: &Arc<Shared>, events: &Arc<dyn Events>) -> Res
             () = asked_to_end(&mut ending) => break,
         }
     }
-    drop(socket);
+    drop((socket, arrivals));
     let all = async { while connections.join_next().await.is_some() {} };
     let _ = tokio::time::timeout(END_WAIT, all).await;
     let mut rest = lock(&shared.refusals).all();
@@ -168,8 +197,10 @@ async fn connect(
     handshake: Handshake,
 ) {
     let peer = Peer {
-        uid: handshake.uid,
-        source: handshake.source,
+        carrier: Carrier::Socket {
+            uid: handshake.uid,
+            account: handshake.source,
+        },
         request_id: RequestId::new(),
     };
     let admitted = Mutex::new(None);
@@ -208,7 +239,7 @@ async fn connect(
 
 /// The answer that upgrades, with the agent that it admits. `None` is any
 /// request but the one of the route.
-async fn answer(
+pub(super) async fn answer(
     shared: &Arc<Shared>,
     request: &Request<Incoming>,
     peer: Peer,
@@ -266,13 +297,13 @@ pub(crate) fn switching(
     Ok(response)
 }
 
-fn status(status: StatusCode) -> Response<Body> {
+pub(super) fn status(status: StatusCode) -> Response<Body> {
     let mut response = Response::new(Body::empty());
     *response.status_mut() = status;
     response
 }
 
-fn refused(error: &Error, request_id: RequestId) -> Response<Body> {
+pub(super) fn refused(error: &Error, request_id: RequestId) -> Response<Body> {
     let mut response = problem(error, request_id);
     if error.code == ErrorCode::AgentVersionUnsupported {
         let headers = response.headers_mut();

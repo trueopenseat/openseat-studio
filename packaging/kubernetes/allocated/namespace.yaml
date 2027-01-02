@@ -1,0 +1,26 @@
+# The namespace of the sessions, and of nothing else. The cluster itself
+# refuses here every pod that wants more than the restricted profile.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openseat-studio-sessions
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+    # No service mesh puts its container into a session or takes its traffic.
+    # The Studio refuses a pod that is not the one it sent.
+    istio-injection: disabled
+    istio.io/dataplane-mode: none
+    kuma.io/sidecar-injection: disabled
+  annotations:
+    linkerd.io/inject: disabled
+---
+# The account that every session pod names. It has no rights, and no pod gets
+# its token. A Secret for a registry is named here, as imagePullSecrets.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openseat-studio-session-account
+  namespace: openseat-studio-sessions
+automountServiceAccountToken: false

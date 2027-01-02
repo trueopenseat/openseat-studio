@@ -240,6 +240,14 @@ pub struct NewAuditEvent {
 }
 
 impl NewAuditEvent {
+    /// Adds the account that a pin got.
+    #[must_use]
+    pub fn with_account(self, account: &crate::identity::Account) -> Self {
+        self.with("uid", account.uid)
+            .with("gid", account.gid)
+            .with("name", account.name.clone())
+    }
+
     /// An event with no reason, request or detail yet.
     #[must_use]
     pub fn new(kind: AuditKind, actor: Actor, outcome: Outcome) -> Self {

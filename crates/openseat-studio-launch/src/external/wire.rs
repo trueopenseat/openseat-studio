@@ -457,7 +457,7 @@ async fn log_errors(backend: String, mut from: impl AsyncRead + Unpin) {
 }
 
 /// A text of a backend, as it may stand in a log or an answer.
-pub(super) fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     if holds_agent_secret(text) {
         return "(a text with a secret, which is not shown)".into();
     }

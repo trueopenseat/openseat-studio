@@ -1,0 +1,4 @@
+# The Studio as one replica with its store in a file on a volume.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../account, deployment.yaml, service.yaml, ingress.yaml, network.yaml, storage.yaml]

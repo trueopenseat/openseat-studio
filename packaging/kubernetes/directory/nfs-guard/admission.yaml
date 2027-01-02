@@ -1,0 +1,141 @@
+# Keeps the homes on NFS from every other namespace of the cluster.
+#
+# An NFS server believes any uid that comes from a node. So whoever may make a
+# pod in any namespace could mount the homes and read those of everybody. This
+# rule looks at every pod and every persistent volume of the cluster. What is
+# not NFS passes. An NFS volume passes
+#   - whose server is an address, and none of the servers of the homes,
+#   - whose server is a name that the list "others" holds,
+#   - that is bound beforehand, by claimRef, to a claim of the sessions, or
+#   - whose name is in the list "volumes".
+# A name of a server can point anywhere, and an address has many spellings that
+# a node takes, so all else is refused. What was there before the rule goes on.
+#
+# ../../kustomization.yaml sets the lists, and docs/kubernetes.md says what else
+# the homes need: this rule does not see the network.
+#
+# Copied and changed from True Open Seat Hub,
+# packaging/kubernetes/openseat-hub/templates/admission-nfs.yaml at the revision
+# 489131b37549fe6f0b7360abc048ff3f370f41a9. There every server has to be listed;
+# here another address passes, and an update is refused only where it matters.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openseat-studio-nfs-guard-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        # The volumes of a pod never change.
+        operations: ["CREATE"]
+        resources: ["pods"]
+  variables:
+    # The same four lists, in this order, stand in both policies, so that one
+    # patch sets them. Every address of the servers of the homes:
+    - name: homes
+      expression: "[]"
+    # Other servers that volumes name by a name, written as the volumes do.
+    - name: others
+      expression: "[]"
+    # Persistent volumes for others on a server of the homes, by their names.
+    - name: volumes
+      expression: "[]"
+    # The CSI drivers that mount the server that a volume names.
+    - name: drivers
+      expression: "['nfs.csi.k8s.io']"
+    # The driver does not care how the key is written. Two are none.
+    - name: attributes
+      expression: >-
+        object.spec.?volumes.orValue([]).filter(v, has(v.csi) && v.csi.driver in variables.drivers)
+        .map(v, v.csi.?volumeAttributes.orValue({}))
+    - name: servers
+      expression: >-
+        object.spec.?volumes.orValue([]).filter(v, has(v.nfs)).map(v, v.nfs.server)
+        + variables.attributes.map(a, a.filter(k, k.lowerAscii() == 'server').size() == 1
+        ? a[a.filter(k, k.lowerAscii() == 'server')[0]] : '')
+  validations:
+    - expression: variables.servers.size() == 0 || variables.homes.size() > 0
+      message: openseat-studio-nfs-guard does not know the servers of the homes yet, so it refuses every NFS volume
+    - expression: >-
+        variables.servers.all(s, s in variables.others
+        || (isIP(s) && !variables.homes.exists(h, ip(h) == ip(s))
+        && !ip(s).isLoopback() && !ip(s).isUnspecified() && !cidr('64:ff9b::/96').containsIP(s)))
+      message: >-
+        a pod may not mount NFS from a server of the homes of OpenSeat Studio, nor from one that is written as
+        a name and not in the list of openseat-studio-nfs-guard
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openseat-studio-nfs-guard-pods
+spec:
+  policyName: openseat-studio-nfs-guard-pods
+  validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openseat-studio-nfs-guard-volumes
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["persistentvolumes"]
+  variables:
+    # As above.
+    - name: homes
+      expression: "[]"
+    - name: others
+      expression: "[]"
+    - name: volumes
+      expression: "[]"
+    - name: drivers
+      expression: "['nfs.csi.k8s.io']"
+    - name: attributes
+      expression: object.spec.?csi.?volumeAttributes.orValue({})
+    - name: servers
+      expression: >-
+        has(object.spec.nfs) ? [object.spec.nfs.server]
+        : !has(object.spec.csi) || !(object.spec.csi.driver in variables.drivers) ? []
+        : variables.attributes.filter(k, k.lowerAscii() == 'server').size() == 1
+        ? [variables.attributes[variables.attributes.filter(k, k.lowerAscii() == 'server')[0]]] : ['']
+    # The claim that the volume is for, and the one that it was for.
+    - name: claim
+      expression: "[object.spec.?claimRef.?namespace.orValue(''), object.spec.?claimRef.?name.orValue('')]"
+    - name: before
+      expression: >-
+        request.operation == 'UPDATE'
+        ? [oldObject.spec.?claimRef.?namespace.orValue(''), oldObject.spec.?claimRef.?name.orValue('')] : []
+  validations:
+    - expression: variables.servers.size() == 0 || variables.homes.size() > 0 || variables.claim == variables.before
+      message: openseat-studio-nfs-guard does not know the servers of the homes yet, so it refuses every NFS volume
+    # Where a volume leads to never changes, but the claim that it is for does.
+    # So an update is judged by the claim: one of the homes goes to nobody else,
+    # and a volume with an unknown name, from before this rule, is left alone.
+    - expression: >-
+        object.metadata.name in variables.volumes
+        || variables.servers.all(s, s in variables.others
+        || (isIP(s) && !variables.homes.exists(h, ip(h) == ip(s))
+        && !ip(s).isLoopback() && !ip(s).isUnspecified() && !cidr('64:ff9b::/96').containsIP(s)))
+        || variables.claim[0] == 'openseat-studio-campus'
+        || variables.claim == variables.before
+        || (variables.before.size() > 0 && variables.before[0] != 'openseat-studio-campus'
+        && variables.servers.all(s, !isIP(s)))
+      message: >-
+        an NFS volume on a server of the homes of OpenSeat Studio needs a claimRef to the claim of the sessions, and
+        one whose server is written as a name has to be in the list of openseat-studio-nfs-guard
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openseat-studio-nfs-guard-volumes
+spec:
+  policyName: openseat-studio-nfs-guard-volumes
+  validationActions: ["Deny"]

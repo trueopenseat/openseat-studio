@@ -1,0 +1,110 @@
+# The rule of directory mode: a pod runs as the person whom its owner label
+# names, by the mapping of its namespace, or it does not run.
+#
+# NEVER DELETE the policy or the binding to make them again. The API server can
+# then go on with the mapping as it was, until it is started anew. Apply this
+# file over what is there, always.
+#
+# The rule compares a label with ids. It cannot know who asked for the pod, so
+# nobody but the Studio may make pods here.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openseat-studio-directory-identity
+spec:
+  # An error of the rule itself refuses the pod too.
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        scope: "*"
+        resources: ["pods", "pods/ephemeralcontainers"]
+  variables:
+    - name: owner
+      expression: object.metadata.?labels['studio.openseat.eu/owner'].orValue('')
+    - name: entry
+      expression: "variables.owner in params.?data.orValue({}) ? params.data[variables.owner] : ''"
+    # These are the values and not the securityContext: an optional value that
+    # is kept in a variable reads as absent, and nothing warns of it.
+    - name: uid
+      expression: object.spec.?securityContext.?runAsUser.orValue(0)
+    - name: gid
+      expression: object.spec.?securityContext.?runAsGroup.orValue(0)
+    - name: groups
+      expression: object.spec.?securityContext.?supplementalGroups.orValue([])
+    # The uid and the gid of each container of every kind.
+    - name: ids
+      expression: >-
+        object.spec.containers.map(c, [c.?securityContext.?runAsUser.orValue(0), c.?securityContext.?runAsGroup.orValue(0)])
+        + object.spec.?initContainers.orValue([]).map(c, [c.?securityContext.?runAsUser.orValue(0), c.?securityContext.?runAsGroup.orValue(0)])
+        + object.spec.?ephemeralContainers.orValue([]).map(c, [c.?securityContext.?runAsUser.orValue(0), c.?securityContext.?runAsGroup.orValue(0)])
+    # The identity of the pod in the one form that the mapping has.
+    - name: identity
+      expression: >-
+        '{"uid":' + string(variables.uid) + ',"gid":' + string(variables.gid)
+        + ',"fs_group":' + (object.spec.?securityContext.?fsGroup.hasValue() ? string(object.spec.securityContext.fsGroup) : 'null')
+        + ',"supplementary_groups":[' + variables.groups.map(g, string(g)).join(',') + ']}'
+    # Whether each container of every kind has a plain environment.
+    - name: plain
+      expression: >-
+        object.spec.containers.all(c, !has(c.envFrom) && c.?env.orValue([]).all(e, !has(e.valueFrom)))
+        && object.spec.?initContainers.orValue([]).all(c, !has(c.envFrom) && c.?env.orValue([]).all(e, !has(e.valueFrom)))
+        && object.spec.?ephemeralContainers.orValue([]).all(c, !has(c.envFrom) && c.?env.orValue([]).all(e, !has(e.valueFrom)))
+  validations:
+    - expression: >-
+        request.operation != 'UPDATE'
+        || (variables.owner == oldObject.metadata.?labels['studio.openseat.eu/owner'].orValue('')
+        && object.metadata.?labels['studio.openseat.eu/managed-by'].orValue('') == oldObject.metadata.?labels['studio.openseat.eu/managed-by'].orValue(''))
+      message: the labels of the owner and of the Studio do not change
+    - expression: object.metadata.?labels['studio.openseat.eu/managed-by'].orValue('') == 'openseat-studio'
+      message: the network rules select by the label managed-by, so it has to be there
+    - expression: object.spec.?securityContext.?supplementalGroupsPolicy.orValue('') == 'Strict'
+      message: supplementalGroupsPolicy has to be Strict, or the image adds groups
+    - expression: variables.plain
+      message: an environment is written out, and never taken from a Secret, a ConfigMap or a field
+    - expression: variables.owner != '' && variables.entry != ''
+      message: the owner label is absent or has no entry in the mapping
+    - expression: variables.uid > 0 && variables.gid > 0
+      message: runAsUser and runAsGroup have to be set on the pod, and never to 0
+    # The version of the mapping is the last word of this message. The Studio
+    # compares it with the mapping, and so sees an API server that goes on with
+    # an old one.
+    - expression: variables.groups.isSorted() && variables.identity == variables.entry
+      messageExpression: >-
+        'the identity ' + variables.identity + ' is not the one of the owner in the mapping of the version '
+        + params.metadata.resourceVersion
+      message: the identity is not the one of the owner
+    - expression: variables.ids.all(i, i == [variables.uid, variables.gid])
+      message: every container has to set runAsUser and runAsGroup to those of the owner
+    - expression: >-
+        object.spec.?serviceAccountName.orValue('') == 'openseat-studio-session-account'
+        && object.spec.?automountServiceAccountToken.orValue(true) == false
+      message: only the account of the sessions, and without its token
+    - expression: >-
+        object.spec.?volumes.orValue([]).all(v, has(v.emptyDir)
+        || (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == params.data['shared-home-claim'])
+        || (has(v.secret) && v.secret.?secretName.orValue('') == object.metadata.name + '-bootstrap'))
+      message: only the shared homes, empty directories and the Secret of this pod
+---
+# Makes the rule hold in this namespace, with the mapping of this namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openseat-studio-directory-identity-openseat-studio-campus
+spec:
+  policyName: openseat-studio-directory-identity
+  validationActions: ["Deny"]
+  paramRef:
+    name: openseat-studio-owner-mapping
+    namespace: openseat-studio-campus
+    # Without a mapping no pod starts.
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: openseat-studio-campus

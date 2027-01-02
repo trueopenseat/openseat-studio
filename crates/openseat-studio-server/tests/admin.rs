@@ -353,8 +353,8 @@ async fn at_admn_01_1_all_sessions_are_all_that_the_api_lists() {
 async fn the_question_about_a_token_is_about_one_of_the_person() {
     let studio = Studio::prepare(|config| config.auth.max_tokens_per_user = 300).await;
     let (ana, bob, adm) = people(&studio).await;
-    // `oss_ID_SECRET`.
-    let id = |token: &str| token.split('_').nth(1).unwrap().to_owned();
+    // `oss_ID_SECRET`, where either can hold the sign `_` too.
+    let id = |token: &str| token["oss_".len()..][..8].to_owned();
     let of_ana = id(&studio.token(&ana, &[Scope::Read]).await);
     let ask = |token: &str| format!("/admin/users/{}?confirm=revoke&of={token}", bob.id);
     let page = studio.ask(browser(&adm, "GET", &ask(&of_ana))).await;

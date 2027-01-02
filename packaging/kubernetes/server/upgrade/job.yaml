@@ -1,0 +1,95 @@
+# Prepares the store for the next release. The server goes on meanwhile.
+# docs/kubernetes.md has the steps around it. The Job is not repeated when its
+# command fails.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: openseat-studio-upgrade
+  namespace: openseat-studio
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        # Not the label of the server, or browsers would be sent here.
+        app.kubernetes.io/name: openseat-studio-upgrade
+    spec:
+      restartPolicy: Never
+      serviceAccountName: openseat-studio-control
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 8490
+        runAsGroup: 8490
+        fsGroup: 8490
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      # The store is on a volume that one node can have.
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: openseat-studio
+      initContainers:
+        - name: copy-secrets
+          image: openseat-studio-next
+          command: ["sh", "-ec", "install -m 0600 /secrets/* /run/openseat-studio-secrets/"]
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            - {name: secrets, mountPath: /secrets, readOnly: true}
+            - {name: own-secrets, mountPath: /run/openseat-studio-secrets}
+      containers:
+        - name: studio
+          image: openseat-studio-next
+          command: ["openseat-studio", "upgrade", "prepare", "--backup", "/var/backups/openseat-studio/NAME"]
+          env:
+            - name: OPENSEAT_STUDIO_REPLICAS
+              value: "1"
+          securityContext: *locked
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 2Gi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/openseat-studio, readOnly: true}
+            - {name: own-secrets, mountPath: /run/openseat-studio-secrets, readOnly: true}
+            - {name: data, mountPath: /var/lib/openseat-studio}
+            - {name: backups, mountPath: /var/backups/openseat-studio}
+            - {name: run, mountPath: /run/openseat-studio/agent}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap:
+            name: openseat-studio
+        - name: secrets
+          projected:
+            sources:
+              - secret:
+                  name: openseat-studio-tls
+              - secret:
+                  name: openseat-studio-secrets
+                  optional: true
+        - name: own-secrets
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: data
+          persistentVolumeClaim:
+            claimName: openseat-studio-data
+        - name: backups
+          persistentVolumeClaim:
+            claimName: openseat-studio-backups
+        - name: run
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        # With PostgreSQL a restore unpacks the backup here, so there is as much
+        # room as the volume of the backups has.
+        - name: tmp
+          emptyDir: {sizeLimit: 10Gi}

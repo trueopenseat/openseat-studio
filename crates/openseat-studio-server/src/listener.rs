@@ -1,18 +1,25 @@
 // Adapted from the OpenSeat Hub, crates/openseat-hub/src/listener.rs and
 // certs.rs at 4689afc401cec0114899cb0c1bb891bb3dc08c6b (Apache-2.0).
 
-//! The one listener for browsers and clients: TLS by server name, and each
-//! request sent by its host to the Studio or to the proxy of the session
-//! hosts, or refused.
+//! The one listener for browsers, clients and the agents that dial a URL: TLS
+//! by server name, and each request sent by its host to the Studio, to the
+//! endpoint of the agents or to the proxy of the session hosts, or refused.
+//! [`places`] bounds the connections.
 
+mod places;
+
+pub use places::Places;
+pub(crate) use places::{most_files, network};
+
+use crate::agents::endpoint;
 use crate::{App, Client, api, telemetry, web};
 use axum::Router;
 use axum::body::Body;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, header};
-use hyper::body::Incoming;
+use hyper::body::{Body as _, Frame, Incoming, SizeHint};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::rt::TokioIo;
 use openseat_studio_auth::Origin;
 use openseat_studio_proxy::framing::{FramingWatch, Guarded, MAX_HEAD, check_headers};
 use openseat_studio_proxy::host::normalize_host;
@@ -23,16 +30,15 @@ use openseat_studio_types::config::{Config, Tls};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::RequestId;
 use openseat_studio_types::names::REQUEST_ID_HEADER;
+use places::Place;
 use rustls::ServerConfig;
 use rustls::crypto::ring;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
-use std::collections::HashMap;
-use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::TcpListener;
@@ -41,14 +47,15 @@ use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 use tracing::Instrument;
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often the log says that there are too many connections.
+const TELL_EVERY: Duration = Duration::from_secs(60);
 /// What a connection that is closed inside a request body still reads, so
 /// that the client sees the answer and not a reset.
 const LINGER_BYTES: usize = 64 * 1024 * 1024;
 const LINGER_TIME: Duration = Duration::from_secs(10);
-/// The most open connections of strangers, whatever the process may open.
-const MOST_CONNECTIONS: usize = 8192;
+/// How many connections may wait to be accepted. Linux takes the lower of this
+/// and `net.core.somaxconn`, which is the same number by default.
+const AT_THE_DOOR: i32 = 4096;
 /// The most connections that linger at once. Beyond it one is just closed.
 static LINGERING: Semaphore = Semaphore::const_new(256);
 
@@ -57,117 +64,6 @@ pub struct Site {
     app: App,
     router: Router,
     places: Places,
-}
-
-/// The places of the open connections. A connection needs no sign-in, so
-/// without a cap anybody could use up the file descriptors of the server.
-///
-/// A place is given back when the connection ends or becomes a WebSocket.
-/// Those are bounded by the streams of each session, and the many of one
-/// address, which can be a whole office, take no place.
-#[derive(Clone)]
-pub struct Places {
-    taken: Arc<Mutex<Taken>>,
-    /// The most connections of one address.
-    each: usize,
-    /// The most connections of all.
-    all: usize,
-}
-
-#[derive(Default)]
-struct Taken {
-    /// How many are from this host and from trusted proxies. Such a proxy
-    /// brings the clients of all, and strangers can never use up the places
-    /// that a health check on this host needs.
-    near: usize,
-    far: usize,
-    /// How many each address of the others has.
-    of: HashMap<IpAddr, usize>,
-}
-
-/// The place of one connection, until it is dropped.
-struct Place {
-    places: Places,
-    address: Option<IpAddr>,
-}
-
-/// How many files the process may have open.
-pub(crate) fn most_files() -> usize {
-    let files = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
-    files.map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX))
-}
-
-impl Places {
-    /// `each` for one address, and `all` together, once for the addresses
-    /// near this server and once for all others.
-    #[must_use]
-    pub fn new(each: usize, all: usize) -> Self {
-        Self {
-            taken: Arc::default(),
-            each,
-            all,
-        }
-    }
-
-    /// By the file descriptors that the process may open. Half of them stay
-    /// for everything else, WebSockets and the agents included.
-    fn of_process() -> Self {
-        let all = (most_files() / 4).min(MOST_CONNECTIONS);
-        Self::new((all / 8).max(1), all)
-    }
-
-    fn take(&self, peer: IpAddr, trusted: &[IpAddr]) -> Option<Place> {
-        let peer = peer.to_canonical();
-        let near = peer.is_loopback() || trusted.iter().any(|t| t.to_canonical() == peer);
-        let mut taken = self.taken.lock().unwrap_or_else(|e| e.into_inner());
-        let address = if near {
-            if taken.near >= self.all {
-                return None;
-            }
-            taken.near += 1;
-            None
-        } else {
-            let address = network(peer);
-            let of = taken.of.get(&address).copied().unwrap_or(0);
-            if taken.far >= self.all || of >= self.each {
-                return None;
-            }
-            taken.far += 1;
-            taken.of.insert(address, of + 1);
-            Some(address)
-        };
-        Some(Place {
-            places: self.clone(),
-            address,
-        })
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        let mut taken = self.places.taken.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(address) = self.address else {
-            taken.near -= 1;
-            return;
-        };
-        taken.far -= 1;
-        if let Some(of) = taken.of.get_mut(&address) {
-            *of -= 1;
-            if *of == 0 {
-                taken.of.remove(&address);
-            }
-        }
-    }
-}
-
-/// One client of IPv6 has a whole /64.
-pub(crate) fn network(address: IpAddr) -> IpAddr {
-    match address {
-        IpAddr::V4(_) => address,
-        IpAddr::V6(v6) => IpAddr::from(std::net::Ipv6Addr::from_bits(
-            v6.to_bits() & !u128::from(u64::MAX),
-        )),
-    }
 }
 
 /// The facts of one connection.
@@ -378,16 +274,23 @@ impl Site {
     }
 
     /// Answers one request, whatever its host.
-    async fn handle(&self, request: Request<Incoming>, conn: Connection) -> Response<Body> {
+    async fn handle(
+        &self,
+        request: Request<Incoming>,
+        conn: Connection,
+        place: &Arc<Place>,
+    ) -> Response<Body> {
         let request_id = RequestId::new();
         let asked = self.app.telemetry.request(request_id, request.method());
-        asked.answer(self.answer(request, conn, request_id)).await
+        let answer = self.answer(request, conn, place, request_id);
+        asked.answer(answer).await
     }
 
     async fn answer(
         &self,
         request: Request<Incoming>,
         conn: Connection,
+        place: &Arc<Place>,
         request_id: RequestId,
     ) -> Response<Body> {
         let started = Instant::now();
@@ -424,9 +327,18 @@ impl Site {
             {
                 return Err(misdirected().into());
             }
+            let config = &self.app.config;
             match &host {
+                Some(host)
+                    if endpoint::is_asked(config, &request) && endpoint::is_on(config, host) =>
+                {
+                    from_elsewhere(request.method(), request.headers())?;
+                    let agents = &self.app.agents;
+                    Ok(agents.answer(request, client.address, request_id).await)
+                }
                 Some(host) if *host == self.app.config.server.host => {
                     from_elsewhere(request.method(), request.headers())?;
+                    let request = request.map(|body| awaited(body, place));
                     Ok(self.studio(request, &client, request_id).await)
                 }
                 Some(host) if self.app.proxy.serves(host) => {
@@ -485,7 +397,7 @@ impl Site {
     /// A request to the Studio host: the API and the pages.
     async fn studio(
         &self,
-        mut request: Request<Incoming>,
+        mut request: Request<Body>,
         client: &Forwarded,
         request_id: RequestId,
     ) -> Response<Body> {
@@ -504,7 +416,7 @@ impl Site {
         let proxied = web::sign_in_proxied(&self.app, headers, &path, client.trusted, origin).await;
         let mut response = match proxied {
             Ok(done) => {
-                let answer = self.router.clone().oneshot(request.map(Body::new)).await;
+                let answer = self.router.clone().oneshot(request).await;
                 let mut response = answer.unwrap_or_else(|never| match never {});
                 if let Some(done) = done {
                     web::set_session_cookie(&mut response, &self.app.config, &done);
@@ -523,8 +435,8 @@ impl Site {
 /// person who goes there (REQP-02). A page of a session can share the site of
 /// the Studio, so the browser adds the cookie of the person to its requests,
 /// and the rule for `Origin` guards changes only. No cookie is read before
-/// this. It is the one place for the pages, the API, the sign-in and the
-/// files. The agents have a listener of their own.
+/// this. It is the one place for the pages, the API, the sign-in, the files and
+/// the endpoint of the agents.
 fn from_elsewhere(method: &Method, headers: &HeaderMap) -> Result<()> {
     fetch_metadata(method, headers, false).map_err(|_| Error::of(ErrorCode::AuthOriginRefused))
 }
@@ -678,6 +590,70 @@ impl<I: AsyncRead + Unpin + Send + 'static> Drop for Lingering<I> {
     }
 }
 
+/// A body that says when it has ended or is dropped.
+struct Ending {
+    body: Body,
+    then: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Ending {
+    fn of(body: Body, then: impl FnOnce() + Send + 'static) -> Body {
+        let then: Box<dyn FnOnce() + Send> = Box::new(then);
+        Body::new(Self {
+            body,
+            then: Some(then),
+        })
+    }
+
+    fn end(&mut self) {
+        if let Some(then) = self.then.take() {
+            then();
+        }
+    }
+}
+
+impl hyper::body::Body for Ending {
+    type Data = bytes::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<std::result::Result<Frame<Self::Data>, Self::Error>>> {
+        let polled = std::pin::Pin::new(&mut self.body).poll_frame(cx);
+        if matches!(polled, std::task::Poll::Ready(None | Some(Err(_)))) {
+            self.end();
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// The body of a request to the Studio host. Until it is there the server
+/// waits for its client, so the connection can be closed to make room. What a
+/// session host gets can be large and comes from somebody who was let in.
+fn awaited(body: Incoming, place: &Arc<Place>) -> Body {
+    if body.is_end_stream() {
+        return Body::new(body);
+    }
+    place.read();
+    let place = place.clone();
+    Ending::of(Body::new(body), move || place.resume())
+}
+
 /// Completes when the value is true, or when nobody can set it any more.
 async fn stopped(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stop| *stop).await;
@@ -688,6 +664,7 @@ async fn connection<I>(
     io: I,
     peer: SocketAddr,
     server_name: Option<Option<String>>,
+    place: Arc<Place>,
     mut stop: watch::Receiver<bool>,
 ) where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -709,19 +686,29 @@ async fn connection<I>(
     };
     let service = service_fn(move |request: Request<Incoming>| {
         let (site, facts, framing) = (site.clone(), facts.clone(), framing.clone());
+        let place = place.clone();
         async move {
-            let response = site.handle(request, facts).await;
+            // An agent stays among those that arrive until its secret is
+            // judged, and needs no place that others can fill.
+            let agent = endpoint::is_asked(&site.app.config, &request) && place.is_arriving();
+            if !agent && !place.open() {
+                // Closed without an answer: whoever fills the places does not
+                // read one.
+                return Err(std::io::Error::other("too many connections"));
+            }
+            let response = site.handle(request, facts, &place).await;
             // An upgraded connection carries no HTTP that the guard could
             // read.
             if response.status() == http::StatusCode::SWITCHING_PROTOCOLS {
                 framing.set_opaque();
+                return Ok(response);
             }
-            Ok::<_, Infallible>(response)
+            Ok(response.map(|body| Ending::of(body, move || place.wait())))
         }
     });
     let conn = http1::Builder::new()
-        .timer(TokioTimer::new())
-        .header_read_timeout(HEADER_TIMEOUT)
+        // The place of the connection has the time limits.
+        .header_read_timeout(None)
         .half_close(false)
         // Above the limit of the guard, so that the guard refuses.
         .max_buf_size(2 * MAX_HEAD)
@@ -746,9 +733,15 @@ pub async fn serve(
     mut stop: watch::Receiver<bool>,
     limit: Duration,
 ) {
+    // The library asks for 128. A flood fills those at once, and the system
+    // then drops everybody else before this server could make room for them.
+    if let Err(e) = rustix::net::listen(&listener, AT_THE_DOOR) {
+        tracing::warn!("few connections can wait to be accepted: {e}");
+    }
     let acceptor = tls.map(TlsAcceptor::from);
     let mut connections = tokio::task::JoinSet::new();
     let mut told: Option<Instant> = None;
+    let trusted = &site.app.config.server.trusted_proxies;
     loop {
         let accepted = tokio::select! {
             accepted = listener.accept() => accepted,
@@ -765,30 +758,43 @@ pub async fn serve(
                 continue;
             }
         };
-        let trusted = &site.app.config.server.trusted_proxies;
-        let Some(place) = site.places.take(peer.ip(), trusted) else {
-            // Closed without an answer: whoever fills the places does not
-            // read one. The log says it once a minute.
-            if told.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+        let place = Arc::new(site.places.arrive(peer.ip(), trusted));
+        if told.is_none_or(|at| at.elapsed() >= TELL_EVERY) {
+            let connections = site.places.lost();
+            if connections > 0 {
                 told = Some(Instant::now());
-                tracing::warn!("a connection was closed, because its address or all have too many");
+                tracing::warn!(
+                    connections,
+                    "there were too many connections, so some were closed"
+                );
             }
-            continue;
-        };
+        }
         let _ = stream.set_nodelay(true);
         let (site, acceptor, stop) = (site.clone(), acceptor.clone(), stop.clone());
         connections.spawn(async move {
-            let _place = place;
-            match acceptor {
-                Some(acceptor) => {
-                    let handshake =
-                        tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream));
-                    if let Ok(Ok(stream)) = handshake.await {
-                        let name = stream.get_ref().1.server_name().map(str::to_owned);
-                        connection(site, stream, peer, Some(name), stop).await;
+            let mut ending = stop.clone();
+            let served = async {
+                let place = place.clone();
+                match acceptor {
+                    Some(acceptor) => {
+                        if let Ok(stream) = acceptor.accept(stream).await {
+                            let name = stream.get_ref().1.server_name().map(str::to_owned);
+                            connection(site, stream, peer, Some(name), place, stop).await;
+                        }
                     }
+                    None => connection(site, stream, peer, None, place, stop).await,
                 }
-                None => connection(site, stream, peer, None, stop).await,
+            };
+            tokio::select! {
+                () = served => {}
+                () = place.overdue() => {}
+                // Nothing is lost with one that has asked for nothing yet.
+                () = async {
+                    stopped(&mut ending).await;
+                    if !place.is_arriving() {
+                        std::future::pending().await
+                    }
+                } => {}
             }
         });
     }
@@ -816,30 +822,6 @@ mod tests {
             false,
             &trusted,
         )
-    }
-
-    #[test]
-    fn strangers_take_no_place_of_others() {
-        let places = Places::new(2, 3);
-        let proxy = "10.0.0.2".parse().unwrap();
-        let take = |address: &str| places.take(address.parse().unwrap(), &[proxy]);
-        let one = take("192.0.2.1").unwrap();
-        // The same address, however it is written.
-        let _two = take("::ffff:192.0.2.1").unwrap();
-        assert!(take("192.0.2.1").is_none());
-        // One /64 is one client.
-        let six = take("2001:db8::1").unwrap();
-        assert!(take("192.0.2.9").is_none(), "all places are taken");
-        drop(one);
-        let _other = take("2001:db8::ffff:0:0:2").unwrap();
-        assert!(take("2001:db8::3").is_none());
-        // A health check and a proxy get through all the same, and have a
-        // cap of their own.
-        let near = ["127.0.0.1", "10.0.0.2", "::1"].map(|a| take(a).unwrap());
-        assert!(take("127.0.0.1").is_none());
-        drop((near, six));
-        assert!(take("192.0.2.9").is_some());
-        assert_eq!(places.taken.lock().unwrap().of.len(), 2);
     }
 
     #[test]

@@ -171,7 +171,7 @@ pub struct Return<'a> {
 
 /// The name of a user that a first sign-in makes (DL-077). It is made of the
 /// account key alone, so it is neither an address nor a name of the person.
-fn derived_name(method: SignInMethod, account_key: &str) -> String {
+pub(crate) fn derived_name(method: SignInMethod, account_key: &str) -> String {
     const LETTERS: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
     let digest = Sha256::digest(account_key.as_bytes());
     let mut bits = digest

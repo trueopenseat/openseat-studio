@@ -237,3 +237,73 @@ fn at_depl_07_4_no_key_switches_it() {
         assert!(errors.iter().any(unknown), "{key}: {errors:?}");
     }
 }
+
+/// A site whose sessions are pods.
+fn cluster() -> String {
+    let more = site().replace(
+        "kind = \"container\"\n",
+        &format!(
+            "kind = \"kubernetes\"\nsession_namespace = \"sessions\"\n\
+             storage_class = \"fast\"\nagent_image = \"registry.example/agent@{ONE}\"\n"
+        ),
+    );
+    format!(
+        "[agent]\nurl = \"https://studio.example.net/api/v1/agent/connect\"\n\
+         trust_anchor = \"/ca.pem\"\n{more}"
+    )
+}
+
+/// AT-DEPL-07-2, AT-DEPL-07-3 on a cluster: a node pulls the image of the
+/// agent before that of the session, so the list has both. A base by a tag
+/// alone is refused too, by the launcher in its own order (KUBE-05, step 4).
+#[tokio::test]
+async fn a_pod_needs_the_image_of_the_agent_too() {
+    let config = Config::parse(&format!("{BASE}{}", cluster())).unwrap();
+    let agent = |i: &Inventory| {
+        i.needed(&config)
+            .into_iter()
+            .find(|a| a.artefact.ends_with("/agent"))
+    };
+    let found = agent(&Inventory::parse("").unwrap()).expect("the agent is needed");
+    assert_eq!(
+        (found.digest.as_deref(), found.present),
+        (Some(ONE), Present::False)
+    );
+
+    let host = Host::new();
+    let file = host.dir().join("artefacts.toml");
+    let catalogue = host.catalogue(&cluster()).with_artefacts(file.clone());
+    let ana = caller("ana", &[], false);
+    let (ide, agent) = (
+        entry("image", "registry.example/ide", ONE),
+        entry("image", "registry.example/agent", ONE),
+    );
+    for (list, missing) in [
+        (None, format!("registry.example/ide@{ONE}")),
+        (Some(agent.clone()), format!("registry.example/ide@{ONE}")),
+        (Some(ide.clone()), format!("registry.example/agent@{ONE}")),
+    ] {
+        if let Some(list) = list {
+            std::fs::write(&file, list).unwrap();
+        }
+        let error = catalogue
+            .resolve(&ana, &request("pinned"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::OfflineArtefactMissing);
+        assert_eq!(error.detail["artefact"], *missing);
+    }
+    std::fs::write(&file, ide + &agent).unwrap();
+    for preset in ["pinned", "tag"] {
+        assert!(
+            catalogue.resolve(&ana, &request(preset)).await.is_ok(),
+            "{preset}"
+        );
+    }
+    let list = Inventory::read(&file);
+    let tag = list
+        .needed(&config)
+        .into_iter()
+        .find(|a| a.digest.is_none() && a.kind == Kind::Image);
+    assert_eq!(tag.unwrap().present, Present::False);
+}

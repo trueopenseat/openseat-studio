@@ -58,6 +58,8 @@ INSERT INTO idempotency_keys (principal_id, operation, key, request_digest, answ
 INSERT INTO agent_credentials (id, session_id, generation, kind, secret_hash, lookup, expires_at)
   VALUES ('a1', 'p1', 1, 'agent', x'00ff', x'00', 9000000),
          ('a2', 'p1', 1, 'agent', x'01ff', x'01', 9000000);
+INSERT INTO network_evidence (backend, recorded_at, result, cluster_id, cluster_version, cni,
+  policy_digest) VALUES ('cluster', 1, '{}', 'x', '1.33', 'x/1', 'x');
 UPDATE meta SET drain_opened_at = 5;
 ";
 
@@ -147,7 +149,7 @@ async fn a_restore_brings_nothing_back_to_life() {
         orphans: 2,
         ..Order::default()
     };
-    let applied = apply(&mut tx, Some(&replaced), order, &manifest(), 5, NOW)
+    let applied = apply(&mut tx, Some(&replaced), &order, &manifest(), 5, NOW)
         .await
         .unwrap();
     finish(tx, vec![], NOW).await.unwrap();
@@ -197,6 +199,7 @@ async fn a_restore_brings_nothing_back_to_life() {
         ("SELECT COUNT(*) FROM device_grants", 0),
         ("SELECT COUNT(*) FROM flow_steps", 0),
         ("SELECT COUNT(*) FROM idempotency_keys", 0),
+        ("SELECT COUNT(*) FROM network_evidence", 0),
         (
             "SELECT COUNT(*) FROM meta WHERE drain_opened_at IS NOT NULL",
             0,
@@ -267,7 +270,7 @@ async fn a_restore_without_the_old_store_counts_from_the_floor() {
         floor: Some(300_000),
         ..Order::default()
     };
-    let applied = apply(&mut tx, None, order, &manifest(), 5, NOW)
+    let applied = apply(&mut tx, None, &order, &manifest(), 5, NOW)
         .await
         .unwrap();
     finish(tx, vec![], NOW).await.unwrap();
@@ -305,7 +308,7 @@ async fn the_sessions_of_somebody_who_is_gone_are_asked_to_end() {
     apply(
         &mut tx,
         Some(&replaced),
-        Order::default(),
+        &Order::default(),
         &manifest(),
         5,
         NOW,
@@ -331,12 +334,142 @@ INSERT INTO sessions (id, owner_id, spec, backend, handle, state, state_reason, 
    'host', 'anasession222222', 'running', '{"code":"ready","detail":"x"}', 1, 'none', 0, 1, 1, 1);
 "#;
 
+/// What was given after the backup: a uid with its pin and its home, another
+/// uid in the place of one that was taken away, a generation of a session,
+/// and a pin that was taken away.
+const GIVEN: &str = "
+UPDATE users SET allocated_uid = 200003 WHERE name = 'carol';
+UPDATE users SET allocated_uid = 200004 WHERE name = 'ana';
+UPDATE allocated_uid_counter SET highest_uid = 200004;
+DELETE FROM identity_pins;
+INSERT INTO identity_pins (user_id, backend, uid, gid, name, source, pinned_at, home_claim,
+  home_volume) VALUES
+  ('0199aa00-0000-7000-8000-00000000000c', 'cluster', 200003, 200003, 'u200003', 'allocated', 7,
+   'claim-of-carol', 'pvc-carol'),
+  ('0199aa00-0000-7000-8000-00000000000a', 'cluster', 200004, 200004, 'u200004', 'allocated', 8,
+   NULL, NULL);
+UPDATE sessions SET generation = 4 WHERE id = '0199aa00-0000-7000-8000-0000000000f2';
+INSERT INTO session_objects (session_id, generation, backend, object_name, needs, status,
+  created_at) VALUES
+  ('0199aa00-0000-7000-8000-0000000000f2', 4, 'host', 's-anasession222222-g4', '[]', 'present', 5);
+";
+
+/// The pins at the time of the backup.
+const PINNED: &str = "
+INSERT INTO identity_pins (user_id, backend, uid, gid, name, source, pinned_at) VALUES
+  ('0199aa00-0000-7000-8000-00000000000a', 'cluster', 200001, 200001, 'u200001', 'allocated', 1),
+  ('0199aa00-0000-7000-8000-00000000000d', 'host', 1004, 1004, 'dave', 'host', 1);
+INSERT INTO session_objects (session_id, generation, backend, object_name, needs, status,
+  created_at) VALUES
+  ('0199aa00-0000-7000-8000-0000000000f1', 1, 'host', 's-bobsession222222-g1', '[]', 'present', 1),
+  ('0199aa00-0000-7000-8000-0000000000f2', 1, 'host', 's-anasession222222-g1', '[]', 'present', 1);
+";
+
+/// DL-307, AT-DEPL-04-5: everybody has the uid that the own files have, and
+/// no name of an object is used twice (SOPS-04).
+#[tokio::test]
+async fn a_restore_keeps_who_has_which_uid_and_which_names_were_used() {
+    let (Some(old), Some(new)) = (Dir::ready(), Dir::ready()) else {
+        return;
+    };
+    let old = seeded(&old, &[BACKUP, RUNS, PINNED, GIVEN]).await;
+    let mut tx = old.begin_change().await.unwrap();
+    let replaced = read_replaced(&mut tx).await.unwrap();
+    drop(tx);
+    let new = seeded(&new, &[BACKUP, RUNS, PINNED]).await;
+    // The cluster shows an object that neither store has.
+    let bobs = openseat_studio_types::id::SessionId::parse("0199aa00-0000-7000-8000-0000000000f1")
+        .unwrap();
+    let order = Order {
+        generations: vec![(bobs, 3), (bobs, 2)],
+        ..Order::default()
+    };
+    let mut tx = new.begin_change().await.unwrap();
+    let applied = apply(&mut tx, Some(&replaced), &order, &manifest(), 5, NOW)
+        .await
+        .unwrap();
+    finish(tx, vec![], NOW).await.unwrap();
+    assert_eq!(
+        applied.set_back,
+        [
+            "ana: the account u200001 (200001) on cluster removed again",
+            "ana: the account u200004 (200004) on cluster taken over",
+            "ana: the uid 200004 in the place of 200001",
+            "carol: the account u200003 (200003) on cluster taken over",
+            "carol: the uid 200003 taken over",
+            "dave: the account dave (1004) on host removed again",
+        ]
+    );
+    assert!(applied.warnings.is_empty(), "{:?}", applied.warnings);
+    let uids = "SELECT name || ' ' || allocated_uid FROM users
+                WHERE allocated_uid IS NOT NULL ORDER BY name";
+    assert_eq!(
+        texts(&new, uids).await,
+        ["ana 200004", "bob 200002", "carol 200003"]
+    );
+    let homes = "SELECT name || ' ' || COALESCE(home_claim || ' ' || home_volume, '-')
+                 FROM identity_pins ORDER BY name";
+    assert_eq!(
+        texts(&new, homes).await,
+        ["u200003 claim-of-carol pvc-carol", "u200004 -"]
+    );
+    // The sessions are where they were, and their next names are free.
+    let names = "SELECT object_name || ' ' || status FROM session_objects ORDER BY object_name";
+    assert_eq!(
+        texts(&new, names).await,
+        [
+            "s-anasession222222-g1 present",
+            "s-anasession222222-g4 removed",
+            "s-bobsession222222-g1 present",
+            "s-bobsession222222-g3 removed",
+        ]
+    );
+    let generations = "SELECT MAX(generation) FROM sessions";
+    assert_eq!(number(&new, generations).await, 1);
+    old.close().await;
+    new.close().await;
+}
+
+/// The same where somebody whom only the backup knows has the uid already:
+/// nobody gets it, and the operator reads whose home it is.
+#[tokio::test]
+async fn a_uid_that_cannot_be_taken_over_is_told() {
+    let (Some(old), Some(new)) = (Dir::ready(), Dir::ready()) else {
+        return;
+    };
+    let old = seeded(&old, &[BACKUP, RUNS, GIVEN]).await;
+    old.seed("DELETE FROM users WHERE name = 'bob'")
+        .await
+        .unwrap();
+    let mut tx = old.begin_change().await.unwrap();
+    let replaced = read_replaced(&mut tx).await.unwrap();
+    drop(tx);
+    let new = seeded(&new, &[BACKUP, RUNS]).await;
+    new.seed("UPDATE users SET allocated_uid = 200003 WHERE name = 'bob'")
+        .await
+        .unwrap();
+    let mut tx = new.begin_change().await.unwrap();
+    let order = Order::default();
+    let applied = apply(&mut tx, Some(&replaced), &order, &manifest(), 5, NOW)
+        .await
+        .unwrap();
+    finish(tx, vec![], NOW).await.unwrap();
+    let [told] = &applied.warnings[..] else {
+        panic!("{:?}", applied.warnings);
+    };
+    assert!(told.contains("carol") && told.contains("200003"), "{told}");
+    let uids = "SELECT name FROM users WHERE allocated_uid = 200003";
+    assert_eq!(texts(&new, uids).await, ["bob"]);
+    old.close().await;
+    new.close().await;
+}
+
 /// What a restore does with each table. A new table fails this test until
 /// somebody has decided it: a table with something that opens a door has to be
 /// emptied or revoked by the rules above, and counted.
 #[tokio::test]
 async fn every_table_has_its_rule() {
-    const DECIDED: [(&str, &str); 27] = [
+    const DECIDED: [(&str, &str); 28] = [
         ("agent_credentials", "revoked where the old store had it so"),
         ("allocated_uid_counter", "never goes back"),
         ("api_tokens", "revoked"),
@@ -348,22 +481,29 @@ async fn every_table_has_its_rule() {
         ("device_grants", "deleted"),
         ("flow_steps", "deleted"),
         ("idempotency_keys", "deleted"),
-        ("identity_pins", "kept: a launch refuses one that changed"),
+        ("identity_pins", "as the old store has them"),
         ("leases", "ended"),
         ("login_identities", "removed where the old store lacks it"),
         ("meta", "the drain is closed"),
+        ("network_evidence", "deleted: a later test may have failed"),
         ("port_grants", "revoked"),
         ("public_link_cookies", "deleted"),
         ("reconcile_findings", "kept"),
         ("schema_version", "of this program"),
         ("session_events", "kept"),
-        ("session_objects", "kept"),
+        (
+            "session_objects",
+            "kept, and the last generation that the old store used",
+        ),
         ("session_startup_log", "kept"),
         ("sessions", "kept, and reconciled"),
         ("sign_in_sessions", "ended"),
         ("sign_in_throttle", "kept"),
         ("user_roles", "removed where the old store lacks it"),
-        ("users", "deleted or disabled where the old store has it so"),
+        (
+            "users",
+            "deleted or disabled where the old store has it so, with its uids",
+        ),
     ];
     let store = crate::SqliteStore::in_memory(i64::MAX, NOW).await.unwrap();
     let tables = crate::restore::rows::tables(&store.readers())

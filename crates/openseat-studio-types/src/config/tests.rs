@@ -183,18 +183,10 @@ fn text_that_is_not_toml_is_one_error() {
 /// Nothing of a later stage is accepted and then ignored.
 #[test]
 fn a_part_of_a_later_stage_is_refused_by_name() {
-    for (more, stage) in [
-        ("[repositories]\nenabled = true", 5),
-        ("[agent]\nurl = \"https://studio.example.com\"", 4),
-        (
-            "[[backends]]\nname = \"c\"\nkind = \"kubernetes\"\ndefault = true",
-            4,
-        ),
-    ] {
-        let (code, text) = only(more);
-        assert_eq!(code, ErrorCode::ConfigBadValue, "{more}");
-        assert!(text.contains(&format!("stage {stage}")), "{more}: {text}");
-    }
+    let (more, stage) = ("[repositories]\nenabled = true", 5);
+    let (code, text) = only(more);
+    assert_eq!(code, ErrorCode::ConfigBadValue, "{more}");
+    assert!(text.contains(&format!("stage {stage}")), "{more}: {text}");
 }
 
 #[test]
@@ -1160,6 +1152,381 @@ fn a_type_of_the_operator_is_known_by_its_file() {
         );
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+const ANCHORED: &str = "[agent]\nurl = \"https://studio.example.com:8490/api/v1/agent/connect\"\n\
+     trust_anchor = \"/etc/openseat-studio/ca.pem\"\n";
+/// The keys that a backend of each mode cannot do without.
+const ALLOCATED: &str = "[[backends]]\nname = \"cluster\"\nkind = \"kubernetes\"\ndefault = true\n\
+     session_namespace = \"sessions\"\nstorage_class = \"fast\"\n\
+     agent_image = \"registry.example.com/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n";
+const DIRECTORY: &str = "[[backends]]\nname = \"campus\"\nkind = \"kubernetes\"\ndefault = true\n\
+     identity_mode = \"directory\"\nsession_namespace = \"campus\"\n\
+     shared_home_claim = \"homes\"\nshared_home_servers = [\"10.20.0.5\", \"2001:db8::5\"]\n\
+     agent_image = \"registry.example.com/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n";
+
+/// NT-KUBE-06 and AT-DEPL-02, the defaults.
+#[test]
+fn a_kubernetes_backend_is_read_in_both_modes() {
+    let read = |entry: &str| {
+        let config = Config::parse(&format!("{SMALL}{ANCHORED}{entry}")).unwrap();
+        let backend = config.backends[0].clone();
+        assert_eq!(backend.kind, BackendKind::Kubernetes);
+        assert!(backend.external.is_none());
+        (config, backend.kubernetes.unwrap(), backend.identity_mode)
+    };
+    let (config, kube, mode) = read(ALLOCATED);
+    assert_eq!(mode, IdentityMode::Allocated);
+    assert_eq!(kube.session_namespace, "sessions");
+    assert_eq!(
+        kube.session_service_account,
+        "openseat-studio-session-account"
+    );
+    assert_eq!(kube.ephemeral_storage_limit.as_str(), "10Gi");
+    assert_eq!(kube.home_cleanup_grace_period, Duration::days(30));
+    assert!(kube.kubeconfig_file.is_none() && kube.apparmor_profile.is_none());
+    assert!(kube.egress_destinations.is_empty() && kube.cluster_cidrs.is_empty());
+    assert!(!kube.skip_tls_verify && !kube.unverified_network_policy);
+    match &kube.homes {
+        Homes::Allocated {
+            storage_class,
+            claim_size,
+        } => assert_eq!(
+            (storage_class.as_str(), claim_size.as_str()),
+            ("fast", "10Gi")
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(kube.storage_servers().is_empty());
+    let endpoint = config.agent.endpoint.unwrap();
+    assert_eq!(
+        (endpoint.url.host(), endpoint.url.port()),
+        ("studio.example.com", 8490)
+    );
+    assert_eq!(
+        endpoint.trust_anchor_file,
+        Path::new("/etc/openseat-studio/ca.pem")
+    );
+
+    let more =
+        "operator_subjects = [\"serviceaccount:tools/syncer\"]\ndirectory_user_namespaces = true\n";
+    let (_, kube, mode) = read(&format!("{DIRECTORY}{more}"));
+    assert_eq!(mode, IdentityMode::Directory);
+    match &kube.homes {
+        Homes::Directory {
+            claim,
+            operator_subjects,
+            user_namespaces,
+            ..
+        } => {
+            assert_eq!(claim, "homes");
+            assert_eq!(
+                operator_subjects[0].to_string(),
+                "serviceaccount:tools/syncer"
+            );
+            assert!(user_namespaces);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(kube.storage_servers().len(), 2);
+}
+
+/// NT-KUBE-06, NT-HOME-01, NT-DEPL-02: each wrong value names its key.
+#[test]
+fn a_faulty_kubernetes_backend_refuses_the_file() {
+    use ErrorCode::*;
+    let one = |entry: &str, code, key: &str| {
+        let found = errors(&format!("{SMALL}{ANCHORED}{entry}"));
+        assert_eq!(found.len(), 1, "{entry}: {found:?}");
+        assert_eq!(found[0].0, code, "{entry}: {found:?}");
+        assert!(
+            found[0].1.contains(&format!("backends[1].{key}")),
+            "{found:?}"
+        );
+    };
+    for (entry, key) in [
+        (ALLOCATED, "session_namespace"),
+        (ALLOCATED, "storage_class"),
+        (ALLOCATED, "agent_image"),
+        (DIRECTORY, "shared_home_claim"),
+        (DIRECTORY, "shared_home_servers"),
+    ] {
+        let without: String = entry
+            .lines()
+            .filter(|l| !l.starts_with(&format!("{key} =")))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        one(&without, ConfigMissingKey, key);
+    }
+    for (more, key) in [
+        (
+            "session_service_account = \"A_b\"",
+            "session_service_account",
+        ),
+        ("kube_context = \"other\"", "kube_context"),
+        ("kubeconfig_file = \"kube.conf\"", "kubeconfig_file"),
+        (
+            "egress_destinations = [\"example.com\"]",
+            "egress_destinations",
+        ),
+        (
+            "egress_destinations = [\"10.0.0.1/8\"]",
+            "egress_destinations",
+        ),
+        (
+            "egress_destinations = [\"169.254.169.254/32\"]",
+            "egress_destinations",
+        ),
+        (
+            "egress_destinations = [\"fd00::/8\"]",
+            "egress_destinations",
+        ),
+        ("cluster_cidrs = [\"10.0.0.0\"]", "cluster_cidrs"),
+        ("operator_subjects = [\"user:ops\"]", "operator_subjects"),
+        (
+            "directory_user_namespaces = true",
+            "directory_user_namespaces",
+        ),
+        (
+            "ephemeral_storage_limit = \"10GiB\"",
+            "ephemeral_storage_limit",
+        ),
+        ("home_claim_size = \"0\"", "home_claim_size"),
+        ("shared_home_claim = \"homes\"", "shared_home_claim"),
+        (
+            "shared_home_servers = [\"10.0.0.5\"]",
+            "shared_home_servers",
+        ),
+        ("apparmor_profile = \"\"", "apparmor_profile"),
+        ("apparmor_profile = \"unconfined\"", "apparmor_profile"),
+        // The name is a part of the label of the nodes that have the profile.
+        ("apparmor_profile = \"studio/session\"", "apparmor_profile"),
+        ("apparmor_profile = \"studio-\"", "apparmor_profile"),
+        ("identity_mode = \"host\"", "identity_mode"),
+        (
+            "home_cleanup_grace_period = \"0s\"",
+            "home_cleanup_grace_period",
+        ),
+    ] {
+        one(&format!("{ALLOCATED}{more}"), ConfigBadValue, key);
+    }
+    one(
+        &ALLOCATED.replace(
+            "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            ":1.0",
+        ),
+        ConfigBadValue,
+        "agent_image",
+    );
+    one(
+        &ALLOCATED.replace("\"sessions\"", "\"Sessions\""),
+        ConfigBadValue,
+        "session_namespace",
+    );
+    for (more, key) in [
+        ("storage_class = \"fast\"", "storage_class"),
+        ("home_claim_size = \"10Gi\"", "home_claim_size"),
+        ("operator_subjects = [\"ops\"]", "operator_subjects"),
+        (
+            "egress_destinations = [\"10.20.0.0/16\"]",
+            "egress_destinations",
+        ),
+        (
+            "allow_insecure_unverified_network_policy = true",
+            "allow_insecure_unverified_network_policy",
+        ),
+    ] {
+        one(&format!("{DIRECTORY}{more}"), ConfigBadValue, key);
+    }
+    let servers = |list: &str| DIRECTORY.replace("[\"10.20.0.5\", \"2001:db8::5\"]", list);
+    let many: Vec<_> = (1..=33).map(|n| format!("\"10.0.0.{n}\"")).collect();
+    let many = format!("[{}]", many.join(", "));
+    for list in ["[]", "[\"nas.example.com\"]", "[\"10.0.0.0/8\"]", &many] {
+        one(&servers(list), ConfigBadValue, "shared_home_servers");
+    }
+    for key in [
+        "runtime = \"podman\"",
+        "canary_user_a = \"a\"",
+        "executable = \"/x\"",
+    ] {
+        let name = key.split(' ').next().unwrap();
+        one(&format!("{ALLOCATED}{key}"), ConfigUnknownKey, name);
+    }
+    for more in [
+        "identity_mode = \"allocated\"",
+        "cluster_cidrs = []",
+        "storage_class = \"\"",
+    ] {
+        for kind in ["systemd", "container"] {
+            let entry = format!("[[backends]]\nname = \"h\"\nkind = \"{kind}\"\ndefault = true\n");
+            assert_eq!(
+                only(&format!("{entry}{more}")).0,
+                ConfigUnknownKey,
+                "{more}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_default_route_and_one_directory_for_two_are_good() {
+    let entry = format!("{ALLOCATED}egress_destinations = [\"0.0.0.0/0\", \"::/0\"]\n");
+    assert!(Config::parse(&format!("{SMALL}{ANCHORED}{entry}")).is_ok());
+
+    // Two that hold the claims of one user in one namespace are not.
+    let second = ALLOCATED
+        .replace("\"cluster\"", "\"other\"")
+        .replace("default = true\n", "");
+    let found = errors(&format!("{SMALL}{ANCHORED}{ALLOCATED}{second}"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].1.contains("backends[2].session_namespace"),
+        "{found:?}"
+    );
+    let apart = second.replace("\"sessions\"", "\"others\"");
+    assert!(Config::parse(&format!("{SMALL}{ANCHORED}{ALLOCATED}{apart}")).is_ok());
+}
+
+/// AT-SESS-02, the part of the file.
+#[test]
+fn the_url_of_the_agents_comes_with_its_trust_anchor() {
+    use ErrorCode::*;
+    let found = errors(&format!("{SMALL}{ALLOCATED}"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, ConfigMissingKey);
+    assert!(found[0].1.contains("agent.url"), "{found:?}");
+
+    let url = |url: &str| format!("[agent]\ntrust_anchor = \"/ca.pem\"\nurl = \"{url}\"");
+    let path = "/api/v1/agent/connect";
+    // Without a backend that needs it, it is good too.
+    let good = url(&format!("https://studio.example.com{path}"));
+    assert!(Config::parse(&format!("{SMALL}{good}")).is_ok());
+    for bad in [
+        "https://studio.example.com".to_owned(),
+        "https://studio.example.com/other".to_owned(),
+        format!("http://studio.example.com{path}"),
+        format!("wss://studio.example.com{path}"),
+        format!("https://ada@studio.example.com{path}"),
+        format!("https://studio.example.com{path}?a=1"),
+        format!("https://studio.example.com{path}#a"),
+    ] {
+        let (code, text) = only(&url(&bad));
+        assert_eq!(code, ConfigBadValue, "{bad}");
+        assert!(
+            text.contains("agent.url") && !text.contains("ada"),
+            "{text}"
+        );
+    }
+    let (code, text) = only(&format!(
+        "[agent]\nurl = \"https://studio.example.com{path}\""
+    ));
+    assert_eq!(code, ConfigMissingKey);
+    assert!(text.contains("agent.trust_anchor"), "{text}");
+    let (code, _) = only("[agent]\ntrust_anchor = \"ca.pem\"");
+    assert_eq!(code, ConfigBadValue);
+}
+
+#[test]
+fn an_agent_gets_the_address_of_its_backend() {
+    let external = "[[backends]]\nname = \"batch\"\nkind = \"external\"\n\
+         executable = \"/opt/b\"\nagent_carrier = \"url\"\nidentity_mode = \"allocated\"\n\
+         [[backends]]\nname = \"slurm\"\nkind = \"external\"\nexecutable = \"/opt/s\"\n";
+    let text = format!("{SMALL}{ANCHORED}{ALLOCATED}{external}");
+    let mut config = Config::parse(&text).unwrap();
+    config.agent.endpoint.as_mut().unwrap().trust_anchor = "the root".into();
+    let address = |n: usize| config.agent_address(&config.backends[n]);
+    let url = "https://studio.example.com:8490/api/v1/agent/connect";
+    let far = (url.to_owned(), "the root".to_owned());
+    let near = (
+        "/run/openseat-studio/agent/agent.sock".to_owned(),
+        String::new(),
+    );
+    assert_eq!(
+        [address(0), address(1), address(2)],
+        [far.clone(), far, near]
+    );
+    let modes: Vec<_> = config.backends.iter().map(|b| b.identity_mode).collect();
+    use IdentityMode::*;
+    assert_eq!(modes, [Allocated, Allocated, Directory]);
+}
+
+/// The files that the reading of the text does not open.
+#[test]
+fn a_file_is_loaded_with_its_trust_anchor() {
+    let dir = std::env::temp_dir().join(format!("studio-config-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, anchor) = (dir.join("studio.toml"), dir.join("ca.pem"));
+    let text = format!("{SMALL}{ANCHORED}{ALLOCATED}")
+        .replace("/etc/openseat-studio/ca.pem", anchor.to_str().unwrap());
+    std::fs::write(&file, text).unwrap();
+    let found = Config::load(&file).unwrap_err();
+    assert_eq!(found[0].code, ErrorCode::ConfigBadValue);
+    assert!(found[0].message.contains("agent.trust_anchor"), "{found:?}");
+    let pem = "-----BEGIN CERTIFICATE-----\nMAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\n\
+         BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\n-----END CERTIFICATE-----\n";
+    std::fs::write(&anchor, format!("the root\n{pem}")).unwrap();
+    let config = Config::load(&file).unwrap();
+    assert_eq!(config.agent.endpoint.unwrap().trust_anchor, pem);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// AT-DEPL-02: sessions do not stand beside the Studio.
+#[test]
+fn the_sessions_have_a_namespace_of_their_own() {
+    let config = Config::parse(&format!("{SMALL}{ANCHORED}{ALLOCATED}")).unwrap();
+    assert!(config.check_own_namespace("openseat-studio").is_ok());
+    let error = config.check_own_namespace("sessions").unwrap_err();
+    assert_eq!(error.code, ErrorCode::ConfigBadValue);
+    assert!(error.message.contains("backends[1].session_namespace"));
+}
+
+#[test]
+fn the_flags_of_a_cluster_are_warned_of() {
+    let warnings = |more: &str| {
+        let config = Config::parse(&format!("{SMALL}{ANCHORED}{ALLOCATED}{more}")).unwrap();
+        config.warnings().join("\n")
+    };
+    assert_eq!(warnings(""), "");
+    let text = warnings(
+        "allow_insecure_skip_tls_verify = true\nallow_insecure_unverified_network_policy = true\n",
+    );
+    assert!(
+        text.contains("allow_insecure_skip_tls_verify is true"),
+        "{text}"
+    );
+    assert!(
+        text.contains("allow_insecure_unverified_network_policy is true"),
+        "{text}"
+    );
+    let open = "egress_destinations = [\"0.0.0.0/0\"]\n";
+    assert!(warnings(open).contains("cluster_cidrs"));
+    assert_eq!(
+        warnings(&format!("{open}cluster_cidrs = [\"203.0.113.0/24\"]")),
+        ""
+    );
+}
+
+#[test]
+fn a_kubeconfig_is_a_secret_file() {
+    let entry = format!(
+        "{ALLOCATED}kubeconfig_file = \"/etc/openseat-studio/kube\"\nkube_context = \"prod\"\n"
+    );
+    let config = Config::parse(&format!("{SMALL}{ANCHORED}{entry}")).unwrap();
+    let files = config.secret_files();
+    assert!(files.contains(&(
+        "backends[].kubeconfig_file",
+        Path::new("/etc/openseat-studio/kube")
+    )));
+    let kube = config.backends[0].kubernetes.as_ref().unwrap();
+    assert_eq!(kube.kube_context.as_deref(), Some("prod"));
+}
+
+/// The grace is as long as the operator wants where no host manager ends
+/// the sessions.
+#[test]
+fn a_long_grace_goes_with_a_cluster() {
+    let slow = "[lifecycle]\nstop_grace = \"40s\"\nstop_timeout = \"60s\"\n";
+    assert!(Config::parse(&format!("{SMALL}{ANCHORED}{ALLOCATED}{slow}")).is_ok());
 }
 
 /// SIGN-13.

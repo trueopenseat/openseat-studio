@@ -104,6 +104,12 @@ impl ImageRef {
         self.0.starts_with("sha256:")
     }
 
+    /// Whether it is a reference that always means the same image.
+    #[must_use]
+    pub fn is_pinned(&self) -> bool {
+        self.digest().is_some()
+    }
+
     /// The digest that the reference pins, as `sha256:` and the hash.
     #[must_use]
     pub fn digest(&self) -> Option<&str> {

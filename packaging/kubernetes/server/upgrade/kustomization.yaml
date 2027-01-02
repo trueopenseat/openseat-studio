@@ -1,0 +1,4 @@
+# The Job of "upgrade prepare", with the image openseat-studio-next.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [job.yaml]

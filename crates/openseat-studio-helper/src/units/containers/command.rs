@@ -317,6 +317,7 @@ fn run(spec: &UnitSpec, container: &ContainerSpec) -> Vec<String> {
     argv.extend(labels(spec).map(|(name, value)| format!("--label={name}={value}")));
     let variables = [
         format!("HOME={home}"),
+        format!("{}={home}", names::HOME_ENV),
         format!("USER={}", who.name),
         format!("LOGNAME={}", who.name),
         format!("SHELL={}", who.shell.to_string_lossy()),
@@ -410,6 +411,8 @@ pub mod tests {
             "--mount=type=bind,src=/run/openseat-studio/agent,dst=/run/openseat-studio/agent,ro",
             "--entrypoint=/usr/lib/openseat-studio/openseat-studio-agent",
             "--workdir=/home/ana",
+            "--env=HOME=/home/ana",
+            "--env=OPENSEAT_STUDIO_HOME=/home/ana",
         ] {
             assert!(argv.iter().any(|a| a == word), "{word}");
         }

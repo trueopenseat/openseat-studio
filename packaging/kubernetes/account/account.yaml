@@ -1,0 +1,17 @@
+# The namespace of the Studio itself. No session ever runs here.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openseat-studio
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# The one account of the server. Its rights are the Role in each namespace of
+# sessions, and it has none here.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openseat-studio-control
+  namespace: openseat-studio

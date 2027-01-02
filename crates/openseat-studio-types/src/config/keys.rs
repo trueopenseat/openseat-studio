@@ -2,11 +2,13 @@
 //! brings it. The reader is driven by this table, so a key cannot be read
 //! without standing here.
 
+use crate::names::AGENT_PATH;
 use crate::units::{Duration, Size};
 use Absent::{Is, Required, Unset};
 use Kind::{
-    Addresses, Bool, Bytes, CpuShare, File, Host, Https, Int, Later, Listen, OneOf, Span, Text,
-    Texts, Url, Values, Variables,
+    Addresses, Bool, Bytes, Cidrs, CpuShare, Dial, File, Host, Https, Int, Later, Listen,
+    Namespace, ObjectName, OneOf, PinnedImage, Quantity, Servers, Span, Subjects, Text, Texts, Url,
+    Values, Variables,
 };
 
 /// The type of a value (CFG-02).
@@ -16,7 +18,11 @@ pub(super) enum Kind {
     Bool,
     /// A size of at least so many bytes.
     Bytes(u64),
+    /// Blocks of addresses.
+    Cidrs,
     CpuShare,
+    /// The URL that an agent dials.
+    Dial,
     File,
     Host,
     /// A URL with https.
@@ -26,9 +32,21 @@ pub(super) enum Kind {
     /// A key of a later stage, whose only value is its default.
     Later,
     Listen,
+    /// A namespace of Kubernetes.
+    Namespace,
+    /// Another object of Kubernetes.
+    ObjectName,
     OneOf(&'static [&'static str]),
+    /// An image with its digest.
+    PinnedImage,
+    /// An amount as Kubernetes writes it.
+    Quantity,
+    /// One address at least, and 32 at most.
+    Servers,
     /// A duration in a range of milliseconds.
     Span(u64, u64),
+    /// Subjects of a cluster.
+    Subjects,
     Text,
     Texts,
     Url,
@@ -53,14 +71,31 @@ impl Kind {
                 "a size of at least \"{}\", with B, KiB, MiB or GiB",
                 Size::bytes(min)
             ),
+            Cidrs => "a list of address blocks such as \"10.0.0.0/8\", with zeros behind the prefix".into(),
             CpuShare => "a processor count in quotes such as \"2\" or \"0.5\"".into(),
+            Dial => format!(
+                "a URL with https and the path {AGENT_PATH}, without a user, a query and a fragment"
+            ),
             File => "an absolute path in quotes".into(),
             Host => "a host name in lower case, without scheme, port or path".into(),
             Https => "a URL with https".into(),
             Int(min, max) => format!("a whole number from {min} to {max}"),
             Later => "its default".into(),
             Listen => "an address and a port such as \"0.0.0.0:8490\"".into(),
+            Namespace => {
+                "the name of a namespace: up to 63 lower-case letters, digits and hyphens".into()
+            }
+            ObjectName => {
+                "the name of an object of Kubernetes: lower-case letters, digits, hyphens and dots"
+                    .into()
+            }
             OneOf(values) => format!("one of \"{}\"", values.join("\", \"")),
+            PinnedImage => {
+                "an image with its registry and its digest, such as \"registry.example.com/name@sha256:…\""
+                    .into()
+            }
+            Quantity => "a quantity of Kubernetes above zero, such as \"10Gi\"".into(),
+            Servers => "a list of 1 to 32 single IP addresses".into(),
             Span(min, max) => {
                 let form = "a duration such as \"30s\", with ms, s, m, h or d";
                 let max = Duration::shortest(max);
@@ -69,6 +104,10 @@ impl Kind {
                     1 => format!("{form}, above zero and up to \"{max}\""),
                     _ => format!("{form}, from \"{}\" to \"{max}\"", Duration::shortest(min)),
                 }
+            }
+            Subjects => {
+                "a list of \"user:NAME\", \"group:NAME\" and \"serviceaccount:NAMESPACE/NAME\""
+                    .into()
             }
             Text => "text in quotes".into(),
             Texts => "a list of texts".into(),
@@ -168,25 +207,26 @@ pub(super) const KEYS: &[Key] = &[
     key("backends[].canary_user_a", 1, Text, Unset),
     key("backends[].canary_user_b", 1, Text, Unset),
     key("backends[].canary_evidence_max_age", 1, Span(1, LONGEST), Unset),
-    key("backends[].identity_mode", 4, Later, Is(r#""allocated""#)),
-    key("backends[].session_namespace", 4, Later, Unset),
-    key("backends[].session_service_account", 4, Later, Is(r#""openseat-studio-session-account""#)),
-    key("backends[].kubeconfig_file", 4, Later, Unset),
-    key("backends[].apparmor_profile", 4, Later, Unset),
-    key("backends[].kube_context", 4, Later, Unset),
-    key("backends[].allow_insecure_skip_tls_verify", 4, Later, Is(r#"false"#)),
-    key("backends[].egress_destinations", 4, Later, Is(r#"[]"#)),
-    key("backends[].cluster_cidrs", 4, Later, Is(r#"[]"#)),
-    key("backends[].operator_subjects", 4, Later, Is(r#"[]"#)),
-    key("backends[].allow_insecure_unverified_network_policy", 4, Later, Is(r#"false"#)),
-    key("backends[].agent_image", 4, Later, Unset),
-    key("backends[].ephemeral_storage_limit", 4, Later, Is(r#""10Gi""#)),
-    key("backends[].directory_user_namespaces", 4, Later, Is(r#"false"#)),
-    key("backends[].require_supplemental_groups_policy", 4, Later, Is(r#"false"#)),
-    key("backends[].storage_class", 4, Later, Unset),
-    key("backends[].home_claim_size", 4, Later, Is(r#""10Gi""#)),
-    key("backends[].shared_home_claim", 4, Later, Unset),
-    key("backends[].home_cleanup_grace_period", 4, Later, Is(r#""30d""#)),
+    key("backends[].identity_mode", 4, OneOf(&["allocated", "directory"]), Is(r#""allocated""#)),
+    key("backends[].session_namespace", 4, Namespace, Unset),
+    key("backends[].session_service_account", 4, ObjectName, Is(r#""openseat-studio-session-account""#)),
+    key("backends[].kubeconfig_file", 4, File, Unset),
+    key("backends[].apparmor_profile", 4, Text, Unset),
+    key("backends[].kube_context", 4, Text, Unset),
+    key("backends[].allow_insecure_skip_tls_verify", 4, Bool, Is(r#"false"#)),
+    key("backends[].egress_destinations", 4, Cidrs, Is(r#"[]"#)),
+    key("backends[].cluster_cidrs", 4, Cidrs, Is(r#"[]"#)),
+    key("backends[].operator_subjects", 4, Subjects, Is(r#"[]"#)),
+    key("backends[].allow_insecure_unverified_network_policy", 4, Bool, Is(r#"false"#)),
+    key("backends[].agent_image", 4, PinnedImage, Unset),
+    key("backends[].ephemeral_storage_limit", 4, Quantity, Is(r#""10Gi""#)),
+    key("backends[].directory_user_namespaces", 4, Bool, Is(r#"false"#)),
+    key("backends[].require_supplemental_groups_policy", 4, Bool, Is(r#"false"#)),
+    key("backends[].storage_class", 4, ObjectName, Unset),
+    key("backends[].home_claim_size", 4, Quantity, Is(r#""10Gi""#)),
+    key("backends[].shared_home_claim", 4, ObjectName, Unset),
+    key("backends[].shared_home_servers", 4, Servers, Unset),
+    key("backends[].home_cleanup_grace_period", 4, Span(1, LONGEST), Is(r#""30d""#)),
     key("content.domain", 1, Host, Unset),
     key("content.level", 1, OneOf(&["full", "subdomain", "per-name", "path"]), Is(r#""full""#)),
     key("content.tls_cert", 1, File, Unset),
@@ -294,7 +334,8 @@ pub(super) const KEYS: &[Key] = &[
     key("agent.ports_interval", 1, Span(1000, LONGEST), Is(r#""5s""#)),
     key("agent.reconnect_grace", 1, Span(1, LONGEST), Is(r#""120s""#)),
     key("agent.unix_socket", 1, File, Is(r#""/run/openseat-studio/agent/agent.sock""#)),
-    key("agent.url", 4, Later, Unset),
+    key("agent.trust_anchor", 4, File, Unset),
+    key("agent.url", 4, Dial, Unset),
     key("lifecycle.adopt_wait", 1, Span(5000, 3600000), Is(r#""60s""#)),
     key("lifecycle.capabilities_ttl", 1, Span(0, LONGEST), Is(r#""60s""#)),
     key("lifecycle.delete_timeout", 1, Span(1, LONGEST), Is(r#""120s""#)),

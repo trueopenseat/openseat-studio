@@ -1,0 +1,75 @@
+# The two pods of network-test.sh, which fills in the words between @ and
+# the ids. The rules of the sessions select both, and the first listens for the
+# second.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: openseat-studio-network-test-listen
+  labels:
+    studio.openseat.eu/managed-by: openseat-studio
+    studio.openseat.eu/owner: "@OWNER@"
+spec:
+  restartPolicy: Never
+  serviceAccountName: openseat-studio-session-account
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65533
+    supplementalGroups: ["@GROUPS@"]
+    supplementalGroupsPolicy: Strict
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: session
+      image: "@IMAGE@"
+      command: ["/openseat-studio-agent", "network-canary", "listen"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65533
+        capabilities: {drop: ["ALL"]}
+      resources:
+        requests: {cpu: 50m, memory: 32Mi}
+        limits: {memory: 128Mi}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: openseat-studio-network-test-try
+  labels:
+    studio.openseat.eu/managed-by: openseat-studio
+    studio.openseat.eu/owner: "@OWNER@"
+spec:
+  restartPolicy: Never
+  serviceAccountName: openseat-studio-session-account
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65533
+    supplementalGroups: ["@GROUPS@"]
+    supplementalGroupsPolicy: Strict
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: session
+      image: "@IMAGE@"
+      command: ["/openseat-studio-agent", "network-canary", "try", "--url", "@URL@", "--peers", "@PEERS@"]
+      env:
+        - name: OPENSEAT_STUDIO_CANARY_TRUST_ANCHOR
+          value: "@ANCHOR@"
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65533
+        capabilities: {drop: ["ALL"]}
+      resources:
+        requests: {cpu: 50m, memory: 32Mi}
+        limits: {memory: 128Mi}

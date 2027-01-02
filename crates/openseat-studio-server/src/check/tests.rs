@@ -11,7 +11,7 @@ use openseat_studio_store::repo::Sessions;
 use openseat_studio_types::helper::{HostFacts, Operation, Pong, Request, encode_reply};
 use openseat_studio_types::id::{SessionId, UserId};
 use openseat_studio_types::identity::{LookupAnswer, Resolution};
-use openseat_studio_types::launcher::BoxFuture;
+use openseat_studio_types::launcher::{BackendKind, BoxFuture};
 use openseat_studio_types::time::FakeClock;
 use openseat_studio_types::time::Timestamp;
 use serde_json::{Value, json};
@@ -1753,6 +1753,7 @@ fn add_external(host: &mut Host, name: &str, first: &serde_json::Value, mode: u3
         program: openseat_studio_types::config::Program {
             executable: program.clone(),
             args: Vec::new(),
+            agent_by_url: false,
         },
         installation: InstallationId::new(),
         agent_address: "/run/agent.sock".into(),
@@ -1949,6 +1950,92 @@ async fn every_mistake_of_the_operator_is_told_at_once() {
     let report = host.report(OPEN_CONTENT, "").await;
     let told = report.message("CHK-XTND-01");
     assert!(told.contains("is not read"), "{told}");
+}
+
+/// Each probe of a cluster has its line or its place in the list of those
+/// that did not run, and none that asks the cluster is good before that.
+#[tokio::test]
+async fn a_cluster_is_never_good_without_a_look() {
+    const CLUSTER: &str = r#"
+[agent]
+url = "https://studio.example.com/api/v1/agent/connect"
+trust_anchor = "/ca.pem"
+[[backends]]
+name = "cluster"
+kind = "kubernetes"
+session_namespace = "sessions"
+storage_class = "fast"
+agent_image = "registry.example.com/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+"#;
+    let host = Host::new().await;
+    let report = host.report(OPEN_CONTENT, CLUSTER).await;
+    // These two read the file and the store alone.
+    assert_eq!(
+        report.probe("CHK-KUBE-07").backend.as_deref(),
+        Some("cluster")
+    );
+    for id in ["CHK-KUBE-07", "CHK-KUBE-08"] {
+        assert_eq!(report.outcome(id), ProbeOutcome::Ok, "{id}");
+        let count = report.probes.iter().filter(|p| p.id == id).count();
+        assert_eq!(count, 1, "{id}");
+    }
+    // The other entry of the file is this host.
+    let canary = |p: &&Probe| p.id == "CHK-HOST-14" && p.lines[0].contains("backend cluster");
+    let canary = report
+        .probes
+        .iter()
+        .find(canary)
+        .expect("a line of its own");
+    assert_eq!(canary.outcome, ProbeOutcome::NotAttempted);
+    let open = &report.external_not_run;
+    assert!((1..=6).all(|n| open.contains(&&*format!("CHK-KUBE-0{n}"))));
+    let without = host.report(OPEN_CONTENT, "").await;
+    assert!(
+        !without
+            .external_not_run
+            .iter()
+            .any(|id| id.contains("KUBE"))
+    );
+}
+
+/// A server whose sessions are all in clusters.
+fn of_clusters(host: &Host) -> Arc<Config> {
+    let mut config = (*host.config(OPEN_CONTENT, "")).clone();
+    for backend in &mut config.backends {
+        backend.kind = BackendKind::Kubernetes;
+    }
+    Arc::new(config)
+}
+
+/// KINS-07: in a pod of the cluster there is no helper of a host, and nobody
+/// is sent to start one.
+#[tokio::test]
+async fn a_server_of_clusters_alone_asks_no_helper() {
+    let host = Host::new().await;
+    let config = of_clusters(&host);
+    let report = examine(&config, &host.around, false).await;
+    let of_host: Vec<_> = (report.probes.iter())
+        .filter(|p| p.id.starts_with("CHK-HOST"))
+        .collect();
+    assert!(!of_host.is_empty());
+    for probe in of_host {
+        assert_eq!(probe.reason, Some(ProbeReason::NotApplicable), "{probe:?}");
+    }
+}
+
+/// KINS-07: the directories of the sessions are on a host. In a pod only the
+/// socket of the agents has a mount there.
+#[tokio::test]
+async fn a_server_of_clusters_alone_has_no_directories_of_sessions() {
+    let host = Host::new().await;
+    std::fs::create_dir(host.dir.join("run")).unwrap();
+    std::fs::write(host.dir.join("mountinfo"), "").unwrap();
+    let report = examine(&of_clusters(&host), &host.around, false).await;
+    assert_eq!(report.outcome("CHK-CFG-06"), ProbeOutcome::Ok);
+    assert!(!report.message("CHK-CFG-06").contains("/run"));
+    // Beside a backend of this host it counts.
+    let report = host.report(OPEN_CONTENT, "").await;
+    assert_eq!(report.outcome("CHK-CFG-06"), ProbeOutcome::Problem);
 }
 
 /// AT-DEPL-07-3, CHK-OPS-03: what would need the network is told by its name,

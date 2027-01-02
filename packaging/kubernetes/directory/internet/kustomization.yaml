@@ -1,0 +1,5 @@
+# The Internet for the sessions of openseat-studio-campus. It goes with
+# egress_destinations = ["0.0.0.0/0", "::/0"] of the same backend.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [network.yaml]

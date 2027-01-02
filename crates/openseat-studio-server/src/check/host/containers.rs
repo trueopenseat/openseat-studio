@@ -414,7 +414,9 @@ mod tests {
         Backend {
             name: "boxes".into(),
             kind: BackendKind::Container,
+            identity_mode: openseat_studio_types::kubernetes::identity::IdentityMode::Directory,
             external: None,
+            kubernetes: None,
             default: true,
             allow_users: vec![],
             allow_groups: vec![],

@@ -1,0 +1,62 @@
+# What a session reaches: the name service and the Studio. No other pod and no
+# other address, and nobody reaches a session: its agent dials the Studio.
+#
+# These rules are only as good as the network plugin of the cluster. One that
+# ignores them says nothing, so docs/kubernetes.md has a test.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openseat-studio-default-deny
+  namespace: openseat-studio-campus
+spec:
+  podSelector:
+    matchLabels:
+      studio.openseat.eu/managed-by: openseat-studio
+  policyTypes: ["Ingress", "Egress"]
+---
+# The resolver of the cluster. These labels are those of CoreDNS in most
+# clusters; see docs/kubernetes.md for another one.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openseat-studio-allow-dns
+  namespace: openseat-studio-campus
+spec:
+  podSelector:
+    matchLabels:
+      studio.openseat.eu/managed-by: openseat-studio
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+---
+# The Studio at agent.url. The port is that of its pods, because a rule is
+# judged after the address of a Service was replaced.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openseat-studio-allow-agent
+  namespace: openseat-studio-campus
+spec:
+  podSelector:
+    matchLabels:
+      studio.openseat.eu/managed-by: openseat-studio
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openseat-studio
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: openseat-studio
+      ports:
+        - {protocol: TCP, port: 8490}

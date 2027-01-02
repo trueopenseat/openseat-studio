@@ -290,7 +290,7 @@ impl Restorer {
     pub(crate) async fn run(
         mut self,
         backup: &Backup,
-        order: Order,
+        order: &Order,
         clock: &dyn Clock,
     ) -> Result<Done> {
         let done = self.make(backup, order, clock).await;
@@ -304,7 +304,7 @@ impl Restorer {
         done
     }
 
-    async fn make(&mut self, backup: &Backup, order: Order, clock: &dyn Clock) -> Result<Done> {
+    async fn make(&mut self, backup: &Backup, order: &Order, clock: &dyn Clock) -> Result<Done> {
         let now = clock.now();
         // Two runs of one second keep a store each.
         let mut time = now;
@@ -345,6 +345,7 @@ impl Restorer {
         Ok(Done {
             ended: applied.ended,
             set_back: applied.set_back,
+            warnings: applied.warnings,
             replaced_was_read: replaced.is_some(),
             administrator_left: applied.administrator_left,
             schema_version_from: backup.manifest.schema_version,
@@ -363,7 +364,7 @@ impl Restorer {
         marker: &str,
         kept: &str,
         backup: &Backup,
-        order: Order,
+        order: &Order,
     ) -> Result<Old> {
         let there = exists(&mut self.connection, "openseat_studio").await?;
         let mut tx = self.connection.begin_with(BEGIN).await.map_err(db)?;

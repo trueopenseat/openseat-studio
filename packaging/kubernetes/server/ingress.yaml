@@ -1,0 +1,34 @@
+# The way of the browsers: the Studio under its name, and each session under a
+# name of its own below the content domain. ../kustomization.yaml sets both,
+# and the class of the controller.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: openseat-studio
+  namespace: openseat-studio
+  annotations:
+    # For ingress-nginx. Every other controller needs the first one in its own
+    # words: the Studio speaks TLS itself, because agents dial it too.
+    nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+    # People upload files into their sessions. The limit would be 1 MB.
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+spec:
+  ingressClassName: nginx
+  tls:
+    - secretName: openseat-studio-public
+      hosts: ["studio.example.com"]
+    - secretName: openseat-studio-content
+      hosts: ["*.content.example.org"]
+  rules:
+    - host: studio.example.com
+      http: &studio
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: openseat-studio
+                port:
+                  name: https
+    - host: "*.content.example.org"
+      http: *studio

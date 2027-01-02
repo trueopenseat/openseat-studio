@@ -796,3 +796,24 @@ async fn two_resumes_at_one_moment_take_one_place() {
     codes.sort_by_key(Option::is_some);
     assert_eq!(codes, [None, Some(ErrorCode::SessionLimitReached)]);
 }
+
+/// SIGN-14: where the Studio gives the ids, an account of this host with the
+/// same name is no answer, and nobody is asked for one.
+#[tokio::test]
+async fn an_allocated_identity_is_not_looked_up_on_the_host() {
+    use openseat_studio_types::kubernetes::identity::IdentityMode;
+    let resolve = async |mode| {
+        let world = World::tuned("", |config| {
+            config.backends[0].kind = BackendKind::Kubernetes;
+            config.backends[0].identity_mode = mode;
+        });
+        let world = world.await;
+        let accounts = &world.life.parts.accounts;
+        let found = accounts.resolve(world.ana.caller.user, "local", RequestId::new());
+        found.await
+    };
+    let error = resolve(IdentityMode::Directory).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::IdentityNoAccount);
+    let given = resolve(IdentityMode::Allocated).await.unwrap();
+    assert_eq!((given.uid, &*given.name), (2_100_000_000, "ana"));
+}

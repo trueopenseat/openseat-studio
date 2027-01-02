@@ -9,6 +9,7 @@ mod backends;
 mod content;
 mod extend;
 mod host;
+mod kubernetes;
 mod offline;
 mod pam;
 pub(crate) mod report;
@@ -22,6 +23,7 @@ pub use report::Report;
 
 use crate::catalogue::Catalogue;
 use crate::lifecycle::{DryRun, dry_run};
+use crate::network_evidence;
 use openseat_studio_auth::identity::{ChildLookup, Lookup};
 use openseat_studio_launch::Backends;
 use openseat_studio_launch::systemd::HelperClient;
@@ -91,6 +93,8 @@ pub async fn run(options: Options) -> Report {
         Ok(Some(store)) => store.shared().installation_id().await.ok(),
         _ => None,
     };
+    let kept = opened.as_ref().ok().and_then(Option::as_ref);
+    let kept = kept.map(AnyStore::shared);
     let around = Surroundings {
         helper: HelperClient::new(HELPER_SOCKET.into()),
         helper_socket: HELPER_SOCKET.into(),
@@ -101,6 +105,7 @@ pub async fn run(options: Options) -> Report {
             &config,
             installation.unwrap_or_else(InstallationId::new),
             HELPER_SOCKET.into(),
+            network_evidence::of(kept),
         ),
         catalogue: Catalogue::new(config.clone()),
         suffixes: SuffixList::load(&config.content.public_suffix_list),
@@ -139,7 +144,8 @@ pub async fn reconcile(file: &Path, only: Option<&str>) -> Result<DryRun, Vec<Er
     };
     let run = async {
         let installation = store.shared().installation_id().await?;
-        let backends = Backends::from_config(&config, installation, HELPER_SOCKET.into());
+        let evidence = network_evidence::of(Some(store.shared()));
+        let backends = Backends::from_config(&config, installation, HELPER_SOCKET.into(), evidence);
         dry_run(&config, &*store.shared(), &SystemClock, &backends, only).await
     };
     let run = run.await.map_err(|e| vec![e]);
@@ -232,6 +238,7 @@ async fn examine(config: &Arc<Config>, around: &Surroundings, external: bool) ->
     settings::probes(config, around, external, &mut probes).await;
     host::probes(config, around, &mut probes).await;
     let backends = backends::probes(config, around, external, &mut probes).await;
+    kubernetes::probes(config, around, external, &mut probes).await;
     content::probes(config, around, external, &mut probes).await;
     shares::probes(config, around, &mut probes).await;
     ssh::probes(config, &around.catalogue, &mut probes);
@@ -254,6 +261,9 @@ async fn examine(config: &Arc<Config>, around: &Surroundings, external: bool) ->
         }
         if config.extensions.gallery_url.is_some() {
             external_not_run.push("CHK-STYP-04");
+        }
+        if config.backends.iter().any(|b| b.kubernetes.is_some()) {
+            external_not_run.extend(kubernetes::OF_THE_CLUSTER);
         }
     }
     Report {

@@ -2,7 +2,7 @@
 
 use crate::backup::{Halt, event_of};
 use crate::lifecycle::{Class, dry_run};
-use crate::{keys, serve};
+use crate::{keys, network_evidence, serve};
 use openseat_studio_launch::Backends;
 use openseat_studio_store::backup::Backup;
 use openseat_studio_store::restore::{
@@ -11,8 +11,9 @@ use openseat_studio_store::restore::{
 use openseat_studio_store::{AnyStore, Store};
 use openseat_studio_types::Timestamp;
 use openseat_studio_types::audit::AuditKind;
-use openseat_studio_types::config::{Config, check_secret_file};
+use openseat_studio_types::config::{Backend, Config, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
+use openseat_studio_types::id::SessionId;
 use openseat_studio_types::launcher::BackendKind;
 use openseat_studio_types::names::HELPER_SOCKET;
 use openseat_studio_types::time::Clock;
@@ -38,6 +39,9 @@ pub struct Report {
     /// Objects of the backends that the restored store would not know. No
     /// restore deletes one.
     pub orphans: Vec<Orphan>,
+    /// The uids and accounts that the apply would take from the replaced
+    /// store, because the files of their homes have them.
+    pub taken_over: Vec<String>,
     /// The enabled users, for the operator to check.
     pub accounts: Vec<Account>,
     pub warnings: Vec<String>,
@@ -83,18 +87,31 @@ fn allocates(config: &Config) -> bool {
         .any(|b| b.kind == BackendKind::Kubernetes)
 }
 
-/// Asks the backends for the objects that the restored store will not know.
-async fn orphans(
+/// What the backends have.
+struct Listed {
+    /// What the restored store will not know.
+    orphans: Vec<Orphan>,
+    /// The generations of the sessions that have objects.
+    generations: Vec<(SessionId, u32)>,
+}
+
+/// Asks the backends for their objects.
+async fn listed(
     config: &Config,
     backup: &Backup,
     store: &dyn Store,
     clock: &dyn Clock,
     warnings: &mut Vec<String>,
-) -> Result<Vec<Orphan>> {
+) -> Result<Listed> {
     let installation = backup.manifest.installation_id;
-    let backends = Backends::from_config(config, installation, HELPER_SOCKET.into());
+    // Only what is there is listed, so no proof of the network rules is read.
+    let evidence = network_evidence::of(None);
+    let backends = Backends::from_config(config, installation, HELPER_SOCKET.into(), evidence);
     let run = dry_run(config, store, clock, &backends, None).await?;
-    let mut orphans = Vec::new();
+    let mut listed = Listed {
+        orphans: Vec::new(),
+        generations: Vec::new(),
+    };
     for backend in run.backends {
         if let Some(note) = &backend.note {
             warnings.push(format!(
@@ -102,13 +119,18 @@ async fn orphans(
                 backend.backend
             ));
         }
+        let objects = backend.findings.iter().filter(|f| f.object.is_some());
+        let generations = objects.filter_map(|f| f.session.zip(f.generation));
+        listed.generations.extend(generations);
         let found = backend.findings.into_iter();
-        orphans.extend(found.filter(|f| f.class == Class::Orphan).map(|f| Orphan {
-            backend: backend.backend.clone(),
-            object: f.object,
-        }));
+        listed
+            .orphans
+            .extend(found.filter(|f| f.class == Class::Orphan).map(|f| Orphan {
+                backend: backend.backend.clone(),
+                object: f.object,
+            }));
     }
-    Ok(orphans)
+    Ok(listed)
 }
 
 /// Says what an apply would do. It changes nothing and writes no event.
@@ -130,12 +152,13 @@ pub async fn dry(
         );
     }
     // What is missing is told above, so that the rest is told too.
-    judge_old(&old, &backup, Order::default())?;
+    judge_old(&old, &backup, &Order::default())?;
     let now = clock.now();
     if old.is_served(now) {
         warnings
             .push("A server uses the store now. Stop every instance before the apply.".to_owned());
     }
+    warnings.extend(untested_network(config));
     let interval = config.agent.credential_rotate_interval;
     if now.since(backup.manifest.created_at) > interval.std() {
         warnings.push(format!(
@@ -144,8 +167,11 @@ pub async fn dry(
         ));
     }
     let look = Look::at(&config.store, &backup, clock).await?;
-    let orphans = orphans(config, &backup, &look.store, clock, &mut warnings).await;
+    let listed = listed(config, &backup, &look.store, clock, &mut warnings).await;
+    let accounted = look.take_accounts(&old).await;
     look.store.close().await;
+    let accounted = accounted?;
+    warnings.extend(accounted.warnings);
     let manifest = &backup.manifest;
     Ok(Report {
         mode: "dry_run",
@@ -159,7 +185,8 @@ pub async fn dry(
             Old::Readable(_) => "readable",
         },
         ended: look.ended,
-        orphans: orphans?,
+        orphans: listed?.orphans,
+        taken_over: accounted.taken_over,
         accounts: look.accounts,
         warnings,
         directory: backup.directory,
@@ -220,15 +247,20 @@ async fn replace(
     judge(&config.store, &backup).await?;
     let mut warnings = Vec::new();
     let look = Look::at(&config.store, &backup, clock).await?;
-    let orphans = orphans(config, &backup, &look.store, clock, &mut warnings).await;
+    let listed = listed(config, &backup, &look.store, clock, &mut warnings).await;
     look.store.close().await;
-    let orphans = orphans?;
+    let Listed {
+        orphans,
+        generations,
+    } = listed?;
     let order = Order {
         allocates: allocates(config),
         floor,
         orphans: u32::try_from(orphans.len()).unwrap_or(u32::MAX),
+        generations,
     };
-    let done = restorer.run(&backup, order, clock).await?;
+    let mut done = restorer.run(&backup, &order, clock).await?;
+    warnings.append(&mut done.warnings);
     if !done.administrator_left && !config.auth.maps_administrators() {
         warnings.push(
             "No enabled user is an administrator. Before the start, make one with \
@@ -237,6 +269,7 @@ async fn replace(
                 .to_owned(),
         );
     }
+    warnings.extend(untested_network(config));
     warnings.extend(missing_files(config));
     // A lost store and a new host look the same from here.
     let accounts = if done.replaced_was_read {
@@ -251,6 +284,27 @@ async fn replace(
         orphans,
         accounts,
         warnings,
+    })
+}
+
+/// A backup brings no network test back, for a later one may have failed.
+fn untested_network(config: &Config) -> Option<String> {
+    let needs = |b: &&Backend| {
+        let cluster = b.kubernetes.as_ref();
+        cluster.is_some_and(|c| !c.unverified_network_policy)
+    };
+    let names: Vec<&str> = config
+        .backends
+        .iter()
+        .filter(needs)
+        .map(|b| &*b.name)
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "No session starts on {} before its network test was done again after the start: \
+             packaging/kubernetes/network-test.sh. Sessions that run go on.",
+            names.join(", ")
+        )
     })
 }
 
@@ -280,4 +334,30 @@ async fn read(directory: &Path) -> Result<Backup> {
     tokio::task::spawn_blocking(move || Backup::read(&directory))
         .await
         .map_err(|_| Error::of(ErrorCode::InternalUnexpected))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A launch in a cluster needs a network test, and the restored store has
+    /// none.
+    #[test]
+    fn a_restore_says_that_the_network_is_to_be_tested_again() {
+        const OWN: &str = "[server]\nhost = \"studio.example.com\"\n\
+             [content]\ndomain = \"content.example.org\"\n\
+             [agent]\nurl = \"https://studio.example.com/api/v1/agent/connect\"\n\
+             trust_anchor = \"/ca.pem\"\n\
+             [[backends]]\nname = \"cluster\"\nkind = \"kubernetes\"\ndefault = true\n\
+             session_namespace = \"sessions\"\nstorage_class = \"fast\"\n\
+             agent_image = \"registry.example.com/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n";
+        let told = |more: &str| {
+            let config = Config::parse(&format!("{OWN}{more}"));
+            untested_network(&config.unwrap_or_else(|e| panic!("{e:?}")))
+        };
+        let text = told("").expect("a warning");
+        assert!(text.contains("starts on cluster before"), "{text}");
+        let open = "allow_insecure_unverified_network_policy = true\n";
+        assert_eq!(told(open), None);
+    }
 }

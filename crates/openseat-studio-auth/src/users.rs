@@ -3,7 +3,9 @@
 
 use crate::throttle::is_user_name;
 use crate::{Admitted, Auth, Origin};
-use openseat_studio_store::model::{DeletedUser, LoginIdentity, Page, Proof, User, UserChange};
+use openseat_studio_store::model::{
+    DeletedUser, Grace, LoginIdentity, Page, Proof, User, UserChange,
+};
 use openseat_studio_types::audit::{Actor, AuditKind, NewAuditEvent, Outcome};
 use openseat_studio_types::error::{Error, ErrorCode, Result};
 use openseat_studio_types::id::{LoginIdentityId, UserId};
@@ -527,6 +529,18 @@ impl Auth {
         }
     }
 
+    /// How long the homes of a deleted user stay on each backend.
+    fn home_grace(&self) -> Grace {
+        let own = self.config.backends.iter().filter_map(|backend| {
+            let span = backend.kubernetes.as_ref()?.home_cleanup_grace_period;
+            Some((backend.name.clone(), span.std()))
+        });
+        Grace {
+            usual: HOME_GRACE,
+            of: own.collect(),
+        }
+    }
+
     /// Deletes a user for good and leaves the tombstone.
     pub async fn delete_user(&self, user: UserId, by: By) -> Result<DeletedUser> {
         let event = by
@@ -536,7 +550,7 @@ impl Auth {
         let result = async {
             let proof = by.proof()?;
             self.store
-                .delete_user(user, by.actor, HOME_GRACE, proof, vec![event], now)
+                .delete_user(user, by.actor, self.home_grace(), proof, vec![event], now)
                 .await
         };
         match result.await {
