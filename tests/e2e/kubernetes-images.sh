@@ -163,7 +163,8 @@ if [ -n "$postgres" ]; then
 fi
 
 step "the example of a session image, and its check"
-podman build -q -t "$registry/session:1" "$root/packaging/images/session" >/dev/null
+# The rules of a cluster on this machine can cut the network of Podman off.
+podman build -q --network host -t "$registry/session:1" "$root/packaging/images/session" >/dev/null
 podman push -q --digestfile "$work/digest" "$registry/session:1"
 session=$registry/session@$(<"$work/digest")
 "$root/scripts/check-session-image.py" "$session" code-server terminal

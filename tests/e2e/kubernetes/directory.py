@@ -60,12 +60,17 @@ def right_entries(world):
 def boundary(world, outcome, *words, seconds=60):
     """Waits until CHK-KUBE-05 ends so: what the API server was told works a
     little later."""
+    last = ["nothing"]
+
     def seen():
         found = world.studio.check().probe("CHK-KUBE-05", "campus")
-        said = json.dumps(found)
-        return found if found["outcome"] == outcome and all(w in said for w in words) else None
+        last[0] = json.dumps(found)
+        return found if found["outcome"] == outcome and all(w in last[0] for w in words) else None
 
-    return until(f"CHK-KUBE-05 is {outcome} with {words}", seen, seconds, every=3)
+    try:
+        return until(f"CHK-KUBE-05 is {outcome} with {words}", seen, seconds, every=3)
+    except Failed as failed:
+        raise Failed(f"{failed}; the last answer: {last[0]}") from None
 
 
 @step("AT-DEPL-02-1", "AT-IDEN-07-1")

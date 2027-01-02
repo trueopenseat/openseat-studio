@@ -284,7 +284,11 @@ report=$(as $account openseat-studio --json storage cleanup --dry-run)
 digest=$(BEN=$(id -u studio-ben) python3 -c '
 import json, os, sys
 report = json.load(sys.stdin)
-[one] = report["report"]["candidates"]
+# Of sessions in containers the storage of the person stays too, as a row of
+# its own, and both are one entry.
+rows = report["report"]["candidates"]
+assert len({row["user"] for row in rows}) == 1, rows
+[one] = [row for row in rows if row["class"] == "single_host_home"]
 assert (one["uid"], one["object"], one["action"]) == (int(os.environ["BEN"]), "/home/studio-ben", "not_yet"), one
 assert one["last_session"]["ended_at"], one
 print(report["digest"])' <<<"$report")

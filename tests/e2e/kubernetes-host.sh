@@ -37,8 +37,10 @@ CRANE=0.22.1
 CRANE_SHA256=0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
 NGINX=registry.k8s.io/ingress-nginx/controller@sha256:de8fd8f1def14ed36f59c9838bd3c920ecb01754072e3e9f10832d62ef876cb8
 registry=127.0.0.1:5000
-# The node has addresses of its own, for a machine may have no IPv6.
-node4=198.51.100.1 node6=fd00:5::1
+# The node has addresses of its own, for a machine may have no IPv6. They are
+# private: with a public one the API of the cluster would be a part of the
+# Internet that a session may reach, and the network test says so.
+node4=10.60.0.1 node6=fd00:5::1
 work=$(mktemp -d /var/tmp/host.XXXX)
 trap 'rm -rf "$work"' EXIT
 
