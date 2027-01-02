@@ -26,10 +26,10 @@ oldest)
     ;;
 newest)
     # The version of the Hub, .github/workflows/kubernetes.yml at the revision
-    # 489131b37549fe6f0b7360abc048ff3f370f41a9. Nobody has run this suite on it
-    # yet, so its checksums are not known here: they come from the list of the
-    # release, and are printed to be written down in this place.
-    K3S=v1.37.3+k3s1 K3S_SHA256='' K3S_IMAGES_SHA256=''
+    # 489131b37549fe6f0b7360abc048ff3f370f41a9.
+    K3S=v1.37.3+k3s1
+    K3S_SHA256=08ff1663d3e1aa392785c3d8928a33b296ccb6753037e00b490ce35a9810ec3c
+    K3S_IMAGES_SHA256=0dc2fb9892e27f19c72ef640310afa20ee418b653a0049b44dce21bafbd8a308
     ;;
 *) fail "KUBERNETES is oldest or newest" ;;
 esac
@@ -57,13 +57,6 @@ step "packages and programs"
         podman docker-registry postgresql postgresql-client nfs-kernel-server nfs-common
 ) >"$work/apt.log" 2>&1 || { tail -30 "$work/apt.log"; fail "the packages were not installed"; }
 releases=https://github.com/k3s-io/k3s/releases/download/${K3S/+/%2B}
-if [ -z "$K3S_SHA256" ]; then
-    curl -fsSL --retry 5 --retry-all-errors -o "$work/sums" "$releases/sha256sum-amd64.txt"
-    K3S_SHA256=$(awk '$2 == "k3s" {print $1}' "$work/sums")
-    K3S_IMAGES_SHA256=$(awk '$2 == "k3s-airgap-images-amd64.tar.zst" {print $1}' "$work/sums")
-    [ "${#K3S_SHA256}:${#K3S_IMAGES_SHA256}" = 64:64 ] || fail "the release of $K3S lists other files"
-    echo "$K3S: $K3S_SHA256 and, for the images, $K3S_IMAGES_SHA256"
-fi
 fetch k3s "$K3S_SHA256" "$releases/k3s" & one=$!
 fetch images.tar.zst "$K3S_IMAGES_SHA256" "$releases/k3s-airgap-images-amd64.tar.zst" & two=$!
 fetch crane.tar.gz "$CRANE_SHA256" \

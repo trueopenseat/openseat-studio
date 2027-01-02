@@ -54,11 +54,11 @@ pub(super) async fn logs(
     // empty log.
     match log.pod().await? {
         None => log.is_over = true,
-        // The last lines are those of the container that started last.
-        Some(pod) if query.tail.is_some() => {
-            log.place = started(&pod).last().copied().unwrap_or(0);
+        Some(pod) => {
+            if let Some(most) = query.tail {
+                log.read_back(&started(&pod), most).await?;
+            }
         }
-        Some(_) => {}
     }
     Ok(Box::new(log))
 }
@@ -102,6 +102,44 @@ impl Log {
 
     fn failed(&self, error: &kube::Error) -> Error {
         unavailable(&self.way.backend, error, ErrorCode::LauncherUnavailable)
+    }
+
+    /// Reads the last lines of the whole pod: those of the container that
+    /// started last, and where they are fewer, those of the ones before it.
+    /// The rest goes on behind them.
+    async fn read_back(&mut self, started: &[usize], most: u32) -> Result<()> {
+        let mut left = most;
+        let mut last = None;
+        for place in started.iter().rev() {
+            if left == 0 {
+                break;
+            }
+            (self.place, self.seen) = (*place, None);
+            self.query.tail = Some(left);
+            let mut lines = VecDeque::new();
+            match self.open().await {
+                Ok(Some(mut reading)) => {
+                    while reading
+                        .read(&mut lines)
+                        .await
+                        .map_err(|error| self.failed(&error))?
+                    {}
+                    self.seen = reading.seen;
+                }
+                Ok(None) => {}
+                Err(error) if is_absent(&error, self.object.name.as_str()) => {}
+                Err(error) => return Err(self.failed(&error)),
+            }
+            // A long line comes in pieces, and the last one ends it.
+            let ends = lines.iter().filter(|c| c.bytes.ends_with(b"\n")).count();
+            left = left.saturating_sub(u32::try_from(ends).unwrap_or(u32::MAX));
+            lines.append(&mut self.ready);
+            self.ready = lines;
+            last = last.or(Some((self.place, self.seen)));
+        }
+        (self.place, self.seen) = last.unwrap_or_default();
+        self.query.tail = Some(most);
+        Ok(())
     }
 
     /// Asks for the log of the container at the place.

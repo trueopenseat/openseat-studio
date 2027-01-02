@@ -74,6 +74,30 @@ async fn a_log_has_the_containers_in_their_order_with_the_times() {
     assert_eq!(cluster.lines(&object, since).await, ["two", "three"]);
 }
 
+/// The last lines are those of the whole pod. What the first containers said
+/// of the home is not lost because the session runs already.
+#[tokio::test]
+async fn the_last_lines_go_back_into_the_containers_before() {
+    let cluster = good().await;
+    let (_, object) = cluster.started().await;
+    let name = object.name.as_str();
+    let install = [(AT[0], "installed")];
+    cluster.api.log(name, "install-agent", &install);
+    let init = [(AT[0], "closed the home"), (AT[1], "ready")];
+    cluster.api.log(name, "init-pod", &init);
+    let session = [(AT[1], "one"), (AT[2], "two")];
+    cluster.api.log(name, "session", &session);
+    let whole = ["installed", "closed the home", "ready", "one", "two"];
+    for most in 1..8_u32 {
+        let query = LogQuery {
+            tail: Some(most),
+            ..LogQuery::default()
+        };
+        let from = whole.len().saturating_sub(most as usize);
+        assert_eq!(cluster.lines(&object, query).await, whole[from..], "{most}");
+    }
+}
+
 #[tokio::test]
 async fn a_log_that_is_followed_goes_on_after_its_last_line() {
     let cluster = good().await;
