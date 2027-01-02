@@ -316,11 +316,7 @@ async fn database(config: &Config, file: &Path) -> Result<PostgresStore> {
     if let Some(weak) = address.warning() {
         tracing::warn!("{weak}");
     }
-    let most = config.store.max_connections;
-    if let Some(narrow) = PostgresStore::narrow(most) {
-        tracing::warn!("{narrow}");
-    }
-    PostgresStore::connect(&address, most).await
+    PostgresStore::connect(&address, config.store.max_connections).await
 }
 
 /// Makes a directory that only the Studio reads, where there is none.

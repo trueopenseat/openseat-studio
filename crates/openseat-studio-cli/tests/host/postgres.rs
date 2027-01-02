@@ -232,25 +232,23 @@ async fn at_depl_03_1_a_weak_connection_is_told() {
     }
 }
 
-/// With two connections reads wait for changes, and the start and `check` say
-/// so.
+/// With fewer than three connections reads would wait for changes, so neither
+/// the start nor `check` takes such a number.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_number_of_connections_that_makes_reads_wait_is_told() {
+async fn a_number_of_connections_that_makes_reads_wait_is_refused() {
     let Some(database) = Database::new().await else {
         return;
     };
     let mut host = database.host("");
     host.store.push_str("\nmax_connections = 2");
     host.configure("");
-    host.serve();
-    let told = "reads wait for changes";
-    assert!(log(&host).contains(told), "{}", log(&host));
-    stop(&mut host, rustix::process::Signal::TERM);
-    let output = host.run(&["check", "--json"]);
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let probe = probe(&report, "CHK-CFG-07");
-    assert_eq!(probe["outcome"], "warning", "{probe}");
-    assert!(probe["message"].as_str().unwrap().contains(told), "{probe}");
+    for command in ["serve", "check"] {
+        let output = host.run(&[command]);
+        let said = text(&output.stdout) + &text(&output.stderr);
+        assert_ne!(status(&output), 0, "{command}: {said}");
+        assert!(said.contains("config.bad_value"), "{command}: {said}");
+        assert!(said.contains("store.max_connections"), "{command}: {said}");
+    }
 }
 
 /// AT-DEPL-05-7 on Postgres.

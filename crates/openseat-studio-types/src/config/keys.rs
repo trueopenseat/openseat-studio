@@ -412,7 +412,7 @@ pub(super) const KEYS: &[Key] = &[
     key("retention.token_tombstone", 1, Span(604800000, 31536000000), Is(r#""30d""#)),
     key("retention.deleted_user_name", 1, Span(2592000000, LONGEST), Is(r#""400d""#)),
     key("store.busy_timeout", 1, Span(1000, 60000), Is(r#""5s""#)),
-    key("store.max_connections", 1, Int(1, 100), Is(r#"10"#)),
+    key("store.max_connections", 1, Int(3, 100), Is(r#"10"#)),
     key("log.request_id", 1, Bool, Is(r#"true"#)),
     key("telemetry.protocol", 6, OneOf(&["grpc", "http"]), Is(r#""grpc""#)),
     key("auth.oidc.group_map[].group", 2, Text, Required),

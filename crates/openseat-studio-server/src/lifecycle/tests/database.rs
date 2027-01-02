@@ -182,8 +182,9 @@ async fn a_start_whose_first_answer_is_lost_has_its_lease() {
     store.close().await;
 }
 
-/// `store.max_connections = 1` needs two. An account that may have only one is
-/// told so at the start, and does not get a server whose reads fail.
+/// An account of the database that may have only one connection is told so at
+/// the start, and does not get a server whose reads fail. Two are enough for a
+/// store that shares them.
 #[tokio::test]
 async fn an_account_with_one_connection_is_refused_at_the_start() {
     let Some(database) = Database::new().await else {
@@ -222,9 +223,8 @@ async fn an_account_with_one_connection_is_refused_at_the_start() {
     store.close().await;
 }
 
-/// OPS-05: from three connections on, a change that takes long keeps no probe
-/// waiting. With fewer the reads share the connection of the changes, and the
-/// configuration says so.
+/// OPS-05: with three connections, the smallest number that the configuration
+/// takes, a change that takes long keeps no probe waiting.
 #[tokio::test]
 async fn three_connections_answer_a_probe_during_a_long_change() {
     let Some(database) = Database::new().await else {

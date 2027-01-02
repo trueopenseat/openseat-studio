@@ -213,6 +213,24 @@ async fn a_person_signs_in_through_dex() {
         web.jar.clear();
         assert_eq!(sign_in(&mut web, &dex).await.status, 303);
         assert_eq!(web.person().await.id, who.id);
+        // SIGN-08: an ordinary sign-in makes no token of an administrator. One
+        // that dex was asked for does, because dex confirms its time.
+        let who = web.person().await;
+        let token = async |who| {
+            let new = serde_json::json!({ "label": "ci", "scopes": ["admin"] });
+            studio
+                .ask(browser(who, "POST", "/api/v1/tokens").with(new))
+                .await
+        };
+        let refused = token(&who).await;
+        assert_eq!(refused.status, 401, "{}", refused.text);
+        assert_eq!(refused.code(), "auth.reauth_required");
+        let start = web.get("/auth/oidc/start?again=1").await;
+        let back = dex.sign_in(start.location(), PASSWORD).await.unwrap();
+        let done = web.get(&back).await;
+        assert_eq!(done.status, 303, "{}", done.text);
+        let made = token(&web.person().await).await;
+        assert_eq!(made.status, 201, "{}", made.text);
         // A wrong password never comes back.
         let start = web.get("/auth/oidc/start").await;
         assert_eq!(dex.sign_in(start.location(), "wrong").await, None);
