@@ -82,7 +82,8 @@ pub(in crate::kubernetes) struct Myself {
 pub(in crate::kubernetes) struct Holders {
     /// Whoever has such a right and may not. With any the boundary is broken.
     pub others: Vec<String>,
-    /// Those that the operator named or no cluster is without.
+    /// Those that the operator named, and behind them those that no cluster
+    /// is without: `check` cuts a long text.
     pub exempt: Vec<String>,
 }
 
@@ -239,6 +240,7 @@ impl Grants {
     /// configuration names.
     pub fn judge(&self, myself: &Myself, operators: &[Subject]) -> Holders {
         let mut out = Holders::default();
+        let mut of_the_cluster = Vec::new();
         if myself.groups.iter().any(|g| g == "system:masters") {
             // No role limits this group, whatever the bindings say.
             out.others.push(format!(
@@ -249,7 +251,7 @@ impl Grants {
         for (who, rights) in self.holders() {
             // The one right of the Studio, and by a grant to it alone.
             let is_own = |r: &Right| *r == Right::CreatePods && myself.is_alone(&who);
-            let is_exempt = operators.contains(&who) || is_of_the_cluster(&who);
+            let is_named = operators.contains(&who);
             let is_mine = myself.is_in(&who);
             let left: Vec<_> = rights
                 .iter()
@@ -262,12 +264,15 @@ impl Grants {
             let itself = if is_mine { "the Studio itself, " } else { "" };
             let line = format!("{itself}{who}: {}", left.join(", "));
             // An exemption never covers the Studio.
-            if is_exempt && !is_mine {
+            if is_named && !is_mine {
                 out.exempt.push(line);
+            } else if is_of_the_cluster(&who) && !is_mine {
+                of_the_cluster.push(line);
             } else {
                 out.others.push(line);
             }
         }
+        out.exempt.extend(of_the_cluster);
         out
     }
 }
@@ -348,7 +353,12 @@ mod tests {
             let named = Subject::parse("serviceaccount:tools/builder").unwrap();
             let found = grants.judge(&myself(), &[named]);
             assert!(found.others.is_empty());
-            assert!(found.exempt.iter().any(|e| e.contains("tools/builder")));
+            // A long list is cut, so the one that somebody chose stands first.
+            assert!(
+                found.exempt[0].contains("tools/builder"),
+                "{:?}",
+                found.exempt
+            );
         }
     }
 
