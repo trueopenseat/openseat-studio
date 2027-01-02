@@ -908,11 +908,11 @@ async fn at_depl_03_1_a_database_of_another_encoding_is_refused() {
     assert!(error.message.contains("LATIN1"), "{error}");
 }
 
-/// `store.max_connections = 1` is allowed, and works.
+/// The smallest `store.max_connections` works.
 #[tokio::test]
-async fn one_connection_is_enough() {
+async fn three_connections_are_enough() {
     let Some(dir) = Dir::ready() else { return };
-    let store = PostgresStore::connect(&dir.address().await, 1)
+    let store = PostgresStore::connect(&dir.address().await, 3)
         .await
         .unwrap();
     assert!(take(&store).await.is_some());
@@ -920,18 +920,6 @@ async fn one_connection_is_enough() {
     store.record(vec![event()], NOW).await.unwrap();
     assert!(store.facts().await.unwrap().lease.is_some());
     store.close().await;
-}
-
-/// What a small number of connections costs is said, and a usual one is not
-/// spoken of.
-#[test]
-fn a_number_of_connections_that_makes_reads_wait_is_told() {
-    let told = |most| PostgresStore::narrow(most).unwrap_or_default();
-    assert!(told(1).contains("opens two"), "{}", told(1));
-    assert!(told(2).contains("wait"), "{}", told(2));
-    for most in [3, 10, 100] {
-        assert_eq!(PostgresStore::narrow(most), None);
-    }
 }
 
 /// How many connections the store has, as the database counts them.

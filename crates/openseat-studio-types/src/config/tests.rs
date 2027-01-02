@@ -566,6 +566,14 @@ fn a_store_is_a_file_or_a_database() {
         .collect();
     assert_eq!(files, ["store.url_file"]);
 
+    // One connection is for the lease, one for changes and one for reads.
+    let most = |most: u32| format!("[store]\nmax_connections = {most}\n");
+    assert_eq!(store(&most(3)).max_connections, 3);
+    assert_eq!(store(&most(100)).max_connections, 100);
+    for wrong in [0, 1, 2, 101] {
+        assert_eq!(only(&most(wrong)).0, ErrorCode::ConfigBadValue, "{wrong}");
+    }
+
     let (code, message) = only("[store]\nkind = \"postgres\"\n");
     assert_eq!(code, ErrorCode::ConfigMissingKey);
     assert!(message.contains("store.url_file"), "{message}");

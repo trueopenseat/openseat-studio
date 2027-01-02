@@ -10,8 +10,8 @@ use crate::catalogue::products::Installed;
 use crate::catalogue::{serves, shares_loopback};
 use crate::keys;
 use openseat_studio_proxy::ladder::Certificate;
+use openseat_studio_store::Address;
 use openseat_studio_store::model::Page;
-use openseat_studio_store::{Address, PostgresStore};
 use openseat_studio_types::config::{Config, OidcMode, Tls, check_secret_file};
 use openseat_studio_types::error::{Error, ErrorCode};
 use openseat_studio_types::identity::{LookupAnswer, SignInMethod};
@@ -515,7 +515,7 @@ fn has_store(config: &Config, around: &Surroundings) -> bool {
 }
 
 /// CHK-CFG-07 for a database that a server reaches over a socket.
-async fn database(file: &Path, most: u32, around: &Surroundings) -> Probe {
+async fn database(file: &Path, around: &Surroundings) -> Probe {
     const ID: &str = "CHK-CFG-07";
     let refused = |error: &Error| {
         // The usual sentence says less than what was tried.
@@ -542,11 +542,8 @@ async fn database(file: &Path, most: u32, around: &Surroundings) -> Probe {
         },
         Err(error) => return refused(error),
     };
-    let weak = Address::read(file).ok().and_then(|a| a.warning());
-    let told = [weak, PostgresStore::narrow(most)];
-    let mut told = told.into_iter().flatten().peekable();
-    match told.peek() {
-        Some(_) => told.fold(Probe::warning(ID, Area::Store, line), Probe::and),
+    match Address::read(file).ok().and_then(|a| a.warning()) {
+        Some(weak) => Probe::warning(ID, Area::Store, line).and(weak),
         None => Probe::ok(ID, Area::Store, line),
     }
 }
@@ -554,7 +551,7 @@ async fn database(file: &Path, most: u32, around: &Surroundings) -> Probe {
 async fn store(config: &Config, around: &Surroundings) -> Probe {
     const ID: &str = "CHK-CFG-07";
     if let Some(file) = &config.store.url_file {
-        return database(file, config.store.max_connections, around).await;
+        return database(file, around).await;
     }
     let path = &config.store.path;
     let fix = "give the file of store.path and its directory to the account of the server";

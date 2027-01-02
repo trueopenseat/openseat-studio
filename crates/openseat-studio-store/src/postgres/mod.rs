@@ -206,30 +206,15 @@ impl PostgresStore {
     /// [`prepare`](crate::repo::Installation::prepare) brings an old one to
     /// the version of this program.
     ///
-    /// One of the connections is for the lease alone. Where only one is
-    /// allowed there are two all the same: the lease could not be kept
-    /// while that one is at work. It is made here, beside another one, so that
-    /// an account that may have fewer than two is told so at the start.
+    /// One of the connections is for the lease alone, one for changes, and the
+    /// others are for reads; so `store.max_connections` is at least 3. A
+    /// restore, which nobody else uses, asks for fewer: reads then share the
+    /// connection of the changes. That of the lease is made here, beside
+    /// another one, so that an account that may have fewer than two is told so
+    /// at the start.
     pub async fn connect(address: &Address, max_connections: u32) -> Result<Self> {
         let pooled = max_connections.saturating_sub(1);
         Self::with(address.options.clone(), pooled, true).await
-    }
-
-    /// What a small `store.max_connections` costs, for the log of the start and
-    /// for `check`.
-    #[must_use]
-    pub fn narrow(max_connections: u32) -> Option<&'static str> {
-        match max_connections {
-            0 | 1 => Some(
-                "store.max_connections = 1 opens two connections, one of them for the lease \
-                 alone, and reads wait for changes; from 3 on they do not",
-            ),
-            2 => Some(
-                "with store.max_connections = 2 reads wait for changes, because one connection \
-                 is for the lease alone; from 3 on they do not",
-            ),
-            _ => None,
-        }
     }
 
     /// Reaches the database for `check` and the dry run: it reads only, and
